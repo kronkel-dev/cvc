@@ -85,6 +85,14 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     if flag != "1" {
         return Ok(());
     }
+    // A worktree Antigravity made for a branch-mode subagent lies inside
+    // its data directory: CVC writes nothing there.
+    if env::current_dir().is_ok_and(|cwd| {
+        cvc_core::antigravity::home::AntigravityHome::from_process_env()
+            .is_some_and(|home| home.holds(&cwd))
+    }) {
+        return Ok(());
+    }
     if !is_null_oid(previous) {
         // A branch switch: the branch now checked out may un-ignore the
         // Codex or Antigravity project hooks file or the OpenCode plugin,
@@ -418,7 +426,8 @@ fn recheck_antigravity_hooks_file(cwd: &Path) -> Result<Option<String>> {
             "Git does not ignore the file on this branch"
         }
     };
-    Ok(match recheck_after_checkout(root)? {
+    let known = cvc_core::antigravity::adapter::known_commands(Some(&layout), None);
+    Ok(match recheck_after_checkout(root, &known)? {
         Recheck::Nothing => None,
         Recheck::Tracked => Some(format!(
             "CVC: warning: Git tracks {FILE} on this branch and it holds CVC's machine-specific Antigravity hook path; CVC left it as it is"
@@ -482,7 +491,10 @@ fn propagate_antigravity_harness(cwd: &Path) -> Result<Propagation> {
         ));
     }
     if let Ok(root) = layout.worktree_root() {
-        if hooks::installed(&hooks::checkout_file(root)) {
+        if hooks::installed(
+            &hooks::checkout_file(root),
+            &cvc_core::antigravity::adapter::known_commands(Some(&layout), None),
+        ) {
             return Ok(Propagation::Nothing);
         }
     }

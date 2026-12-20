@@ -141,7 +141,7 @@ fn a_stop_hook_returns_at_once_and_the_detached_ingest_records() {
     let payload = payload(&fixture, &path, "Stop");
     let output = hook(&fixture, &payload);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(output.stdout, b"{\"decision\":\"stop\"}");
+    assert_eq!(output.stdout, b"{}");
     assert!(output.stderr.is_empty(), "{output:?}");
     wait_for(&fixture, 5);
     let conversations = fixture.cvc_ok(&["conversations"]);
@@ -181,7 +181,7 @@ fn a_hook_that_records_nothing_is_silent() {
     let path = transcript(&fixture, "v1.6.1/simple.transcript_full.jsonl", ROOT_ID);
     let output = hook(&fixture, &payload(&fixture, &path, "Stop"));
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"{\"decision\":\"stop\"}");
+    assert_eq!(output.stdout, b"{}");
     assert!(output.stderr.is_empty(), "{output:?}");
 
     let fixture = acknowledged();
@@ -288,4 +288,30 @@ fn project_install_covers_every_worktree_and_uninstall_removes_them_all() {
     fixture.cvc_ok(&["harness", "uninstall", "antigravity", "--scope", "user"]);
     assert!(!fixture.home.join(".gemini/config/hooks.json").exists());
     assert_eq!(tracked_state(&fixture), before);
+}
+
+/// A worktree Antigravity creates for a branch-mode subagent, inside its
+/// own data directory, gets no hooks file from Git's post-checkout hook:
+/// CVC writes nothing into Antigravity's directories.
+#[test]
+fn a_worktree_inside_antigravitys_data_directory_gets_nothing() {
+    let fixture = acknowledged();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "antigravity", "--binary", binary]);
+    let inside = data_dir(&fixture).join("worktrees/root-1/subagent-Helper-self-0000abcd");
+    fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    fixture.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "subagent-Helper-self-0000abcd",
+        inside.to_str().unwrap(),
+    ]);
+    assert!(inside.join("README.md").exists() || inside.is_dir());
+    assert!(!inside.join(".agents").exists());
+    assert!(!inside.join(".claude").exists());
+    // A worktree elsewhere still gets it.
+    let elsewhere = linked_worktree(&fixture, "elsewhere");
+    assert!(elsewhere.join(".agents/hooks.json").is_file());
 }

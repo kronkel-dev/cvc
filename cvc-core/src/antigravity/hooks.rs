@@ -70,9 +70,30 @@ pub fn hook_command(binary: &Path) -> Result<String> {
     Ok(format!("{} {HOOK_SIGNATURE}", shell_quote(text)))
 }
 
-/// Whether `command` is exactly CVC's: one shell-quoted absolute path, a
-/// space and `ingest antigravity --hook`.
-pub fn is_cvc_command(command: &str) -> bool {
+/// The commands of the `cvc` binaries `binaries` names, as CVC's hook
+/// runs them: the only commands an install, an uninstall or a check takes
+/// for CVC's.
+pub fn known_commands(binaries: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
+    let mut known: Vec<String> = Vec::new();
+    for binary in binaries {
+        if let Ok(command) = hook_command(&binary) {
+            if !known.contains(&command) {
+                known.push(command);
+            }
+        }
+    }
+    known
+}
+
+/// Whether `command` is CVC's: one of the `known` commands
+/// ([`known_commands`]), each one shell-quoted absolute path of a `cvc`, a
+/// space and `ingest antigravity --hook`. Any other command, another
+/// binary's included, is the person's.
+pub fn is_cvc_command(command: &str, known: &[String]) -> bool {
+    is_command_shape(command) && known.iter().any(|known| known == command)
+}
+
+fn is_command_shape(command: &str) -> bool {
     let Some(word) = command.strip_suffix(&format!(" {HOOK_SIGNATURE}")) else {
         return false;
     };
@@ -178,6 +199,7 @@ pub fn prepare_project(
 /// `layout` is in, for Git's `post-checkout` hook: create-only, and only
 /// where Git says it ignores the file.
 pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()> {
+    let known = [command.to_owned()];
     let root = layout.worktree_root()?;
     let file = checkout_file(root);
     check_dir(&file.dir)?;
@@ -197,7 +219,7 @@ pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()
         Some(false) => return Err(CreateRefused::NotIgnored.into()),
         None => return Err(CreateRefused::IgnoreUnknown.into()),
     }
-    install_with(&file, command, true).map(|_| ())
+    install_with(&file, command, &known, true).map(|_| ())
 }
 
 /// What [`recheck_after_checkout`] did.
@@ -226,7 +248,7 @@ pub enum Recheck {
 /// branch now checked out, CVC's hook leaves it (the whole file when it
 /// holds nothing else), so that the machine-specific path never stays where
 /// a commit could carry it. A file Git tracks is the branch's.
-pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
+pub fn recheck_after_checkout(root: &Path, known: &[String]) -> Result<Recheck> {
     let file = checkout_file(root);
     if !check_dir(&file.dir)? {
         return Ok(Recheck::Nothing);
@@ -239,7 +261,7 @@ pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
         }
     }
     let hooks = read_hooks(&file.path);
-    if matches!(&hooks, Ok(hooks) if !holds_cvc_hook(hooks)) {
+    if matches!(&hooks, Ok(hooks) if !holds_cvc_hook(hooks, known)) {
         return Ok(Recheck::Nothing);
     }
     if tracked_in(root)? {
@@ -263,7 +285,7 @@ pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
             })
         }
     };
-    strip_cvc_hook(&mut hooks);
+    strip_cvc_hook(&mut hooks, known);
     if hooks == Json::Object(Vec::new()) {
         fs::remove_file(&file.path)
             .with_context(|| format!("failed to remove {}", file.path.display()))?;
@@ -276,7 +298,7 @@ pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
 /// Whether `hook` (the value of a hook's name) is CVC's: an object with
 /// exactly one `Stop` handler of CVC's command, and no other key than an
 /// `enabled` flag.
-fn is_cvc_hook(hook: &Json) -> bool {
+fn is_cvc_hook(hook: &Json, known: &[String]) -> bool {
     let Json::Object(fields) = hook else {
         return false;
     };
@@ -296,23 +318,27 @@ fn is_cvc_hook(hook: &Json) -> bool {
     };
     handler.iter().all(|(key, value)| match key.as_str() {
         "type" => value.as_str() == Some("command"),
-        "command" => value.as_str().is_some_and(is_cvc_command),
+        "command" => value
+            .as_str()
+            .is_some_and(|command| is_cvc_command(command, known)),
         "timeout" => value.as_u64().is_some(),
         _ => false,
     }) && handler.iter().any(|(key, _)| key == "command")
 }
 
-fn holds_cvc_hook(hooks: &Json) -> bool {
-    hooks.get(HOOK_NAME).is_some_and(is_cvc_hook)
+fn holds_cvc_hook(hooks: &Json, known: &[String]) -> bool {
+    hooks
+        .get(HOOK_NAME)
+        .is_some_and(|hook| is_cvc_hook(hook, known))
 }
 
 /// Removes CVC's hook; returns whether it was there.
-fn strip_cvc_hook(hooks: &mut Json) -> bool {
+fn strip_cvc_hook(hooks: &mut Json, known: &[String]) -> bool {
     let Some(fields) = hooks.as_object_mut() else {
         return false;
     };
     let before = fields.len();
-    fields.retain(|(key, value)| !(key == HOOK_NAME && is_cvc_hook(value)));
+    fields.retain(|(key, value)| !(key == HOOK_NAME && is_cvc_hook(value, known)));
     fields.len() < before
 }
 
@@ -336,11 +362,20 @@ fn cvc_hook(command: &str, enabled: Option<bool>) -> Json {
 /// Writes CVC's hook into `file`, keeping everything else in it. Idempotent.
 /// Returns what it did, and whether the hook is turned off (`enabled:
 /// false`, which is kept).
-pub fn install(file: &HooksFile, command: &str) -> Result<(Action, bool)> {
-    install_with(file, command, false)
+pub fn install(file: &HooksFile, command: &str, known: &[String]) -> Result<(Action, bool)> {
+    let mut known = known.to_vec();
+    if !known.iter().any(|k| k == command) {
+        known.push(command.to_owned());
+    }
+    install_with(file, command, &known, false)
 }
 
-fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<(Action, bool)> {
+fn install_with(
+    file: &HooksFile,
+    command: &str,
+    known: &[String],
+    create_only: bool,
+) -> Result<(Action, bool)> {
     let dir_exists = check_dir(&file.dir)?;
     let mut hooks = if create_only {
         Json::Object(Vec::new())
@@ -353,7 +388,7 @@ fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<(A
         .ok_or_else(|| refuse("top level is not a JSON object"))?;
     let (action, disabled) = match fields.iter_mut().find(|(key, _)| key == HOOK_NAME) {
         Some((_, existing)) => {
-            if !is_cvc_hook(existing) {
+            if !is_cvc_hook(existing, known) {
                 return Err(refuse(
                     "it already has a hook named \"cvc\" that cvc did not write; rename or remove it, or use the other scope",
                 ));
@@ -430,12 +465,12 @@ fn write_hooks(file: &HooksFile, hooks: &Json) -> Result<()> {
 /// Removes CVC's hook from `file` and nothing else; a file left empty is
 /// deleted. Returns whether the hook was removed and whether the file was
 /// deleted.
-pub fn uninstall(file: &HooksFile) -> Result<(bool, bool)> {
+pub fn uninstall(file: &HooksFile, known: &[String]) -> Result<(bool, bool)> {
     if !check_dir(&file.dir)? {
         return Ok((false, false));
     }
     let mut hooks = read_hooks(&file.path)?;
-    if !strip_cvc_hook(&mut hooks) {
+    if !strip_cvc_hook(&mut hooks, known) {
         return Ok((false, false));
     }
     if hooks == Json::Object(Vec::new()) {
@@ -448,16 +483,16 @@ pub fn uninstall(file: &HooksFile) -> Result<(bool, bool)> {
 }
 
 /// Whether `file` holds CVC's hook.
-pub fn installed(file: &HooksFile) -> bool {
-    read_hooks(&file.path).is_ok_and(|hooks| holds_cvc_hook(&hooks))
+pub fn installed(file: &HooksFile, known: &[String]) -> bool {
+    read_hooks(&file.path).is_ok_and(|hooks| holds_cvc_hook(&hooks, known))
 }
 
 /// Whether `file` holds CVC's hook turned off (`enabled: false`).
-pub fn disabled(file: &HooksFile) -> bool {
+pub fn disabled(file: &HooksFile, known: &[String]) -> bool {
     read_hooks(&file.path).is_ok_and(|hooks| {
         hooks
             .get(HOOK_NAME)
-            .filter(|hook| is_cvc_hook(hook))
+            .filter(|hook| is_cvc_hook(hook, known))
             .and_then(|hook| hook.get("enabled"))
             == Some(&Json::Bool(false))
     })
@@ -470,6 +505,19 @@ mod tests {
 
     fn file(temp: &tempfile::TempDir) -> HooksFile {
         checkout_file(temp.path())
+    }
+
+    fn known() -> Vec<String> {
+        vec![command(), old_command()]
+    }
+
+    fn old_command() -> String {
+        let binary = if cfg!(windows) {
+            r"C:\old\cvc.exe"
+        } else {
+            "/old/cvc"
+        };
+        format!("{} {HOOK_SIGNATURE}", shell_quote(binary))
     }
 
     fn command() -> String {
@@ -486,7 +534,7 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let file = file(&temp);
         assert_eq!(
-            install(&file, &command()).unwrap(),
+            install(&file, &command(), &known()).unwrap(),
             (Action::Created, false)
         );
         let written: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
@@ -494,21 +542,21 @@ mod tests {
             written,
             json!({"cvc": {"Stop": [{"type": "command", "command": command(), "timeout": 10}]}})
         );
-        assert!(installed(&file));
+        assert!(installed(&file, &known()));
         assert_eq!(
-            install(&file, &command()).unwrap(),
+            install(&file, &command(), &known()).unwrap(),
             (Action::AlreadyPresent, false)
         );
-        assert_eq!(uninstall(&file).unwrap(), (true, true));
+        assert_eq!(uninstall(&file, &known()).unwrap(), (true, true));
         assert!(!file.path.exists());
-        assert_eq!(uninstall(&file).unwrap(), (false, false));
+        assert_eq!(uninstall(&file, &known()).unwrap(), (false, false));
 
         let own = json!({"notify": {"Stop": [{"type": "command", "command": "notify-send done"}]}});
         fs::write(&file.path, own.to_string()).unwrap();
-        install(&file, &command()).unwrap();
+        install(&file, &command(), &known()).unwrap();
         let merged: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
         assert_eq!(merged["notify"], own["notify"]);
-        assert_eq!(uninstall(&file).unwrap(), (true, false));
+        assert_eq!(uninstall(&file, &known()).unwrap(), (true, false));
         let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
         assert_eq!(left, own);
     }
@@ -525,11 +573,13 @@ mod tests {
             json!({"cvc": {"Stop": [{"command": command()}], "PostToolUse": []}}),
             json!({"cvc": {"Stop": [{"command": command()}, {"command": command()}]}}),
             json!({"cvc": "not a hook"}),
+            // Another cvc binary than the ones this install knows.
+            json!({"cvc": {"Stop": [{"type": "command", "command": format!("{} {HOOK_SIGNATURE}", shell_quote(if cfg!(windows) { r"C:\other\cvc.exe" } else { "/other/cvc" }))}]}}),
         ] {
             fs::write(&file.path, own.to_string()).unwrap();
-            assert!(!installed(&file), "{own}");
-            assert_eq!(uninstall(&file).unwrap(), (false, false), "{own}");
-            assert!(install(&file, &command()).is_err(), "{own}");
+            assert!(!installed(&file, &known()), "{own}");
+            assert_eq!(uninstall(&file, &known()).unwrap(), (false, false), "{own}");
+            assert!(install(&file, &command(), &known()).is_err(), "{own}");
             let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
             assert_eq!(left, own);
         }
@@ -541,14 +591,14 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let file = file(&temp);
         fs::create_dir_all(&file.dir).unwrap();
-        let off = json!({"cvc": {"enabled": false, "Stop": [{"type": "command", "command": "'/old/cvc' ingest antigravity --hook", "timeout": 30}]}});
+        let off = json!({"cvc": {"enabled": false, "Stop": [{"type": "command", "command": old_command(), "timeout": 30}]}});
         fs::write(&file.path, off.to_string()).unwrap();
-        assert!(installed(&file) == cfg!(not(windows)));
-        if cfg!(windows) {
-            return;
-        }
-        assert!(disabled(&file));
-        assert_eq!(install(&file, &command()).unwrap(), (Action::Updated, true));
+        assert!(installed(&file, &known()));
+        assert!(disabled(&file, &known()));
+        assert_eq!(
+            install(&file, &command(), &known()).unwrap(),
+            (Action::Updated, true)
+        );
         let written: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
         assert_eq!(written["cvc"]["enabled"], false);
         assert_eq!(written["cvc"]["Stop"][0]["command"], command());
@@ -561,11 +611,14 @@ mod tests {
         let root = fs::canonicalize(temp.path()).unwrap();
         let file = checkout_file(&root);
         fs::write(root.join(".git/info/exclude"), "/.agents/hooks.json\n").unwrap();
-        install(&file, &command()).unwrap();
-        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+        install(&file, &command(), &known()).unwrap();
+        assert_eq!(
+            recheck_after_checkout(&root, &known()).unwrap(),
+            Recheck::Nothing
+        );
         fs::write(root.join(".gitignore"), "!/.agents/hooks.json\n").unwrap();
         assert_eq!(
-            recheck_after_checkout(&root).unwrap(),
+            recheck_after_checkout(&root, &known()).unwrap(),
             Recheck::RemovedFile {
                 ignore_unknown: false
             }
@@ -581,7 +634,7 @@ mod tests {
         let elsewhere = temp.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, temp.path().join(".agents")).unwrap();
-        assert!(install(&file(&temp), &command()).is_err());
+        assert!(install(&file(&temp), &command(), &known()).is_err());
         assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
     }
 }

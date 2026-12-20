@@ -50,9 +50,6 @@ use std::time::{Duration, Instant};
 const HOOK_BUDGET: Duration = Duration::from_secs(20);
 /// What follows a `consent-required` message for Antigravity.
 pub const STOP_HINT: &str = "(or stop the hook: `cvc harness uninstall antigravity`)";
-/// What a `Stop` hook prints: a decision that lets the agent stop, which is
-/// what it was doing. Any decision other than `continue` allows the stop.
-pub const STOP_CONTRACT: &str = "{\"decision\":\"stop\"}";
 /// The event a `Stop` is taken as while the conversation is not fully idle
 /// (`fullyIdle` is not `true`): a subagent or a background command still
 /// runs, so the run is not final.
@@ -108,6 +105,10 @@ pub enum AntigravityIngestError {
     TooLarge,
     #[error("the run's time ran out before the family's undone responses could be told")]
     OutOfTime,
+    #[error("Antigravity's conversation index says this conversation started in another repository or worktree; nothing of it is recorded here")]
+    OtherProject,
+    #[error("Antigravity's conversation index says this is a subagent's conversation; ingest the conversation that started it, which records its subagents")]
+    SubagentConversation,
 }
 
 /// The Antigravity adapter.
@@ -152,6 +153,34 @@ fn conversation_of(conversation_id: &str) -> Option<&str> {
     conversation_id.strip_prefix(HarnessId::Antigravity.reserved_prefix())
 }
 
+/// What Antigravity's conversation index says of `transcript`'s
+/// conversation, checked: a subagent's is refused, and so is one whose
+/// first workspace is not in `layout`'s worktree. A conversation the index
+/// does not list (yet) passes: the index lags behind.
+fn check_index(
+    transcript: &TrustedTranscript,
+    layout: Option<&RepositoryLayout>,
+) -> Result<(), AntigravityIngestError> {
+    let Some(summary) = super::summaries::find(&transcript.data_dir, &transcript.conversation)
+    else {
+        return Ok(());
+    };
+    if summary.parent.is_some() {
+        return Err(AntigravityIngestError::SubagentConversation);
+    }
+    match (layout, summary.workspaces.first()) {
+        (Some(layout), Some(start)) if place(start, layout) != Place::Here => {
+            Err(AntigravityIngestError::OtherProject)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The layout of the repository this process runs in, if it is in one.
+fn current_layout() -> Option<RepositoryLayout> {
+    RepositoryLayout::discover(&std::env::current_dir().ok()?).ok()
+}
+
 fn located(transcript: TrustedTranscript) -> Result<Located<Source>, AntigravityIngestError> {
     let conversation_id = conversation(&transcript.conversation)?;
     Ok(Located {
@@ -161,6 +190,30 @@ fn located(transcript: TrustedTranscript) -> Result<Located<Source>, Antigravity
         source: Source { transcript },
         title_seed: None,
     })
+}
+
+impl Adapter {
+    /// An operator's transcript file, checked against Antigravity's index
+    /// for the repository `layout` is in.
+    pub fn locate_checked(
+        &self,
+        path: &Path,
+        id: Option<&str>,
+        layout: Option<&RepositoryLayout>,
+    ) -> Result<Located<Source>, AntigravityIngestError> {
+        let transcript = home()?
+            .trusted(path)
+            .map_err(|_| AntigravityIngestError::NotATranscript(path.to_path_buf()))?;
+        if let Some(id) = id {
+            if id != transcript.conversation
+                && conversation_of(id) != Some(transcript.conversation.as_str())
+            {
+                return Err(AntigravityIngestError::SessionMismatch);
+            }
+        }
+        check_index(&transcript, layout)?;
+        located(transcript)
+    }
 }
 
 impl HookCaller for Adapter {
@@ -272,13 +325,12 @@ impl HookCaller for Adapter {
         HOOK_BUDGET
     }
 
-    /// Antigravity reads every hook's stdout as JSON: `{}`, and for `Stop`
-    /// a decision that lets the agent stop.
-    fn contract(&self, event: Option<&str>) -> OutputContract {
-        match event {
-            Some("Stop") | Some(BUSY_STOP) => OutputContract::Literal(STOP_CONTRACT),
-            _ => OutputContract::EmptyObject,
-        }
+    /// `{}` on every event: no decision of CVC's, so a person's own hook
+    /// that keeps the agent going (`Stop` → `continue`) decides alone.
+    /// Antigravity CLI 1.6.1 took `{}` on `Stop` without a warning, and let
+    /// another hook's `continue` win whatever CVC's hook printed.
+    fn contract(&self, _event: Option<&str>) -> OutputContract {
+        OutputContract::EmptyObject
     }
 
     fn stop_hint(&self) -> &'static str {
@@ -348,6 +400,19 @@ impl RecordSource for Adapter {
         if transcript.conversation != session {
             return Err(AntigravityIngestError::OtherConversation);
         }
+        // The workspace the payload names must be the one the index has.
+        check_index(&transcript, None)?;
+        if let (Some(named), Some(listed)) = (
+            request.roots.first(),
+            super::summaries::find(&transcript.data_dir, &transcript.conversation)
+                .and_then(|summary| summary.workspaces.first().cloned()),
+        ) {
+            let canonical =
+                |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if canonical(named) != canonical(&listed) {
+                return Err(AntigravityIngestError::OtherProject);
+            }
+        }
         located(transcript)
     }
 
@@ -356,23 +421,13 @@ impl RecordSource for Adapter {
         path: &Path,
         id: Option<&str>,
     ) -> Result<Located<Source>, AntigravityIngestError> {
-        let transcript = home()?
-            .trusted(path)
-            .map_err(|_| AntigravityIngestError::NotATranscript(path.to_path_buf()))?;
-        if let Some(id) = id {
-            if id != transcript.conversation
-                && conversation_of(id) != Some(transcript.conversation.as_str())
-            {
-                return Err(AntigravityIngestError::SessionMismatch);
-            }
-        }
-        located(transcript)
+        self.locate_checked(path, id, current_layout().as_ref())
     }
 
     fn locate_session(
         &self,
         id: &str,
-        _layout: &RepositoryLayout,
+        layout: &RepositoryLayout,
     ) -> Result<Located<Source>, AntigravityIngestError> {
         let id = conversation_of(id).unwrap_or(id);
         if !is_safe_identifier(id) {
@@ -381,9 +436,9 @@ impl RecordSource for Adapter {
         let transcript = home()?
             .find(id)
             .ok_or_else(|| AntigravityIngestError::NotFound(id.to_owned()))?;
+        check_index(&transcript, Some(layout))?;
         located(transcript)
     }
-
     /// Every root conversation that started in this worktree, as
     /// Antigravity's conversation index says, whose transcript is there.
     fn scan(
@@ -680,7 +735,8 @@ fn read_window(
             limited
         }
     };
-    let window = TranscriptWindow::parse(&bytes, start, from, transcript.encoding, limited)?;
+    let mut window = TranscriptWindow::parse(&bytes, start, from, transcript.encoding, limited)?;
+    window.withheld = super::redact::environment_values();
     Ok((window, limited))
 }
 
@@ -764,6 +820,24 @@ fn this_checkout(layout: &RepositoryLayout) -> Option<PathBuf> {
     Some(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
 }
 
+/// The commands CVC's hook may hold: those of `installing`, of the binary
+/// this repository's record names, and of this process's own binary. A
+/// hook of any other binary is the person's.
+pub fn known_commands(layout: Option<&RepositoryLayout>, installing: Option<&Path>) -> Vec<String> {
+    let recorded = layout.and_then(|layout| {
+        crate::harness::record::read_record(layout, HarnessId::Antigravity)
+            .ok()
+            .flatten()
+    });
+    hooks::known_commands(
+        installing
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(recorded)
+            .chain(std::env::current_exe().ok()),
+    )
+}
+
 fn user_hooks_file() -> anyhow::Result<hooks::HooksFile> {
     let home = home().map_err(|error| anyhow::anyhow!(error))?;
     Ok(hooks::user_file(&home.config_dir()))
@@ -781,6 +855,7 @@ impl Installer for Adapter {
         binary: &Path,
     ) -> anyhow::Result<InstallOutcome> {
         let command = hooks::hook_command(binary)?;
+        let known = known_commands(Some(context.layout), Some(binary));
         let mut warnings = Vec::new();
         let mut notes = Vec::new();
         let (location, action) = match scope {
@@ -805,7 +880,7 @@ impl Installer for Adapter {
                         }
                         continue;
                     }
-                    let (action, disabled) = hooks::install(&file, &command)?;
+                    let (action, disabled) = hooks::install(&file, &command, &known)?;
                     if disabled {
                         warnings.push(format!("{} {DISABLED_NOTE}", file.path.display()));
                     }
@@ -860,7 +935,7 @@ impl Installer for Adapter {
                         gemini.display()
                     );
                 }
-                let (action, disabled) = hooks::install(&file, &command)?;
+                let (action, disabled) = hooks::install(&file, &command, &known)?;
                 if disabled {
                     warnings.push(DISABLED_NOTE.to_owned());
                 }
@@ -888,8 +963,9 @@ impl Installer for Adapter {
         scope: InstallScope,
     ) -> Option<anyhow::Result<UninstallOutcome>> {
         (scope == InstallScope::User).then(|| {
+            let known = known_commands(current_layout().as_ref(), None);
             let file = user_hooks_file()?;
-            let (removed, deleted_file) = hooks::uninstall(&file)?;
+            let (removed, deleted_file) = hooks::uninstall(&file, &known)?;
             Ok(UninstallOutcome {
                 scope,
                 location: file.path,
@@ -911,13 +987,14 @@ impl Installer for Adapter {
             }
             anyhow::bail!("Antigravity's hook is installed for the project or for the user");
         }
+        let known = known_commands(Some(context.layout), None);
         let roots = crate::codex::hooks::checkout_roots(context.layout)?;
         let mut notes = Vec::new();
         let mut main = (false, false);
         let mut any = false;
         for (n, root) in roots.iter().enumerate() {
             let file = hooks::checkout_file(root);
-            let (removed, deleted_file) = hooks::uninstall(&file)?;
+            let (removed, deleted_file) = hooks::uninstall(&file, &known)?;
             any |= removed;
             if deleted_file {
                 // The directory goes only when nothing else is in it.
@@ -951,6 +1028,7 @@ impl Installer for Adapter {
     /// The project scope counts as installed only when every checkout an
     /// install writes holds CVC's hook; each checkout is reported.
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus> {
+        let known = known_commands(Some(context.layout), None);
         let mut status = HarnessStatus::default();
         match crate::codex::hooks::checkout_roots(context.layout) {
             Ok(roots) => {
@@ -965,13 +1043,13 @@ impl Installer for Adapter {
                     } else {
                         ""
                     };
-                    if hooks::installed(&file) {
+                    if hooks::installed(&file, &known) {
                         any = true;
                         lines.push((
                             false,
                             format!("project hook installed in {}{this}", file.path.display()),
                         ));
-                        if hooks::disabled(&file) {
+                        if hooks::disabled(&file, &known) {
                             lines.push((true, format!("{} {DISABLED_NOTE}", file.path.display())));
                         }
                         continue;
@@ -1024,9 +1102,9 @@ impl Installer for Adapter {
             Err(error) => status.problems.push(error.to_string()),
         }
         match user_hooks_file() {
-            Ok(file) if hooks::installed(&file) => {
+            Ok(file) if hooks::installed(&file, &known) => {
                 status.installed.push(InstallScope::User);
-                if hooks::disabled(&file) {
+                if hooks::disabled(&file, &known) {
                     status.problems.push(DISABLED_NOTE.to_owned());
                 }
             }

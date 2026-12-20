@@ -213,15 +213,28 @@ impl<A: HarnessAdapter> Capture<A> for DetachCapture {
             command.process_group(0);
         }
         #[cfg(windows)]
-        {
+        let child = {
             use std::os::windows::process::CommandExt;
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        }
-        let mut child = command
-            .spawn()
-            .context("could not start the detached ingest")?;
+            // Out of the agent's job object too, so that closing it does not
+            // end the ingest; a job that does not allow breaking away refuses
+            // the flag, and the ingest then starts inside it.
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            command.creation_flags(
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            );
+            match command.spawn() {
+                Ok(child) => Ok(child),
+                Err(_) => {
+                    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                    command.spawn()
+                }
+            }
+        };
+        #[cfg(not(windows))]
+        let child = command.spawn();
+        let mut child = child.context("could not start the detached ingest")?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(Value::Object(payload).to_string().as_bytes());
         }

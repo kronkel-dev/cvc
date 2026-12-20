@@ -198,17 +198,12 @@ fn a_hook_payload_keeps_only_what_the_run_needs() {
     let fixture = Fixture::new();
     let transcript = fixture.write(ROOT_ID, "");
     for (event, idle, finality, contract) in [
-        (
-            "Stop",
-            true,
-            Finality::Final,
-            OutputContract::Literal(STOP_CONTRACT),
-        ),
+        ("Stop", true, Finality::Final, OutputContract::EmptyObject),
         (
             "Stop",
             false,
             Finality::Incremental,
-            OutputContract::Literal(STOP_CONTRACT),
+            OutputContract::EmptyObject,
         ),
         (
             "PostToolUse",
@@ -467,4 +462,83 @@ fn a_scan_finds_this_worktrees_conversations_only() {
     let found = Adapter.scan(&fixture.layout).unwrap();
     let ids: Vec<_> = found.iter().map(|l| l.conversation_id.clone()).collect();
     assert_eq!(ids, [format!("antigravity:{ROOT_ID}")]);
+}
+
+impl Fixture {
+    /// Antigravity's index, listing each `(id, workspace, parent)`.
+    fn index(&self, rows: &[(&str, &Path, &str)]) {
+        let schema = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/antigravity/v1.6.1/conversation-summaries.schema.sql"),
+        )
+        .unwrap();
+        let path = self.data_dir().join("conversation_summaries.db");
+        let _ = fs::remove_file(&path);
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(&schema).unwrap();
+        for (id, workspace, parent) in rows {
+            let uri = url::Url::from_file_path(workspace).unwrap().to_string();
+            db.execute(
+                "INSERT INTO conversation_summaries (conversation_id, last_modified_time, workspace_uris, parent_conversation_id, last_user_input_time) VALUES (?1, 0, ?2, ?3, 0)",
+                params![id, json!([uri]).to_string(), parent],
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// An operator's `--transcript` or `--session` is refused for a
+/// conversation Antigravity's index says started elsewhere, or that is a
+/// subagent's; one the index does not list yet is read.
+#[test]
+fn an_operator_run_is_refused_for_another_projects_conversation_or_a_subagent() {
+    let fixture = Fixture::new();
+    let elsewhere = TempDir::new().unwrap();
+    let transcript = fixture.write(
+        ROOT_ID,
+        &fixture.fixture("v1.6.1/simple.transcript_full.jsonl", ""),
+    );
+    let check = || {
+        let by_file = Adapter.locate_checked(&transcript, None, Some(&fixture.layout));
+        let by_id = Adapter.locate_session(ROOT_ID, &fixture.layout);
+        (by_file.map(|_| ()), by_id.map(|_| ()))
+    };
+    assert!(matches!(check(), (Ok(()), Ok(()))));
+    fixture.index(&[(ROOT_ID, elsewhere.path(), "")]);
+    assert!(matches!(
+        check(),
+        (
+            Err(AntigravityIngestError::OtherProject),
+            Err(AntigravityIngestError::OtherProject)
+        )
+    ));
+    fixture.index(&[(ROOT_ID, &fixture.root, "parent-1")]);
+    assert!(matches!(
+        check(),
+        (
+            Err(AntigravityIngestError::SubagentConversation),
+            Err(AntigravityIngestError::SubagentConversation)
+        )
+    ));
+    fixture.index(&[(ROOT_ID, &fixture.root, "")]);
+    assert!(matches!(check(), (Ok(()), Ok(()))));
+}
+
+/// A hook whose `workspacePaths` disagree with Antigravity's index records
+/// nothing.
+#[test]
+fn a_hook_whose_workspace_the_index_contradicts_is_refused() {
+    let fixture = Fixture::new();
+    let elsewhere = TempDir::new().unwrap();
+    let transcript = fixture.write(
+        ROOT_ID,
+        &fixture.fixture("v1.6.1/simple.transcript_full.jsonl", ""),
+    );
+    let request = hook_request(&Adapter, payload(&fixture, &transcript, "Stop", true)).unwrap();
+    assert!(Adapter.locate_hook(&request, &fixture.layout).is_ok());
+    fixture.index(&[(ROOT_ID, elsewhere.path(), "")]);
+    assert!(matches!(
+        Adapter.locate_hook(&request, &fixture.layout),
+        Err(AntigravityIngestError::OtherProject)
+    ));
 }

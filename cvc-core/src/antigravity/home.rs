@@ -112,6 +112,18 @@ impl AntigravityHome {
             .collect()
     }
 
+    /// Whether `path` resolves inside one of Antigravity's data
+    /// directories (where it keeps, among others, the worktrees of
+    /// branch-mode subagents).
+    pub fn holds(&self, path: &Path) -> bool {
+        let Ok(path) = fs::canonicalize(path) else {
+            return false;
+        };
+        self.data_dirs()
+            .iter()
+            .any(|(data_dir, _)| path.starts_with(data_dir))
+    }
+
     /// `path` as one of Antigravity's transcripts, when it is one.
     pub fn trusted(&self, path: &Path) -> Result<TrustedTranscript, NotATranscript> {
         if !path.is_absolute() {
