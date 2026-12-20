@@ -1,6 +1,7 @@
 //! The OpenCode reader and planner (public issue 195), against synthetic
 //! databases built from the fixtures in `fixtures/opencode/` (see its README
 //! for where their shapes come from).
+use cvc_core::db::{RelationEvidence, RelationKind};
 use cvc_core::harness::candidate::{
     CaptureCandidate, ConversationRole, Finality, PartKind, Plan, PlanInput, ReasoningKind,
     SourcePosition,
@@ -8,6 +9,7 @@ use cvc_core::harness::candidate::{
 use cvc_core::harness::cursor::CursorCodec;
 use cvc_core::harness::HarnessId;
 use cvc_core::models::{Author, ToolStatus};
+use cvc_core::opencode::family::{confirm_children, parent_relation};
 use cvc_core::opencode::home::{OpenCodeHome, DATABASE};
 use cvc_core::opencode::model::Layout;
 use cvc_core::opencode::store::{MessageWindow, Store, StoreError, ALLOW};
@@ -54,6 +56,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(version: &str, scenarios: &[&str]) -> Self {
+        Self::with_sql(version, scenarios, "")
+    }
+
+    /// [`Fixture::new`], with `sql` run after the scenarios' rows.
+    fn with_sql(version: &str, scenarios: &[&str], sql: &str) -> Self {
         let temp = tempfile::TempDir::new().unwrap();
         let dir = temp.path().join("opencode");
         fs::create_dir_all(&dir).unwrap();
@@ -81,6 +88,7 @@ impl Fixture {
                 }
             }
         }
+        connection.execute_batch(sql).unwrap();
         let marker = credential_marker();
         connection
             .execute_batch(&format!(
@@ -173,6 +181,15 @@ fn conversation(session: &str) -> String {
 }
 
 fn plan(window: &MessageWindow, from: &MessageCursor, finality: Finality) -> Plan<MessageCursor> {
+    plan_as(window, from, finality, ConversationRole::Root)
+}
+
+fn plan_as(
+    window: &MessageWindow,
+    from: &MessageCursor,
+    finality: Finality,
+    role: ConversationRole,
+) -> Plan<MessageCursor> {
     let conversation_id = conversation(&window.session.id);
     opencode::plan(
         window,
@@ -182,7 +199,7 @@ fn plan(window: &MessageWindow, from: &MessageCursor, finality: Finality) -> Pla
             conversation_id: &conversation_id,
             worktree_root: Path::new(root()),
             finality,
-            role: ConversationRole::Root,
+            role,
             own_history_start: None,
         },
     )
@@ -645,4 +662,169 @@ fn reading_writes_nothing_in_opencodes_data_directory() {
 #[test]
 fn the_cursor_kind_is_its_own() {
     assert_eq!(MessageCursor::KIND, "opencode-message");
+}
+
+// ---- child (subagent) sessions, public issue 197 ------------------------------------
+
+const FAMILY_ROOT: &str = "ses_fixture0000000000000041";
+const CHILD_ONE: &str = "ses_fixture0000000000000042";
+const CHILD_TWO: &str = "ses_fixture0000000000000043";
+const UNREFERENCED: &str = "ses_fixture0000000000000044";
+const GRANDCHILD: &str = "ses_fixture0000000000000045";
+const OTHERS_CHILD: &str = "ses_fixture0000000000000046";
+const ORPHAN: &str = "ses_fixture0000000000000048";
+
+/// A family is found from the store's own `parent_id` rows, level by level,
+/// each level in creation order: parallel children, the child no task part
+/// names and the grandchild, and nothing of another family's.
+#[test]
+fn a_family_is_its_rows_parent_ids_level_by_level() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let store = fixture.store();
+    let root = store.session(FAMILY_ROOT).unwrap().unwrap();
+    let members: Vec<(String, usize)> = store
+        .family(&root)
+        .unwrap()
+        .into_iter()
+        .map(|member| (member.session.id, member.depth))
+        .collect();
+    assert_eq!(
+        members,
+        [
+            (CHILD_ONE.to_owned(), 1),
+            (CHILD_TWO.to_owned(), 1),
+            (UNREFERENCED.to_owned(), 1),
+            (GRANDCHILD.to_owned(), 2),
+        ]
+    );
+    // Every member's root is the family's, from any depth.
+    for id in [CHILD_ONE, GRANDCHILD, UNREFERENCED] {
+        let session = store.session(id).unwrap().unwrap();
+        assert_eq!(store.family_root(session).unwrap().id, FAMILY_ROOT, "{id}");
+    }
+    // A grandchild keeps its own parent.
+    let grandchild = store.session(GRANDCHILD).unwrap().unwrap();
+    let relation = parent_relation(&store, &grandchild).unwrap().unwrap();
+    assert_eq!(relation.agent_id, CHILD_ONE);
+    assert_eq!(relation.kind, RelationKind::Subagent);
+    assert_eq!(relation.evidence, RelationEvidence::StoreIndex);
+}
+
+/// A child whose parent's row is gone has no relation and is a family of
+/// its own; a task part's claim alone never makes one.
+#[test]
+fn a_relation_is_taken_only_from_the_stores_own_rows() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let store = fixture.store();
+    let orphan = store.session(ORPHAN).unwrap().unwrap();
+    assert!(orphan.parent_id.is_some());
+    assert_eq!(parent_relation(&store, &orphan).unwrap(), None);
+    assert_eq!(store.family_root(orphan).unwrap().id, ORPHAN);
+
+    // The root's task parts name both children, the first twice (it was
+    // resumed), and another family's child: one reference each, and only
+    // those whose own row names the root are kept.
+    let root = store.session(FAMILY_ROOT).unwrap().unwrap();
+    let plan = plan(
+        &read(&store, FAMILY_ROOT, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    let named: Vec<&str> = plan.children.iter().map(|c| c.agent_id.as_str()).collect();
+    assert_eq!(named, [CHILD_ONE, CHILD_TWO, OTHERS_CHILD]);
+    assert_eq!(plan.children[0].spawn_call_id.as_deref(), Some("call_c1"));
+    assert_eq!(
+        plan.children[0].spawn_key,
+        Some(plan.candidates[0].key.clone())
+    );
+    let confirmed: Vec<String> = confirm_children(&store, &root, plan.children)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.agent_id)
+        .collect();
+    assert_eq!(confirmed, [CHILD_ONE, CHILD_TWO]);
+}
+
+/// A child's first user message is its task, not a prompt; a resumed child
+/// is one session, so one conversation, with each call's task.
+#[test]
+fn a_childs_user_text_is_its_task_and_a_resumed_child_stays_one_session() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let store = fixture.store();
+    let plan = plan_as(
+        &read(&store, CHILD_ONE, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+        ConversationRole::Subagent,
+    );
+    assert_eq!(plan.candidates.len(), 3);
+    assert_eq!(
+        kinds(&plan.candidates[0]),
+        [(PartKind::Task, "Read the module and list its functions.")]
+    );
+    assert_eq!(plan.candidates[0].author, Author::Human);
+    assert_eq!(
+        kinds(&plan.candidates[2]),
+        [(PartKind::Task, "Also count the lines.")]
+    );
+    assert_eq!(plan.first_prompt, None);
+    assert_eq!(
+        plan.children
+            .iter()
+            .map(|c| c.agent_id.as_str())
+            .collect::<Vec<_>>(),
+        [GRANDCHILD]
+    );
+}
+
+/// 2.x: a subagent call names its child, and the child's task is given
+/// without OpenCode's opening line.
+#[test]
+fn a_2x_subagent_session_is_its_parents_child() {
+    let fixture = Fixture::new("v2.2.6", &["children.json"]);
+    let store = fixture.store();
+    let root = store
+        .session("ses_fixture0000000000000051")
+        .unwrap()
+        .unwrap();
+    let members = store.family(&root).unwrap();
+    assert_eq!(members.len(), 1);
+    let child = &members[0].session;
+    assert_eq!(child.id, "ses_fixture0000000000000052");
+    let root_plan = plan(
+        &read(&store, &root.id, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    let confirmed = confirm_children(&store, &root, root_plan.children).unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0].agent_id, child.id);
+    let child_plan = plan_as(
+        &read(&store, &child.id, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+        ConversationRole::Subagent,
+    );
+    assert_eq!(
+        kinds(&child_plan.candidates[0]),
+        [(PartKind::Task, "Count the files.")]
+    );
+}
+
+/// While OpenCode copies 1.x sessions, a parent already in the 2.x tables
+/// still finds a child that is only in the 1.x ones.
+#[test]
+fn a_child_not_yet_copied_is_still_in_its_family() {
+    let fixture = Fixture::with_sql(
+        "v2.2.6",
+        &["upgraded.json"],
+        "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+           VALUES ('ses_fixture0000000000000033', 'prj_fixture', 'ses_fixture0000000000000031', 's', '/w', 't', '1.19.6', 5, 5);",
+    );
+    let store = fixture.store();
+    let parent = store.session(COPIED).unwrap().unwrap();
+    assert_eq!(parent.layout, Layout::V2);
+    let members = store.family(&parent).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].session.layout, Layout::V1);
 }

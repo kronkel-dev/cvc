@@ -1,0 +1,172 @@
+{
+ "about": "A synthetic OpenCode 2.2.6 subagent call and its child session. Where 2.x keeps the child's id in the call's state is not verified against a real run; the child's own parent_id is authoritative.",
+ "project": [
+  {
+   "id": "prj_fixture",
+   "worktree": "__WORKTREE__"
+  }
+ ],
+ "session_v2": [
+  {
+   "id": "ses_fixture0000000000000051",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Count the files",
+   "version": "2.2.6",
+   "agent": "build",
+   "time_created": 1786000000000,
+   "time_updated": 1786000009000
+  },
+  {
+   "id": "ses_fixture0000000000000052",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000051",
+   "directory": "__WORKTREE__",
+   "title": "Count the files",
+   "version": "2.2.6",
+   "agent": "explore",
+   "time_created": 1786000002100,
+   "time_updated": 1786000009000
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_r2000000000001",
+   "session_id": "ses_fixture0000000000000051",
+   "type": "user",
+   "seq": 0,
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "text": "How many files are there?",
+    "time": {
+     "created": 1786000001000
+    }
+   }
+  },
+  {
+   "id": "msg_r2000000000002",
+   "session_id": "ses_fixture0000000000000051",
+   "type": "assistant",
+   "seq": 1,
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "tool",
+      "id": "call_sub",
+      "name": "subagent",
+      "state": {
+       "status": "completed",
+       "input": {
+        "description": "Count the files",
+        "prompt": "Count the files.",
+        "agent": "explore"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "There are three files."
+        }
+       ],
+       "metadata": {
+        "sessionID": "ses_fixture0000000000000052"
+       }
+      },
+      "time": {
+       "created": 1786000002000
+      }
+     }
+    ],
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000002500
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_r2000000000003",
+   "session_id": "ses_fixture0000000000000051",
+   "type": "assistant",
+   "seq": 2,
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Three."
+     }
+    ],
+    "time": {
+     "created": 1786000004000,
+     "completed": 1786000004500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_c2000000000001",
+   "session_id": "ses_fixture0000000000000052",
+   "type": "user",
+   "seq": 0,
+   "time_created": 1786000002200,
+   "time_updated": 1786000002200,
+   "data": {
+    "text": "You are a subagent spawned by another session.\nCount the files.",
+    "time": {
+     "created": 1786000002200
+    }
+   }
+  },
+  {
+   "id": "msg_c2000000000002",
+   "session_id": "ses_fixture0000000000000052",
+   "type": "assistant",
+   "seq": 1,
+   "time_created": 1786000002300,
+   "time_updated": 1786000002300,
+   "data": {
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "There are three files."
+     }
+    ],
+    "time": {
+     "created": 1786000002300,
+     "completed": 1786000002800
+    },
+    "finish": "stop"
+   }
+  }
+ ],
+ "kv": [
+  {
+   "key": "migration.v1-v2",
+   "value": {
+    "phase": "completed"
+   }
+  }
+ ]
+}

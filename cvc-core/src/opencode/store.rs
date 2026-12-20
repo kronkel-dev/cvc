@@ -299,28 +299,37 @@ impl Store {
             .map_err(|error| StoreError::query(layout, error))
     }
 
-    /// The sessions whose parent is `parent`, oldest first, from the layout
-    /// `parent`'s own row is in.
+    /// The sessions whose row names `parent` as their parent, oldest first,
+    /// from every layout present (a child may not be copied into the 2.x
+    /// tables yet when its parent is), each once.
     pub fn children(&self, parent: &Session) -> Result<Vec<String>, StoreError> {
-        let sql = match parent.layout {
-            Layout::V1 => {
-                "SELECT id FROM session WHERE parent_id = ?1 ORDER BY time_created, id LIMIT ?2"
+        let mut found: std::collections::BTreeMap<String, i64> = Default::default();
+        for layout in self.layouts() {
+            let sql = match layout {
+                Layout::V1 => "SELECT id, time_created FROM session WHERE parent_id = ?1 ORDER BY time_created, id LIMIT ?2",
+                Layout::V2 => "SELECT id, time_created FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created, id LIMIT ?2",
+            };
+            let mut statement = self
+                .connection
+                .prepare(sql)
+                .map_err(|error| StoreError::query(layout, error))?;
+            let rows = statement
+                .query_map(params![parent.id, MAX_SESSIONS as i64], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(|error| StoreError::query(layout, error))?;
+            for row in rows {
+                let (id, created) = row.map_err(|error| StoreError::query(layout, error))?;
+                found.entry(id).or_insert(created);
             }
-            Layout::V2 => {
-                "SELECT id FROM session_v2 WHERE parent_id = ?1 ORDER BY time_created, id LIMIT ?2"
-            }
-        };
-        let mut statement = self
-            .connection
-            .prepare(sql)
-            .map_err(|error| StoreError::query(parent.layout, error))?;
-        let rows = statement
-            .query_map(params![parent.id, MAX_SESSIONS as i64], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|error| StoreError::query(parent.layout, error))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| StoreError::query(parent.layout, error))
+        }
+        let mut children: Vec<(String, i64)> = found.into_iter().collect();
+        children.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        Ok(children
+            .into_iter()
+            .map(|(id, _)| id)
+            .take(MAX_SESSIONS)
+            .collect())
     }
 
     /// Every session's id, directory and last update, of both layouts, each
