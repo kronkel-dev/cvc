@@ -44,11 +44,19 @@
 //! hidden is not read, and a cursor never passes it. A revert point at or
 //! before the cursor gives an empty window, so the cursor stays where it is.
 //!
+//! # Fresh reads
+//!
+//! While OpenCode has the database open, it is read with OpenCode's
+//! write-ahead log, read-only and without writing any file
+//! ([`foreign_sqlite::open_live_allowing`]); each window is read in one read
+//! transaction ([`Store::in_one_read`]), so that a window and its parts come
+//! from one state of the database.
+//!
 //! Errors name tables, layouts and limits, never a value from a row.
 use super::cursor::MessageCursor;
 use super::home::TrustedDatabase;
 use super::model::{self, Body, Layout, Message, Session};
-use crate::harness::foreign_sqlite::{self, AllowList};
+use crate::harness::foreign_sqlite::{self, AllowList, ReadMode};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -120,6 +128,8 @@ pub enum StoreError {
     UnknownLayout,
     #[error("the OpenCode session was written by an OpenCode of a major version this cvc does not read (it reads 0.x, 1.x and 2.x); nothing of it was recorded")]
     UnsupportedVersion,
+    #[error("OpenCode's database could not be read in one transaction")]
+    Transaction,
     #[error("OpenCode's database ({layout} layout) could not be read: {reason}")]
     Query {
         layout: &'static str,
@@ -182,6 +192,9 @@ impl Link {
 /// An open database.
 pub struct Store {
     connection: Connection,
+    mode: ReadMode,
+    /// A read transaction is open ([`Store::in_one_read`]).
+    reading: std::cell::Cell<bool>,
     tables: BTreeSet<String>,
     v1: Columns,
     v2: Columns,
@@ -226,12 +239,45 @@ fn readable(size: u64) -> u64 {
 impl Store {
     /// Opens `database` read-only, with the reader's allow-list.
     pub fn open(database: &TrustedDatabase) -> Result<Self, StoreError> {
-        let connection =
-            foreign_sqlite::open_allowing(&database.path, &ALLOW).ok_or(StoreError::Open)?;
-        Self::from_connection(connection)
+        let (connection, mode) =
+            foreign_sqlite::open_live_allowing(&database.path, &ALLOW).ok_or(StoreError::Open)?;
+        Self::from_connection(connection, mode)
     }
 
-    fn from_connection(connection: Connection) -> Result<Self, StoreError> {
+    /// How the database was opened: with OpenCode's write-ahead log while
+    /// OpenCode has it open, else as the database file alone.
+    pub fn read_mode(&self) -> ReadMode {
+        self.mode
+    }
+
+    /// Runs `read` inside one read transaction, so that all it reads comes
+    /// from one state of the database even while OpenCode writes. Nested
+    /// calls share the outer transaction.
+    pub fn in_one_read<T, E: From<StoreError>>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if self.reading.get() {
+            return read(self);
+        }
+        self.connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|_| StoreError::Transaction)?;
+        self.reading.set(true);
+        let result = read(self);
+        self.reading.set(false);
+        let end = self.connection.execute_batch("COMMIT");
+        match (result, end) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(error), _) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+            (Ok(_), Err(_)) => Err(StoreError::Transaction.into()),
+        }
+    }
+
+    fn from_connection(connection: Connection, mode: ReadMode) -> Result<Self, StoreError> {
         let tables = {
             let mut statement = connection
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -264,6 +310,8 @@ impl Store {
         };
         let store = Self {
             connection,
+            mode,
+            reading: std::cell::Cell::new(false),
             tables,
             v1,
             v2,
@@ -552,6 +600,15 @@ impl Store {
     /// window is then empty and limited, and the caller reads again with a
     /// larger limit. No content past the limit is read.
     pub fn read_messages(
+        &self,
+        session: &Session,
+        from: &MessageCursor,
+        limit_bytes: Option<u64>,
+    ) -> Result<MessageWindow, StoreError> {
+        self.in_one_read(|store| store.read_messages_now(session, from, limit_bytes))
+    }
+
+    fn read_messages_now(
         &self,
         session: &Session,
         from: &MessageCursor,

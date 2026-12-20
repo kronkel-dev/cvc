@@ -474,16 +474,21 @@ impl RecordSource for Adapter {
         if database != source.database {
             return Err(OpenCodeIngestError::DatabaseMoved);
         }
-        let session = store
-            .session(&source.session)?
-            .ok_or(OpenCodeIngestError::NotFound)?;
         let start = if context.rescan {
             MessageCursor::start().with_carry(from.carry())
         } else {
             from.clone()
         };
-        let read = store.read_messages(&session, &start, context.limit.bytes)?;
-        let children = store.children(&session.id)?.into_iter().collect();
+        // The session's row, its window and its children from one state of
+        // the database.
+        let (read, children) = store.in_one_read(|store| {
+            let session = store
+                .session(&source.session)?
+                .ok_or(OpenCodeIngestError::NotFound)?;
+            let read = store.read_messages(&session, &start, context.limit.bytes)?;
+            let children: BTreeSet<String> = store.children(&session.id)?.into_iter().collect();
+            Ok::<_, OpenCodeIngestError>((read, children))
+        })?;
         Ok(Read {
             limited: read.limited,
             window_bytes: Some(read.bytes),
@@ -512,47 +517,50 @@ impl RecordSource for Adapter {
     ) -> Result<FamilyRead<Source>, OpenCodeIngestError> {
         let mut family = Family::from_relations(store, HarnessId::OpenCode, &root.family_root)?;
         let (database, opencode) = open()?;
-        let Some(root_session) = opencode.session(&root.source.session)? else {
-            return Ok(FamilyRead {
-                family,
-                members: Vec::new(),
-                unread: false,
-            });
-        };
-        let worktree = fs::canonicalize(&root_session.directory).ok();
-        let mut members = Vec::new();
-        let walk = opencode.family_until(&root_session, root.source.deadline)?;
-        for member in walk.members {
-            let session = member.session;
-            // A child runs in its parent's directory; one that does not is
-            // not this family's here.
-            let same_place = session.directory == root_session.directory
-                || fs::canonicalize(&session.directory).ok() == worktree;
-            if !same_place {
-                continue;
-            }
-            let Ok(conversation_id) = conversation(&session.id) else {
-                continue;
+        // The family's rows from one state of the database.
+        opencode.in_one_read(|opencode| {
+            let Some(root_session) = opencode.session(&root.source.session)? else {
+                return Ok(FamilyRead {
+                    family,
+                    members: Vec::new(),
+                    unread: false,
+                });
             };
-            family.add_member(conversation_id.clone());
-            members.push(Located {
-                conversation_id,
-                family_root: root.family_root.clone(),
-                role: ConversationRole::Subagent,
-                title_seed: agent_title(&session),
-                source: Source {
-                    database: database.clone(),
-                    parent: parent_relation(&opencode, &session)?,
-                    idle_session: root.source.idle_session.clone(),
-                    deadline: root.source.deadline,
-                    session: session.id,
-                },
-            });
-        }
-        Ok(FamilyRead {
-            family,
-            members,
-            unread: !walk.complete,
+            let worktree = fs::canonicalize(&root_session.directory).ok();
+            let mut members = Vec::new();
+            let walk = opencode.family_until(&root_session, root.source.deadline)?;
+            for member in walk.members {
+                let session = member.session;
+                // A child runs in its parent's directory; one that does not is
+                // not this family's here.
+                let same_place = session.directory == root_session.directory
+                    || fs::canonicalize(&session.directory).ok() == worktree;
+                if !same_place {
+                    continue;
+                }
+                let Ok(conversation_id) = conversation(&session.id) else {
+                    continue;
+                };
+                family.add_member(conversation_id.clone());
+                members.push(Located {
+                    conversation_id,
+                    family_root: root.family_root.clone(),
+                    role: ConversationRole::Subagent,
+                    title_seed: agent_title(&session),
+                    source: Source {
+                        database: database.clone(),
+                        parent: parent_relation(opencode, &session)?,
+                        idle_session: root.source.idle_session.clone(),
+                        deadline: root.source.deadline,
+                        session: session.id,
+                    },
+                });
+            }
+            Ok(FamilyRead {
+                family,
+                members,
+                unread: !walk.complete,
+            })
         })
     }
 
@@ -756,7 +764,7 @@ impl Installer for Adapter {
         }
         if !status.installed.is_empty() {
             status.notes.push(
-                "CVC reads OpenCode's database as OpenCode last checkpointed it, so the newest responses are recorded after OpenCode's next checkpoint: after closing OpenCode, run `cvc ingest opencode --scan` to catch up".to_owned(),
+                "CVC reads OpenCode's database read-only, its write-ahead log too while OpenCode runs; if a session looks incomplete after OpenCode closes, run `cvc ingest opencode --scan` to catch up".to_owned(),
             );
         }
         Ok(status)
