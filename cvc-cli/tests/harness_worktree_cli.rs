@@ -1303,6 +1303,8 @@ fn the_per_checkout_install_survives_a_failed_propagation_setup() {
     let fixture = Fixture::ready();
     let outside = fixture.root.join("outside");
     fs::create_dir(&outside).unwrap();
+    // `cvc init` made the directory for the Git hooks' binary record.
+    fs::remove_dir_all(fixture.repo.join(".git/cvc/harness")).unwrap();
     symlink(&outside, fixture.repo.join(".git/cvc/harness")).unwrap();
     let installed = fixture.install(&fixture.repo);
     assert!(
@@ -3005,7 +3007,8 @@ fn a_symlinked_claude_directory_makes_a_manual_install_fail_and_change_nothing()
 fn a_harness_directory_others_can_write_fails_the_record_step_but_not_the_install() {
     let fixture = Fixture::ready();
     let harness = fixture.repo.join(".git/cvc/harness");
-    fs::create_dir(&harness).unwrap();
+    // `cvc init` made it, for the Git hooks' binary record.
+    assert!(harness.is_dir());
     fs::set_permissions(&harness, fs::Permissions::from_mode(0o777)).unwrap();
 
     let installed = fixture.install(&fixture.repo);

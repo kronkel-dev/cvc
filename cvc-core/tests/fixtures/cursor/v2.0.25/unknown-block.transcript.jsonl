@@ -1,0 +1,2 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 1, 2026, 10:03 AM (UTC+0)</timestamp>\n<user_query>\nSay hello.\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"future_block_kind","payload":{"note":"a block type no version has written"}},{"type":"text","text":"hello"}]}}

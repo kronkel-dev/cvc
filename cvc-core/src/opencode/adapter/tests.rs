@@ -765,3 +765,25 @@ fn undone_responses_are_told_only_within_the_deadline() {
         .unwrap()
         .is_empty());
 }
+
+/// A run that read OpenCode's write-ahead log does not go on to judge its
+/// responses from the database file alone, which may hold less: telling
+/// undone responses fails, and the rescue waits.
+#[test]
+fn a_run_that_read_the_log_does_not_judge_from_the_file_alone() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    fixture.hook(idle(ROOT_SESSION, &fixture.root)).unwrap();
+    let family = Family::new(HarnessId::OpenCode, format!("opencode:{ROOT_SESSION}"));
+    // As if this run had read the log, and OpenCode then closed it.
+    RUN_MODE.with(|mode| mode.set(Some(ReadMode::Live)));
+    assert!(matches!(
+        Adapter.undone(&fixture.store, &family, None),
+        Err(OpenCodeIngestError::ReadModeChanged)
+    ));
+    // A new run starts afresh.
+    begin_run();
+    assert!(Adapter
+        .undone(&fixture.store, &family, None)
+        .unwrap()
+        .is_empty());
+}
