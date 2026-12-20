@@ -177,7 +177,11 @@ pub fn open_live_allowing(
         name.push(suffix);
         std::path::PathBuf::from(name)
     };
-    if regular_file(&sidecar("-wal")) && regular_file(&sidecar("-shm")) && no_create::register() {
+    if regular_file(&sidecar("-wal"))
+        && regular_file(&sidecar("-shm"))
+        && locks_without_files(path)
+        && no_create::register()
+    {
         #[cfg(test)]
         BEFORE_LIVE_OPEN.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
@@ -190,6 +194,43 @@ pub fn open_live_allowing(
     }
     let connection = open_allowing(path, allow)?;
     Some((connection, ReadMode::Snapshot))
+}
+
+/// Whether SQLite locks a database at `path` with the operating system's
+/// locks alone. On macOS SQLite chooses how to lock by file system: on
+/// FAT, exFAT and some network file systems it locks with a `.lock` file or
+/// directory beside the database, which a live read would create there, so
+/// those are read as a snapshot, which takes no lock.
+#[cfg(target_os = "macos")]
+fn locks_without_files(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `statfs` fills the zeroed struct for the NUL-terminated path,
+    // and `f_fstypename` is NUL-terminated within it.
+    let fstype = unsafe {
+        let mut stat: libc::statfs = std::mem::zeroed();
+        if libc::statfs(name.as_ptr(), &mut stat) != 0 {
+            return false;
+        }
+        std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    };
+    plain_locking(&fstype)
+}
+
+/// Elsewhere SQLite locks with the operating system's locks alone.
+#[cfg(not(target_os = "macos"))]
+fn locks_without_files(_path: &Path) -> bool {
+    true
+}
+
+/// The macOS file systems on which SQLite locks with POSIX locks alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plain_locking(fstype: &str) -> bool {
+    matches!(fstype, "apfs" | "hfs" | "ufs")
 }
 
 /// The live open: `None` when SQLite cannot read the database so, as when
@@ -456,43 +497,129 @@ mod tests {
         Some((count, mode))
     }
 
-    /// While the other application has the database open, a row it has
-    /// committed only to its write-ahead log is read, and no file is created
-    /// or changed but the shared-memory index the writer itself keeps.
+    /// The writer the live-read tests run in a process of their own, as
+    /// OpenCode is: in one process SQLite shares one shared-memory mapping
+    /// between connections, so a reader there would read through the
+    /// writer's. Not a test by itself: it does nothing unless a test starts
+    /// it. It writes a database whose second row is only in its log, says
+    /// `ready`, and waits for its standard input to close; with
+    /// `CVC_TEST_WRITER_CRASH` set it then stops without closing the
+    /// database, as a crash would.
+    #[test]
+    #[ignore = "started by the live-read tests in a process of its own"]
+    fn writer_process() {
+        let Some(dir) = std::env::var_os("CVC_TEST_WRITER_DIR") else {
+            return;
+        };
+        let (_path, writer) = with_logged_row(Path::new(&dir));
+        // On a line of its own: libtest has printed the test's name before.
+        println!("\ncvc-test-writer-ready");
+        use std::io::{BufRead, Write};
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        if std::env::var_os("CVC_TEST_WRITER_CRASH").is_some() {
+            std::mem::forget(writer);
+            std::process::exit(0);
+        }
+        drop(writer);
+    }
+
+    /// A writer in a process of its own over `dir`, ready.
+    #[cfg(unix)]
+    struct Writer(std::process::Child);
+
+    #[cfg(unix)]
+    impl Writer {
+        fn start(dir: &Path, crash: bool) -> Self {
+            use std::io::BufRead;
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "harness::foreign_sqlite::tests::writer_process",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("CVC_TEST_WRITER_DIR", dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            if crash {
+                command.env("CVC_TEST_WRITER_CRASH", "1");
+            }
+            let mut child = command.spawn().unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let ready = std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line == "cvc-test-writer-ready");
+            assert!(ready, "the writer did not start");
+            Writer(child)
+        }
+
+        /// Closes the writer's input and waits for it to stop.
+        fn stop(mut self) {
+            drop(self.0.stdin.take());
+            self.0.wait().unwrap();
+        }
+    }
+
+    /// While another process has the database open, a row it has committed
+    /// only to its write-ahead log is read, and no file appears or changes,
+    /// the shared-memory index included: the reader writes no read marks.
+    #[cfg(unix)]
     #[test]
     fn a_live_read_sees_the_log_and_creates_nothing() {
         let temp = tempfile::TempDir::new().unwrap();
-        let (path, writer) = with_logged_row(temp.path());
+        let writer = Writer::start(temp.path(), false);
+        let path = temp.path().join("state.sqlite");
         let before = state(temp.path());
+        assert_eq!(before.len(), 3, "the database, its log and its index");
         assert_eq!(live_count(&path), Some((2, ReadMode::Live)));
-        let after = state(temp.path());
-        assert_eq!(
-            after
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>(),
-            before
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>(),
-            "no file appears"
-        );
-        let main = |entries: &[(PathBuf, String)]| {
-            entries
-                .iter()
-                .filter(|(path, _)| !path.to_string_lossy().ends_with("-shm"))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            main(&after),
-            main(&before),
-            "the database and its log are unchanged"
-        );
+        assert_eq!(state(temp.path()), before, "byte for byte");
         // The allow-list holds on the live path too.
         let (reader, _) = open_live_allowing(&path, &LIVE).unwrap();
         assert!(reader.prepare("INSERT INTO t VALUES ('c')").is_err());
-        drop(writer);
+        drop(reader);
+        assert_eq!(state(temp.path()), before);
+        writer.stop();
+    }
+
+    /// The log and index a crashed writer left, with no writer running, are
+    /// read without changing them or creating anything.
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_writers_log_is_read_and_nothing_changes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        Writer::start(temp.path(), true).stop();
+        let path = temp.path().join("state.sqlite");
+        let before = state(temp.path());
+        assert_eq!(before.len(), 3, "the crash left the log and the index");
+        assert_eq!(live_count(&path), Some((2, ReadMode::Live)));
+        assert_eq!(state(temp.path()), before, "byte for byte");
+    }
+
+    /// With only one of the log and the index left, the database file alone
+    /// is read, and neither file is created or changed.
+    #[cfg(unix)]
+    #[test]
+    fn with_one_sidecar_the_snapshot_is_read_and_nothing_changes() {
+        for removed in ["state.sqlite-wal", "state.sqlite-shm"] {
+            let temp = tempfile::TempDir::new().unwrap();
+            Writer::start(temp.path(), true).stop();
+            fs::remove_file(temp.path().join(removed)).unwrap();
+            let path = temp.path().join("state.sqlite");
+            let before = state(temp.path());
+            assert_eq!(before.len(), 2, "{removed}");
+            assert_eq!(
+                live_count(&path),
+                Some((1, ReadMode::Snapshot)),
+                "{removed}"
+            );
+            assert_eq!(state(temp.path()), before, "{removed}");
+        }
     }
 
     /// With no write-ahead log or shared-memory file beside it, the database
@@ -532,6 +659,18 @@ mod tests {
             "{read:?}"
         );
         drop(writer);
+    }
+
+    /// On macOS, only file systems where SQLite locks without a lock file
+    /// are read live.
+    #[test]
+    fn live_reads_only_where_locking_creates_no_file() {
+        for fstype in ["apfs", "hfs", "ufs"] {
+            assert!(plain_locking(fstype), "{fstype}");
+        }
+        for fstype in ["msdos", "exfat", "smbfs", "afpfs", "webdav", "nfs", ""] {
+            assert!(!plain_locking(fstype), "{fstype}");
+        }
     }
 
     #[cfg(unix)]
