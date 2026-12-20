@@ -92,6 +92,10 @@ pub struct TranscriptWindow {
     /// again. Set only when the window starts at the cursor and its first
     /// line is that very response (the key the cursor names).
     pub resumes_at_recorded: bool,
+    /// Credential values the reader knows of besides those the window
+    /// names (see [`super::redact`]): replaced wherever they appear. Never
+    /// stored or printed.
+    pub withheld: Vec<String>,
 }
 
 /// What the carry names the response the cursor rests on by.
@@ -152,6 +156,7 @@ impl TranscriptWindow {
             lines,
             limited,
             resumes_at_recorded,
+            withheld: Vec::new(),
         })
     }
 }
