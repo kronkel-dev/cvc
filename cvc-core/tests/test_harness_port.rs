@@ -393,7 +393,7 @@ fn every_cursor_codec_round_trips() {
         ..JsonlCursor::start("/r.jsonl").at(9)
     };
     assert_eq!(JsonlCursor::decode(1, 0, &jsonl.encode()).unwrap(), jsonl);
-    assert_eq!(jsonl.describe(), "ordinal 88");
+    assert_eq!(jsonl.describe(), "ordinal 88 (byte 9)");
     let watermark = SqliteWatermark {
         db_id: "d".into(),
         time_updated_ms: 1,

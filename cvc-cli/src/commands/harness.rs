@@ -740,12 +740,17 @@ impl AdapterVisitor for Uninstall {
             return uninstall_claude_code();
         }
         let removed = |outcome: &cvc_core::harness::adapter::UninstallOutcome| {
-            println!(
-                "Removed {} CVC hook entr{} from {}",
-                outcome.removed,
-                if outcome.removed == 1 { "y" } else { "ies" },
-                printable_path(&outcome.location)
-            );
+            if outcome.removed > 0 {
+                println!(
+                    "Removed {} CVC hook entr{} from {}",
+                    outcome.removed,
+                    if outcome.removed == 1 { "y" } else { "ies" },
+                    printable_path(&outcome.location)
+                );
+            }
+            for note in &outcome.notes {
+                println!("  {}", printable(note));
+            }
         };
         if let Some(outcome) = adapter.uninstall_without_repository(scope) {
             let outcome = outcome?;
@@ -763,14 +768,17 @@ impl AdapterVisitor for Uninstall {
         let layout = discover_initialized()?;
         let context = InstallContext { layout: &layout };
         let installed = adapter.status(&context)?.installed;
-        if installed.contains(&scope) {
-            removed(&adapter.uninstall(&context, scope)?);
-        } else {
+        // Uninstalling where only some of the scope's files hold entries
+        // (one worktree of a project, say) removes those.
+        let outcome = adapter.uninstall(&context, scope)?;
+        if outcome.removed == 0 && outcome.notes.is_empty() {
             println!(
                 "No CVC {} hooks are installed for {}",
                 A::ID.display(),
                 scope_name(scope)
             );
+        } else {
+            removed(&outcome);
         }
         for other in installed.into_iter().filter(|other| *other != scope) {
             println!(
