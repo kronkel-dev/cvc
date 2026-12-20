@@ -47,9 +47,18 @@ pub struct HookInstallOutcome {
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
 /// is relevant. The `case` filters on exactly that without starting `cvc`, so
-/// `git checkout`/`git switch` and file checkouts pay for a shell pattern
-/// match and nothing else. The binary it runs narrows this further: it acts
-/// only inside a linked worktree.
+/// file checkouts, and `git checkout`/`git switch` in a checkout without a
+/// `.codex/hooks.json`, pay for a shell pattern match and nothing else. The
+/// binary it runs narrows this further: it acts only inside a linked
+/// worktree.
+///
+/// The one other case is a branch switch (a real previous ref, flag 1) in a
+/// checkout that has a `.codex/hooks.json`: the branch now checked out may
+/// have a `.gitignore` that un-ignores it, and CVC's entries in it hold the
+/// machine-specific path of `cvc`. The block then runs only the binary of
+/// the Codex record, which removes CVC's entries if Git no longer ignores the
+/// file ([`crate::codex::hooks::recheck_after_checkout`]); a record or binary
+/// it cannot use there is reported on one line.
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
@@ -64,7 +73,11 @@ pub struct HookInstallOutcome {
 /// cannot be used (a symlink or a symlinked directory, unreadable, empty, not
 /// an absolute path), and a binary that is missing or not an executable file,
 /// are each reported on exactly one line, with echoed paths cut to 200
-/// characters; only the absence of a record is silent. It uses only shell
+/// bytes (a path holding a control character is not echoed at all); only
+/// the absence of a record is silent. A usable record is exactly one line,
+/// an absolute path (a drive-letter path only in Windows builds, as the Rust
+/// half reads it), and the messages hold no backtick, which a heredoc left
+/// open above the block would expand (#165). It uses only shell
 /// builtins besides `git` itself, works under `set -u`, and ends by restoring
 /// the status the script had when it started, because the hook's exit status
 /// becomes the exit status of `git checkout`, `git switch` and
@@ -89,24 +102,34 @@ pub struct HookInstallOutcome {
 /// content above and below untouched. A block newer than this build's is left
 /// alone ([`HookAction::SkippedNewer`]). Bump the version (and
 /// `POST_CHECKOUT_VERSION`) when the block changes.
-pub const POST_CHECKOUT_HOOK: &str = r#"
-# CVC Hook: post-checkout begin (v2)
+macro_rules! post_checkout_block {
+    ($absolute:literal) => {
+        concat!(
+            r#"
+# CVC Hook: post-checkout begin (v3)
 cvc_status=$?
+cvc_mode=
 case "${3:-}:${1:-}" in
-1:*[!0]*|1:) ;;
-1:*)
+1:*[!0]*) [ ! -f .codex/hooks.json ] || cvc_mode=switch ;;
+1:) ;;
+1:*) cvc_mode=new ;;
+esac
+if [ -n "$cvc_mode" ]; then
     cvc_common=$(git rev-parse --git-common-dir 2>/dev/null) || cvc_common=
     cvc_dir="$cvc_common/cvc/harness"
     cvc_stop=
     cvc_ran=
     for cvc_harness in claude-code codex; do
         [ -z "$cvc_stop" ] || break
+        # After a branch switch only Codex's file is checked.
+        [ "$cvc_mode" = new ] || [ "$cvc_harness" = codex ] || continue
         case "$cvc_harness" in
         claude-code) cvc_agent='Claude Code' ;;
         *) cvc_agent=Codex ;;
         esac
         cvc_record="$cvc_dir/$cvc_harness.path"
         cvc_bin=
+        cvc_more=
         cvc_state=none
         if [ -n "$cvc_common" ]; then
             # A directory of records that cannot be used is reported once,
@@ -118,40 +141,75 @@ case "${3:-}:${1:-}" in
                 cvc_state=bad
             elif [ -e "$cvc_record" ]; then
                 cvc_state=bad
-                if [ -f "$cvc_record" ] && [ -r "$cvc_record" ]; then
-                    IFS= read -r cvc_bin 2>/dev/null < "$cvc_record" || :
+                # Exactly one line, as the Rust half reads the record.
+                if [ -f "$cvc_record" ] && [ -r "$cvc_record" ] && {
+                    { IFS= read -r cvc_bin || [ -n "$cvc_bin" ]; } &&
+                        ! { IFS= read -r cvc_more || [ -n "$cvc_more" ]; }
+                } 2>/dev/null < "$cvc_record"; then
                     case "$cvc_bin" in
-                    /*|[A-Za-z]:/*|[A-Za-z]:\\*) cvc_state=run ;;
+                    "#,
+            $absolute,
+            r#") cvc_state=run ;;
                     esac
                 fi
             fi
         fi
+        cvc_problem=
         case "$cvc_state" in
-        bad)
-            printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_record" "$cvc_harness" >&2 || :
-            ;;
+        bad) cvc_problem=record ;;
         run)
             if [ ! -e "$cvc_bin" ]; then
-                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                cvc_problem=missing
             elif [ "$cvc_bin" = "$cvc_ran" ]; then
                 :
             elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
                 "$cvc_bin" hook post-checkout "$@" || :
                 cvc_ran=$cvc_bin
             else
-                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                cvc_problem=executable
             fi
             ;;
         esac
+        cvc_show_record=$cvc_record
+        case "$cvc_show_record" in
+        *[[:cntrl:]]*) cvc_show_record='(a path with control characters)' ;;
+        esac
+        cvc_show_bin=$cvc_bin
+        case "$cvc_show_bin" in
+        *[[:cntrl:]]*) cvc_show_bin='(a path with control characters)' ;;
+        esac
+        if [ -n "$cvc_problem" ] && [ "$cvc_mode" = switch ]; then
+            printf 'CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see "cvc harness status codex"\n' >&2 || :
+        else
+            case "$cvc_problem" in
+            record)
+                printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_record" "$cvc_harness" >&2 || :
+                ;;
+            missing)
+                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_bin" "$cvc_harness" >&2 || :
+                ;;
+            executable)
+                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_bin" "$cvc_harness" >&2 || :
+                ;;
+            esac
+        fi
     done
-    ;;
-esac
+fi
 (exit "$cvc_status")
 # CVC Hook: post-checkout end
-"#;
+"#
+        )
+    };
+}
 
-/// The version of the managed `post-checkout` block this build writes.
-const POST_CHECKOUT_VERSION: u32 = 2;
+/// The version of the managed `post-checkout` block this build writes, which
+/// [`POST_CHECKOUT_HOOK`]'s begin line says (tied by a test).
+pub const POST_CHECKOUT_VERSION: u32 = 3;
+
+#[cfg(windows)]
+pub const POST_CHECKOUT_HOOK: &str = post_checkout_block!(r"/*|[A-Za-z]:/*|[A-Za-z]:\\*");
+#[cfg(not(windows))]
+pub const POST_CHECKOUT_HOOK: &str = post_checkout_block!("/*");
 
 /// The version of the managed blocks in `post-commit`, `pre-push`,
 /// `post-merge` and `post-rewrite` this build writes, and the newest it can
@@ -917,5 +975,27 @@ mod tests {
             assert!(note.starts_with("CVC: hook skipped"), "{value}");
             assert!(note.contains("0.8.0") && !note.contains('\n'), "{value}");
         }
+    }
+
+    /// Security review M3: the version the begin line says is the one this
+    /// build writes, so its own block is never taken for another version.
+    #[test]
+    fn the_post_checkout_block_has_one_begin_line_and_its_platforms_paths() {
+        assert_eq!(
+            POST_CHECKOUT_HOOK
+                .matches(&format!(
+                    "# CVC Hook: post-checkout begin (v{POST_CHECKOUT_VERSION})\n"
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            POST_CHECKOUT_HOOK
+                .matches("# CVC Hook: post-checkout begin")
+                .count(),
+            1
+        );
+        // #165: drive letters only on Windows.
+        assert_eq!(POST_CHECKOUT_HOOK.contains("[A-Za-z]:"), cfg!(windows));
     }
 }

@@ -1582,6 +1582,58 @@ fn a_scan_finds_threads_the_index_has_not_seen_yet() {
     assert_eq!(scanned.len(), 2, "{scanned:?}");
 }
 
+/// Public issue 260: a checkout an install skips (Git would not ignore the
+/// file there) is a note that names the cause, not a problem whose advice,
+/// a reinstall, would skip it again; the project counts as installed when
+/// every other checkout holds CVC's hooks; the checkout the command runs in
+/// is marked.
+#[test]
+fn status_reports_each_checkout_and_a_skipped_one_by_its_cause() {
+    let main = PathBuf::from("/repo");
+    let skipped = PathBuf::from("/wt-unignored");
+    let why = skip_reason(&hooks::CreateRefused::NotIgnored);
+    let mut status = HarnessStatus::default();
+    project_status(
+        &[
+            (main.clone(), CheckoutState::Installed, false),
+            (skipped.clone(), CheckoutState::Skipped(why.clone()), true),
+        ],
+        &mut status,
+    );
+    assert_eq!(status.installed, [InstallScope::Project]);
+    assert!(status.problems.is_empty(), "{:?}", status.problems);
+    assert_eq!(status.notes.len(), 2);
+    assert!(status.notes[1].starts_with(&format!(
+        "skipped {} (this checkout): Git does not ignore .codex/hooks.json there (a .gitignore rule overrides CVC's info/exclude entry)",
+        skipped.display()
+    )));
+    assert!(!status.notes[1].contains("run `cvc harness install codex` to add them"));
+
+    // A checkout an install would write, without CVC's hooks, is a problem.
+    let mut status = HarnessStatus::default();
+    project_status(
+        &[
+            (main.clone(), CheckoutState::Installed, true),
+            (skipped.clone(), CheckoutState::Missing, false),
+        ],
+        &mut status,
+    );
+    assert!(status.installed.is_empty());
+    assert_eq!(status.problems.len(), 1);
+    assert!(status.notes[0].ends_with("(this checkout)"));
+
+    // Nothing installed anywhere: nothing per checkout to say.
+    let mut status = HarnessStatus::default();
+    project_status(
+        &[
+            (main, CheckoutState::Missing, true),
+            (skipped, CheckoutState::Skipped(why), false),
+        ],
+        &mut status,
+    );
+    assert_eq!(status, HarnessStatus::default());
+}
+
 /// A thread is recorded by a scan where it started, and a scan says how
 /// many it left to another place.
 #[test]

@@ -1,8 +1,10 @@
 //! Installing CVC's Codex hooks, the way Codex documents them: entries in a
 //! `hooks.json` file, for the project (`.codex/hooks.json` in every checkout
-//! of the repository: Codex 0.177.4 reads a linked worktree's project hooks
-//! from the worktree's own `.codex/hooks.json`, not the main checkout's) or
-//! for the user (`$CODEX_HOME/hooks.json`).
+//! of the repository) or for the user (`$CODEX_HOME/hooks.json`). Which file
+//! Codex 0.177.4 reads in a linked worktree was seen to differ between live
+//! runs: in one it loaded no project hooks there at all, in another it used
+//! the main checkout's file and asked for no approval. Writing every
+//! checkout's own file covers both.
 //!
 //! Only `hooks.json` is ever written. Codex runs a hook only once the person
 //! has reviewed and approved it in Codex (`/hooks`), and records that
@@ -16,12 +18,13 @@
 //! `<absolute cvc> ingest codex --hook`, which prints nothing and never exits
 //! with status 2.
 use super::home::CodexHome;
+use super::ordered_json::{self, Json};
 use crate::claude_code::settings::{
-    binary_problem, ensure_exclude_entry, read_settings, shell_quote, write_settings,
+    binary_problem, ensure_exclude_entry, read_settings, shell_quote,
 };
 use crate::repository::RepositoryLayout;
 use anyhow::{anyhow, bail, Context, Result};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -266,6 +269,114 @@ pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()
     create(&file, command)
 }
 
+/// What [`recheck_after_checkout`] did to a checkout's project hooks file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recheck {
+    /// Nothing to do: no file, no entry of CVC's in it, or Git ignores it.
+    Nothing,
+    /// Git tracks the file on the branch now checked out, and it holds an
+    /// entry of CVC's: it is the branch's, and was left as it is.
+    Tracked,
+    /// The file held only CVC's entries and Git would not ignore it: removed
+    /// (its directory stays). `ignore_unknown` is set when Git gave no
+    /// answer rather than "no".
+    RemovedFile { ignore_unknown: bool },
+    /// The file held the person's entries too: only CVC's were removed, and
+    /// everything else kept its place.
+    RemovedEntries {
+        removed: usize,
+        ignore_unknown: bool,
+    },
+    /// Git would not ignore the file, and it could not be read to look for
+    /// CVC's entries (not JSON, too large, a link): left as it is, `reason`
+    /// says why.
+    Unreadable {
+        reason: String,
+        ignore_unknown: bool,
+    },
+}
+
+/// After a checkout in the checkout at `root` (a branch switch, or leaving
+/// an unborn branch): when its project hooks file holds CVC's entries (the
+/// machine-specific path of `cvc`) and Git, asked with `git check-ignore`,
+/// does not say it ignores the file on the branch now checked out (that
+/// branch's `.gitignore` un-ignores it, or Git gives no answer), the file
+/// could be committed. CVC's entries are then removed: the whole file when it
+/// holds nothing else, else only CVC's entries, keeping the order of the
+/// rest. The `.codex` directory always stays. A file Git tracks is the
+/// branch's and is left alone, and a file that cannot be read is reported,
+/// not guessed at. Fail closed: the path goes rather than stay where a
+/// commit could carry it.
+pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
+    let file = checkout_file(root);
+    if !check_dir(&file.dir)? {
+        return Ok(Recheck::Nothing);
+    }
+    match fs::symlink_metadata(&file.path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Recheck::Nothing),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {}", file.path.display()))
+        }
+    }
+    let settings = read_hooks(&file.path);
+    if matches!(&settings, Ok(settings) if !holds_cvc_entry(settings)) {
+        return Ok(Recheck::Nothing);
+    }
+    if tracked_in(root)? {
+        return Ok(if settings.is_ok() {
+            Recheck::Tracked
+        } else {
+            Recheck::Nothing
+        });
+    }
+    let ignore_unknown =
+        match crate::claude_code::settings::git_ignores(root, PROJECT_HOOKS_RELATIVE_PATH) {
+            Some(true) => return Ok(Recheck::Nothing),
+            Some(false) => false,
+            None => true,
+        };
+    let mut settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => {
+            return Ok(Recheck::Unreadable {
+                reason: format!("{error:#}"),
+                ignore_unknown,
+            })
+        }
+    };
+    let removed = strip_cvc_entries(&mut settings);
+    if settings == Json::Object(Vec::new()) {
+        fs::remove_file(&file.path)
+            .with_context(|| format!("failed to remove {}", file.path.display()))?;
+        return Ok(Recheck::RemovedFile { ignore_unknown });
+    }
+    write_hooks(&file, &settings)?;
+    Ok(Recheck::RemovedEntries {
+        removed,
+        ignore_unknown,
+    })
+}
+
+/// Whether `settings` holds an entry of CVC's.
+fn holds_cvc_entry(settings: &Json) -> bool {
+    let Some(Json::Object(hooks)) = settings.get("hooks") else {
+        return false;
+    };
+    hooks.iter().any(|(_, groups)| match groups {
+        Json::Array(groups) => groups.iter().any(|group| match group.get("hooks") {
+            Some(Json::Array(handlers)) => handlers.iter().any(|handler| {
+                handler
+                    .get("command")
+                    .and_then(Json::as_str)
+                    .is_some_and(is_cvc_command)
+            }),
+            _ => false,
+        }),
+        _ => false,
+    })
+}
+
 /// Writes CVC's entries into `file`, keeping everything else in it. An
 /// entry of CVC's already there is brought up to date. Idempotent.
 pub fn install(file: &HooksFile, command: &str) -> Result<Action> {
@@ -282,63 +393,64 @@ fn create(file: &HooksFile, command: &str) -> Result<()> {
 fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<Action> {
     let dir_exists = check_dir(&file.dir)?;
     let mut settings = if create_only {
-        Map::new()
+        Json::Object(Vec::new())
     } else {
-        read_settings(&file.path)?
+        read_hooks(&file.path)?
     };
-    let hooks = settings
-        .entry("hooks")
-        .or_insert_with(|| Value::Object(Map::new()))
+    let refuse = |what: &str| anyhow!("refusing to modify {}: {what}", file.path.display());
+    let root = settings
         .as_object_mut()
-        .ok_or_else(|| {
-            anyhow!(
-                "refusing to modify {}: \"hooks\" is not an object",
-                file.path.display()
-            )
-        })?;
+        .ok_or_else(|| refuse("top level is not a JSON object"))?;
+    let hooks = ordered_json::entry(root, "hooks", || Json::Object(Vec::new()))
+        .as_object_mut()
+        .ok_or_else(|| refuse("\"hooks\" is not an object"))?;
     let mut existed = false;
     let mut changed = false;
     for (event, matcher, timeout) in HOOK_EVENTS {
-        let groups = hooks
-            .entry(event)
-            .or_insert_with(|| Value::Array(Vec::new()))
+        let groups = ordered_json::entry(hooks, event, || Json::Array(Vec::new()))
             .as_array_mut()
-            .ok_or_else(|| {
-                anyhow!(
-                    "refusing to modify {}: hooks.{event} is not an array",
-                    file.path.display()
-                )
-            })?;
+            .ok_or_else(|| refuse(&format!("hooks.{event} is not an array")))?;
         let mut found = false;
         for group in groups.iter_mut() {
-            let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            let Some(handlers) = group.get_mut("hooks").and_then(Json::as_array_mut) else {
                 continue;
             };
             for handler in handlers.iter_mut() {
-                let Some(existing) = handler.get("command").and_then(Value::as_str) else {
+                let Some(existing) = handler.get("command").and_then(Json::as_str) else {
                     continue;
                 };
                 if !is_cvc_command(existing) {
                     continue;
                 }
+                let stale = existing != command;
+                let late = handler.get("timeout").and_then(Json::as_u64) != Some(timeout);
                 found = true;
                 existed = true;
-                if existing != command {
-                    handler["command"] = Value::String(command.to_owned());
+                let Some(fields) = handler.as_object_mut() else {
+                    continue;
+                };
+                if stale {
+                    ordered_json::set(fields, "command", Json::String(command.to_owned()));
                     changed = true;
                 }
-                if handler.get("timeout").and_then(Value::as_u64) != Some(timeout) {
-                    handler["timeout"] = json!(timeout);
+                if late {
+                    ordered_json::set(fields, "timeout", Json::Number(timeout.into()));
                     changed = true;
                 }
             }
         }
         if !found {
-            let handler = json!({"type": "command", "command": command, "timeout": timeout});
-            groups.push(match matcher {
-                Some(matcher) => json!({"matcher": matcher, "hooks": [handler]}),
-                None => json!({"hooks": [handler]}),
-            });
+            let handler = Json::Object(vec![
+                ("type".to_owned(), Json::String("command".to_owned())),
+                ("command".to_owned(), Json::String(command.to_owned())),
+                ("timeout".to_owned(), Json::Number(timeout.into())),
+            ]);
+            let mut group = Vec::new();
+            if let Some(matcher) = matcher {
+                group.push(("matcher".to_owned(), Json::String(matcher.to_owned())));
+            }
+            group.push(("hooks".to_owned(), Json::Array(vec![handler])));
+            groups.push(Json::Object(group));
             changed = true;
         }
     }
@@ -349,8 +461,11 @@ fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<Ac
             check_dir(&file.dir)?;
         }
         if create_only {
-            crate::claude_code::settings::create_settings(&file.dir, &file.path, &settings)
-                .map_err(|error| {
+            let Value::Object(map) = serde_json::to_value(&settings)? else {
+                bail!("CVC's hooks did not render as a JSON object");
+            };
+            crate::claude_code::settings::create_settings(&file.dir, &file.path, &map).map_err(
+                |error| {
                     if error
                         .downcast_ref::<std::io::Error>()
                         .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
@@ -359,9 +474,10 @@ fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<Ac
                     } else {
                         error
                     }
-                })?;
+                },
+            )?;
         } else {
-            write_settings(&file.dir, &file.path, &settings)?;
+            write_hooks(file, &settings)?;
         }
     }
     Ok(if !existed {
@@ -373,6 +489,77 @@ fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<Ac
     })
 }
 
+/// The hooks file at `path`, keys in the order they are written (an empty
+/// object when it is missing or blank), with the settings reader's checks.
+fn read_hooks(path: &Path) -> Result<Json> {
+    let Some(text) = crate::claude_code::settings::read_settings_text(path)? else {
+        return Ok(Json::Object(Vec::new()));
+    };
+    match serde_json::from_str::<Json>(&text) {
+        Ok(value @ Json::Object(_)) => Ok(value),
+        Ok(_) => bail!(
+            "refusing to modify {}: top level is not a JSON object",
+            path.display()
+        ),
+        Err(error) => bail!(
+            "refusing to modify {}: not valid JSON ({error})",
+            path.display()
+        ),
+    }
+}
+
+/// Writes `settings` to `file` atomically, keys in their order.
+fn write_hooks(file: &HooksFile, settings: &Json) -> Result<()> {
+    let mut rendered = serde_json::to_string_pretty(settings)?;
+    rendered.push('\n');
+    crate::claude_code::settings::write_settings_rendered(&file.dir, &file.path, &rendered)
+}
+
+/// Removes every entry of CVC's from `settings`, and a group, an event and
+/// `hooks` that it leaves empty; returns how many entries went. Everything
+/// else keeps its place.
+fn strip_cvc_entries(settings: &mut Json) -> usize {
+    let Some(root) = settings.as_object_mut() else {
+        return 0;
+    };
+    let Some(at) = root.iter().position(|(key, _)| key == "hooks") else {
+        return 0;
+    };
+    let Some(hooks) = root[at].1.as_object_mut() else {
+        return 0;
+    };
+    let mut removed = 0;
+    let mut emptied = Vec::new();
+    for (event, groups) in hooks.iter_mut() {
+        let Some(groups) = groups.as_array_mut() else {
+            continue;
+        };
+        let before = removed;
+        groups.retain_mut(|group| {
+            let Some(handlers) = group.get_mut("hooks").and_then(Json::as_array_mut) else {
+                return true;
+            };
+            let count = handlers.len();
+            handlers.retain(|handler| {
+                !handler
+                    .get("command")
+                    .and_then(Json::as_str)
+                    .is_some_and(is_cvc_command)
+            });
+            removed += count - handlers.len();
+            !(handlers.is_empty() && count > 0)
+        });
+        if removed > before && groups.is_empty() {
+            emptied.push(event.clone());
+        }
+    }
+    hooks.retain(|(event, _)| !emptied.contains(event));
+    if removed > 0 && hooks.is_empty() {
+        root.remove(at);
+    }
+    removed
+}
+
 /// Removes every entry of CVC's from `file` and nothing else: a group left
 /// without entries, an event left without groups and a file left empty go
 /// with it. Returns how many entries were removed and whether the file was
@@ -381,47 +568,17 @@ pub fn uninstall(file: &HooksFile) -> Result<(usize, bool)> {
     if !check_dir(&file.dir)? {
         return Ok((0, false));
     }
-    let mut settings = read_settings(&file.path)?;
-    let Some(Value::Object(hooks)) = settings.get_mut("hooks") else {
-        return Ok((0, false));
-    };
-    let mut removed = 0;
-    let events: Vec<String> = hooks.keys().cloned().collect();
-    for event in events {
-        let Some(Value::Array(groups)) = hooks.get_mut(&event) else {
-            continue;
-        };
-        let before = removed;
-        groups.retain_mut(|group| {
-            let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
-                return true;
-            };
-            let count = handlers.len();
-            handlers.retain(|handler| {
-                !handler
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_cvc_command)
-            });
-            removed += count - handlers.len();
-            !(handlers.is_empty() && count > 0)
-        });
-        if removed > before && groups.is_empty() {
-            hooks.remove(&event);
-        }
-    }
+    let mut settings = read_hooks(&file.path)?;
+    let removed = strip_cvc_entries(&mut settings);
     if removed == 0 {
         return Ok((0, false));
     }
-    if hooks.is_empty() {
-        settings.remove("hooks");
-    }
-    if settings.is_empty() {
+    if settings == Json::Object(Vec::new()) {
         fs::remove_file(&file.path)
             .with_context(|| format!("failed to remove {}", file.path.display()))?;
         return Ok((removed, true));
     }
-    write_settings(&file.dir, &file.path, &settings)?;
+    write_hooks(file, &settings)?;
     Ok((removed, false))
 }
 
@@ -446,6 +603,7 @@ pub fn installed(file: &HooksFile) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Map};
 
     fn file(temp: &tempfile::TempDir) -> HooksFile {
         HooksFile {
@@ -569,6 +727,111 @@ mod tests {
         assert_eq!(written, json!({"hooks": {}}));
         // No temporary file is left beside it.
         assert_eq!(fs::read_dir(&file.dir).unwrap().count(), 1);
+    }
+
+    /// Public issue 260: after a branch switch, a file of CVC's that Git
+    /// would no longer ignore goes (only CVC's entries, when the person's
+    /// are in it too); one Git ignores or tracks stays as it is.
+    #[test]
+    fn a_hooks_file_git_no_longer_ignores_loses_cvcs_entries_and_only_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repository = git2::Repository::init(temp.path()).unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let file = checkout_file(&root);
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+
+        fs::write(root.join(".git/info/exclude"), "/.codex/hooks.json\n").unwrap();
+        install(&file, &command()).unwrap();
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+        assert!(installed(&file));
+
+        // The branch's .gitignore un-ignores it: the CVC-only file goes.
+        fs::write(root.join(".gitignore"), "!/.codex/hooks.json\n").unwrap();
+        assert_eq!(
+            recheck_after_checkout(&root).unwrap(),
+            Recheck::RemovedFile {
+                ignore_unknown: false
+            }
+        );
+        assert!(!file.path.exists());
+        // The directory stays: it may be the person's (security review F7).
+        assert!(file.dir.is_dir());
+
+        // The person's own entries stay, and only they.
+        let own = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}});
+        fs::write(&file.path, own.to_string()).unwrap();
+        install(&file, &command()).unwrap();
+        assert_eq!(
+            recheck_after_checkout(&root).unwrap(),
+            Recheck::RemovedEntries {
+                removed: 4,
+                ignore_unknown: false
+            }
+        );
+        let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(left, own);
+        // Nothing of CVC's is left to remove.
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+
+        // A file the branch tracks is the branch's.
+        install(&file, &command()).unwrap();
+        let mut index = repository.index().unwrap();
+        index
+            .add_path(Path::new(PROJECT_HOOKS_RELATIVE_PATH))
+            .unwrap();
+        index.write().unwrap();
+        let before = fs::read(&file.path).unwrap();
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Tracked);
+        assert_eq!(fs::read(&file.path).unwrap(), before);
+    }
+
+    /// Security review F7: a file that cannot be read is reported where Git
+    /// would not ignore it, never passed over in silence; and one Git ignores
+    /// stays quiet.
+    #[test]
+    fn an_unreadable_hooks_file_git_does_not_ignore_is_reported() {
+        let temp = tempfile::TempDir::new().unwrap();
+        git2::Repository::init(temp.path()).unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let file = checkout_file(&root);
+        fs::create_dir_all(&file.dir).unwrap();
+        fs::write(&file.path, "{ not json").unwrap();
+        fs::write(root.join(".git/info/exclude"), "/.codex/hooks.json\n").unwrap();
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+        fs::write(root.join(".gitignore"), "!/.codex/hooks.json\n").unwrap();
+        for content in [
+            "{ not json".to_owned(),
+            format!("{{\"x\": \"{}\"}}", "a".repeat(5 * 1024 * 1024)),
+        ] {
+            fs::write(&file.path, &content).unwrap();
+            match recheck_after_checkout(&root).unwrap() {
+                Recheck::Unreadable {
+                    reason,
+                    ignore_unknown: false,
+                } => assert!(reason.contains("hooks.json"), "{reason}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), content);
+        }
+    }
+
+    /// Security review F7: installing and stripping CVC's entries keep the
+    /// order of everything else in the person's file.
+    #[test]
+    fn the_persons_keys_keep_their_order() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = file(&temp);
+        fs::create_dir_all(&file.dir).unwrap();
+        let own = "{\n  \"zeta\": 1,\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"notify-send done\"\n          }\n        ]\n      }\n    ]\n  },\n  \"alpha\": 2\n}\n";
+        fs::write(&file.path, own).unwrap();
+        install(&file, &command()).unwrap();
+        let installed = fs::read_to_string(&file.path).unwrap();
+        let zeta = installed.find("\"zeta\"").unwrap();
+        let hooks = installed.find("\"hooks\"").unwrap();
+        let alpha = installed.find("\"alpha\"").unwrap();
+        assert!(zeta < hooks && hooks < alpha, "{installed}");
+        assert_eq!(uninstall(&file).unwrap(), (4, false));
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), own);
     }
 
     #[cfg(unix)]

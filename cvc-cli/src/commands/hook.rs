@@ -82,7 +82,23 @@ fn is_null_oid(text: &str) -> bool {
 ///
 /// Advisory like every hook: this always succeeds, whatever happens.
 pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()> {
-    if flag != "1" || !is_null_oid(previous) {
+    if flag != "1" {
+        return Ok(());
+    }
+    if !is_null_oid(previous) {
+        // A branch switch: the branch now checked out may un-ignore the
+        // Codex project hooks file, which holds the path of `cvc`.
+        let outcome = env::current_dir()
+            .context("Failed to get current directory")
+            .and_then(|cwd| recheck_codex_hooks_file(&cwd));
+        match outcome {
+            Ok(Some(line)) => eprintln!("{line}"),
+            Ok(None) => {}
+            Err(error) => eprintln!(
+                "CVC: post-checkout: {}",
+                warning_text(&format!("{error:#}"))
+            ),
+        }
         return Ok(());
     }
     let outcome = env::current_dir()
@@ -109,7 +125,7 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     match outcome {
         Ok(Propagation::Nothing) => {}
         Ok(Propagation::Installed) => println!(
-            "CVC: installed the Codex capture hooks in this worktree ({}); Codex runs them once you approve them in /hooks",
+            "CVC: installed the Codex capture hooks in this worktree ({}); Codex may ask you to approve them in /hooks",
             cvc_core::codex::hooks::PROJECT_HOOKS_RELATIVE_PATH
         ),
         Ok(Propagation::Declined(reason)) => eprintln!(
@@ -121,7 +137,82 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
             warning_text(&format!("{error:#}"))
         ),
     }
+    // Leaving an unborn branch looks the same to Git as a new worktree, and
+    // the branch now checked out may un-ignore the Codex hooks file too.
+    let outcome = env::current_dir()
+        .context("Failed to get current directory")
+        .and_then(|cwd| recheck_codex_hooks_file(&cwd));
+    match outcome {
+        Ok(Some(line)) => eprintln!("{line}"),
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "CVC: post-checkout: {}",
+            warning_text(&format!("{error:#}"))
+        ),
+    }
     Ok(())
+}
+
+/// After a branch switch in the checkout at `cwd`: the one line to print
+/// when CVC's entries had to leave its `.codex/hooks.json` because Git does
+/// not ignore the file on this branch, or when Git tracks it with CVC's
+/// entries in it (see [`cvc_core::codex::hooks::recheck_after_checkout`]).
+/// Outside a CVC-initialized checkout it does nothing.
+fn recheck_codex_hooks_file(cwd: &Path) -> Result<Option<String>> {
+    use cvc_core::codex::hooks::{recheck_after_checkout, PROJECT_HOOKS_RELATIVE_PATH};
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(root) = layout.worktree_root() else {
+        return Ok(None);
+    };
+    if !layout.cvc_dir().is_dir() {
+        return Ok(None);
+    }
+    Ok(recheck_line(
+        recheck_after_checkout(root)?,
+        PROJECT_HOOKS_RELATIVE_PATH,
+    ))
+}
+
+/// The line for what [`recheck_codex_hooks_file`] found.
+fn recheck_line(recheck: cvc_core::codex::hooks::Recheck, file: &str) -> Option<String> {
+    use cvc_core::codex::hooks::Recheck;
+    let why = |unknown: bool| {
+        if unknown {
+            "Git could not say whether it ignores the file on this branch"
+        } else {
+            "Git does not ignore the file on this branch"
+        }
+    };
+    match recheck {
+        Recheck::Nothing => None,
+        Recheck::Tracked => Some(format!(
+            "CVC: warning: Git tracks {file} on this branch and it holds CVC's machine-specific Codex hook path; CVC left it as it is"
+        )),
+        Recheck::RemovedFile { ignore_unknown } => Some(format!(
+            "CVC: removed {file} from this worktree: {}, and it held only CVC's Codex hooks with a machine-specific path (run \"cvc harness install codex\" on a branch that ignores it to restore them)",
+            why(ignore_unknown)
+        )),
+        Recheck::Unreadable {
+            reason,
+            ignore_unknown,
+        } => Some(format!(
+            "CVC: warning: could not check {file} in this worktree for CVC's machine-specific Codex hook path ({}), and {}; check it before you commit",
+            warning_text(&reason).replace('\n', " "),
+            why(ignore_unknown)
+        )),
+        Recheck::RemovedEntries {
+            removed,
+            ignore_unknown,
+        } => Some(format!(
+            "CVC: removed CVC's {removed} Codex hook entr{} from {file} in this worktree: {}; your own entries in it stay",
+            if removed == 1 { "y" } else { "ies" },
+            why(ignore_unknown)
+        )),
+    }
 }
 
 /// Installs CVC's Codex project hooks into the new linked worktree at
@@ -496,8 +587,11 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     // acknowledged. The line does not name the agent: ingest links only a
     // commit it finds in its own session's tool output, so the line links
     // nothing by itself. Both are decided by reading alone.
-    let evidence_wanted = cvc_core::claude_code::settings::installed(&layout)
-        || commit_from_capturing_agent_session(repo);
+    let evidence_wanted = evidence_wanted(
+        &HarnessId::commit_markers_in(|name| env::var_os(name)),
+        |harness| privacy::capture_covers(repo, harness.channel()).unwrap_or(false),
+        || cvc_core::claude_code::settings::installed(&layout),
+    );
 
     // An agent's sandbox (Codex's `workspace-write` keeps `.git` read-only)
     // can leave the store unwritable to a commit that still happened. The
@@ -548,6 +642,25 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     start_opencode_sweep(repo, current_dir);
 
     Ok(())
+}
+
+/// Whether the post-commit hook names the commit for an agent session's
+/// ingest: only for a commit made from an agent's session, recognised by the
+/// marker each agent sets for the commands it runs (Claude Code
+/// `CLAUDECODE=1`, Codex `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`,
+/// Cursor `CURSOR_AGENT=1`), which Git's hooks inherit (`markers`), and then
+/// only where that agent may be recorded here: the capture acknowledgement
+/// covers its channel (`covers`; coverage that cannot be read counts as
+/// none), or, for Claude Code, this checkout's own harness is installed
+/// (`claude_code_installed`). A person's commit, with no marker, gets no line.
+fn evidence_wanted(
+    markers: &[HarnessId],
+    covers: impl Fn(HarnessId) -> bool,
+    claude_code_installed: impl Fn() -> bool,
+) -> bool {
+    markers.iter().any(|harness| {
+        covers(*harness) || (*harness == HarnessId::ClaudeCode && claude_code_installed())
+    })
 }
 
 /// The payload of the OpenCode ingest a commit made from an OpenCode
@@ -618,20 +731,6 @@ fn start_opencode_sweep(repo: &Repository, directory: &Path) {
         use std::io::Write;
         let _ = stdin.write_all(payload.as_bytes());
     }
-}
-
-/// Whether this commit was made from an agent's session in a repository
-/// whose capture acknowledgement covers that agent's own channel, so a
-/// user-scoped install may be ingesting that session. Each agent sets its
-/// marker for the commands it runs (Claude Code `CLAUDECODE=1`, Codex
-/// `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`, Cursor
-/// `CURSOR_AGENT=1`), and Git's hooks inherit it. Coverage that cannot be
-/// read counts as none: the line is evidence for capture, which that would
-/// refuse anyway.
-fn commit_from_capturing_agent_session(repo: &Repository) -> bool {
-    HarnessId::commit_markers_in(|name| env::var_os(name))
-        .into_iter()
-        .any(|harness| privacy::capture_covers(repo, harness.channel()).unwrap_or(false))
 }
 
 /// Whether the CVC store of the repository the hook runs in is read-only
@@ -710,7 +809,75 @@ fn head_short_sha(repo: &Repository) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_null_oid, observe_pre_push, opencode_sweep_payload, warning_text};
+    use super::{
+        evidence_wanted, is_null_oid, observe_pre_push, opencode_sweep_payload, recheck_line,
+        warning_text,
+    };
+    use cvc_core::codex::hooks::Recheck;
+    use cvc_core::harness::HarnessId;
+
+    /// Public issue 260: a person's commit, with no agent marker, never gets
+    /// the line, whatever is installed or covered; an agent's commit gets it
+    /// where that agent may be recorded.
+    #[test]
+    fn only_a_commit_with_an_agent_marker_is_named_for_ingest() {
+        let all = |_| true;
+        assert!(!evidence_wanted(&[], all, || true));
+        assert!(evidence_wanted(&[HarnessId::Codex], all, || false));
+        assert!(!evidence_wanted(&[HarnessId::Codex], |_| false, || true));
+        assert!(evidence_wanted(
+            &[HarnessId::ClaudeCode],
+            |_| false,
+            || true
+        ));
+        assert!(!evidence_wanted(
+            &[HarnessId::ClaudeCode],
+            |_| false,
+            || false
+        ));
+        assert!(evidence_wanted(
+            &[HarnessId::Cursor, HarnessId::Codex],
+            |harness| harness == HarnessId::Codex,
+            || false
+        ));
+    }
+
+    #[test]
+    fn a_branch_switch_that_removed_cvcs_entries_says_so_in_one_line() {
+        let file = ".codex/hooks.json";
+        assert_eq!(recheck_line(Recheck::Nothing, file), None);
+        for recheck in [
+            Recheck::Tracked,
+            Recheck::RemovedFile {
+                ignore_unknown: false,
+            },
+            Recheck::RemovedFile {
+                ignore_unknown: true,
+            },
+            Recheck::RemovedEntries {
+                removed: 4,
+                ignore_unknown: false,
+            },
+            Recheck::Unreadable {
+                reason: "refusing to modify x: not valid JSON (\u{1b}[2J\nline)".into(),
+                ignore_unknown: true,
+            },
+        ] {
+            let line = recheck_line(recheck, file).unwrap();
+            assert!(line.starts_with("CVC: ") && line.contains(file), "{line}");
+            assert!(!line.contains('\n') && !line.contains('`'), "{line}");
+            assert!(!line.contains('\u{1b}'), "{line}");
+        }
+        assert!(recheck_line(
+            Recheck::RemovedEntries {
+                removed: 4,
+                ignore_unknown: false
+            },
+            file
+        )
+        .unwrap()
+        .contains("your own entries in it stay"));
+    }
     use git2::{Repository, Signature};
     use tempfile::TempDir;
     fn commit(

@@ -902,6 +902,8 @@ impl Adapter {
 pub const APPROVAL_NOTE: &str = "Codex runs these hooks only once you approve them: open Codex and review them in /hooks (Settings > Hooks in the app). cvc never approves them for you.";
 /// What the person must do when an install changed CVC's entries.
 pub const UPDATED_NOTE: &str = "These hooks changed, so Codex treats them as new: it runs them only once you approve them again in /hooks (Settings > Hooks in the app). cvc never approves them for you.";
+/// What a project uninstall leaves in the repository's `info/exclude`.
+pub const UNINSTALL_EXCLUDE_NOTE: &str = "The /.codex/hooks.json line stays in the repository's info/exclude, so a file left with your own hooks stays out of Git as before; remove that line yourself if you want Git to see the file.";
 /// What a project install also needs.
 pub const PROJECT_TRUST_NOTE: &str =
     "Codex loads a project's hooks only when you trust the project in Codex.";
@@ -928,6 +930,75 @@ fn action_words(action: hooks::Action) -> &'static str {
     }
 }
 
+/// Why a checkout is skipped, as the install and status say it.
+fn skip_reason(reason: &hooks::CreateRefused) -> String {
+    match reason {
+        hooks::CreateRefused::IgnoreUnknown => format!(
+            "Git could not say whether it ignores {} there",
+            hooks::PROJECT_HOOKS_RELATIVE_PATH
+        ),
+        _ => format!(
+            "Git does not ignore {} there (a .gitignore rule overrides CVC's info/exclude entry)",
+            hooks::PROJECT_HOOKS_RELATIVE_PATH
+        ),
+    }
+}
+
+/// The root of the checkout the command runs in, spelled as
+/// [`hooks::checkout_roots`] spells roots.
+fn this_checkout(layout: &crate::repository::RepositoryLayout) -> Option<PathBuf> {
+    let root = layout.worktree_root().ok()?;
+    Some(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+/// What `status` says of one checkout's project hooks file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CheckoutState {
+    Installed,
+    /// Git would not ignore the file there, so an install skips it.
+    Skipped(String),
+    Missing,
+}
+
+/// The project scope's status from each checkout's state: installed when at
+/// least one checkout's file holds CVC's entries and every checkout an
+/// install does not skip does, with one line per checkout (`this` marks the
+/// one the command runs in). A skipped checkout is a note naming its cause,
+/// never advice to reinstall, which would skip it again; a checkout an
+/// install would write is a problem when its entries are missing.
+fn project_status(checkouts: &[(PathBuf, CheckoutState, bool)], status: &mut HarnessStatus) {
+    let any = checkouts
+        .iter()
+        .any(|(_, state, _)| *state == CheckoutState::Installed);
+    if !any {
+        return;
+    }
+    if checkouts
+        .iter()
+        .all(|(_, state, _)| *state != CheckoutState::Missing)
+    {
+        status.installed.push(InstallScope::Project);
+    }
+    for (root, state, this) in checkouts {
+        let file = hooks::checkout_file(root).path;
+        let this = if *this { " (this checkout)" } else { "" };
+        match state {
+            CheckoutState::Installed => status.notes.push(format!(
+                "project hooks installed in {}{this}",
+                file.display()
+            )),
+            CheckoutState::Skipped(why) => status.notes.push(format!(
+                "skipped {}{this}: {why}, so CVC writes no hooks there and Codex sessions started there are not captured; once that rule ignores the file, `cvc harness install codex` adds them",
+                root.display()
+            )),
+            CheckoutState::Missing => status.problems.push(format!(
+                "no CVC hooks in {}{this}; run `cvc harness install codex` to add them",
+                file.display()
+            )),
+        }
+    }
+}
+
 impl Installer for Adapter {
     fn scopes(&self) -> &'static [InstallScope] {
         &[InstallScope::Project, InstallScope::User]
@@ -949,26 +1020,27 @@ impl Installer for Adapter {
         let (location, action) = match scope {
             InstallScope::Project => {
                 let roots = hooks::checkout_roots(context.layout)?;
+                let here = this_checkout(context.layout);
                 let skipped = hooks::prepare_project(context.layout, &roots)?;
                 let mut actions = Vec::new();
                 let mut location = None;
                 for (n, (root, skip)) in roots.iter().zip(skipped).enumerate() {
                     let file = hooks::checkout_file(root);
                     if let Some(reason) = skip {
-                        let why = match reason {
-                            hooks::CreateRefused::IgnoreUnknown => format!(
-                                "Git could not say whether it ignores {} there",
-                                hooks::PROJECT_HOOKS_RELATIVE_PATH
-                            ),
-                            _ => format!(
-                                "Git does not ignore {} there (a .gitignore rule overrides CVC's info/exclude entry)",
-                                hooks::PROJECT_HOOKS_RELATIVE_PATH
-                            ),
-                        };
-                        warnings.push(format!(
-                            "skipped {}: {why}; the file would hold a machine-specific path a commit could carry, so nothing was written there (fix the rule, then run `cvc harness install codex` again)",
-                            root.display()
-                        ));
+                        let why = skip_reason(&reason);
+                        if here.as_ref() == Some(root) {
+                            // Said first: the person ran this here, and the
+                            // "already present" above is about another file.
+                            warnings.insert(0, format!(
+                                "this checkout ({}) is skipped: {why}; the file would hold a machine-specific path a commit could carry, so nothing was written here, and Codex sessions started here are not captured (fix the rule, then run `cvc harness install codex` again)",
+                                root.display()
+                            ));
+                        } else {
+                            warnings.push(format!(
+                                "skipped {}: {why}; the file would hold a machine-specific path a commit could carry, so nothing was written there (fix the rule, then run `cvc harness install codex` again)",
+                                root.display()
+                            ));
+                        }
                         continue;
                     }
                     let action = hooks::install(&file, &command)?;
@@ -1086,9 +1158,11 @@ impl Installer for Adapter {
         let roots = hooks::checkout_roots(context.layout)?;
         let mut notes = Vec::new();
         let mut main = (0, false);
+        let mut any = false;
         for (n, root) in roots.iter().enumerate() {
             let file = hooks::checkout_file(root);
             let (removed, deleted_file) = hooks::uninstall(&file)?;
+            any |= removed > 0;
             if deleted_file {
                 // The directory goes only when nothing else is in it.
                 let _ = fs::remove_dir(&file.dir);
@@ -1105,6 +1179,13 @@ impl Installer for Adapter {
         }
         if crate::harness::record::clear_record(context.layout, HarnessId::Codex)? {
             notes.push("New worktrees will no longer get the Codex hooks.".to_owned());
+            any = true;
+        }
+        // Kept on purpose, as for Claude Code: a file left with the person's
+        // own entries stays as hidden from Git as it was while installed,
+        // and a later install needs it again.
+        if any {
+            notes.push(UNINSTALL_EXCLUDE_NOTE.to_owned());
         }
         Ok(UninstallOutcome {
             scope,
@@ -1119,27 +1200,33 @@ impl Installer for Adapter {
     /// holds CVC's entries; each checkout is reported.
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus> {
         let mut status = HarnessStatus::default();
-        match hooks::project_files(context.layout) {
-            Ok(files) => {
-                let installed: Vec<bool> = files.iter().map(hooks::installed).collect();
-                if installed.iter().all(|installed| *installed) {
-                    status.installed.push(InstallScope::Project);
-                }
-                if installed.iter().any(|installed| *installed) {
-                    for (file, installed) in files.iter().zip(&installed) {
-                        if *installed {
-                            status.notes.push(format!(
-                                "project hooks installed in {}",
-                                file.path.display()
-                            ));
+        match hooks::checkout_roots(context.layout) {
+            Ok(roots) => {
+                let here = this_checkout(context.layout);
+                let checkouts: Vec<_> = roots
+                    .into_iter()
+                    .map(|root| {
+                        let state = if hooks::installed(&hooks::checkout_file(&root)) {
+                            CheckoutState::Installed
                         } else {
-                            status.problems.push(format!(
-                                "no CVC hooks in {}; run `cvc harness install codex` to add them",
-                                file.path.display()
-                            ));
-                        }
-                    }
-                }
+                            match crate::claude_code::settings::git_ignores(
+                                &root,
+                                hooks::PROJECT_HOOKS_RELATIVE_PATH,
+                            ) {
+                                Some(true) => CheckoutState::Missing,
+                                Some(false) => CheckoutState::Skipped(skip_reason(
+                                    &hooks::CreateRefused::NotIgnored,
+                                )),
+                                None => CheckoutState::Skipped(skip_reason(
+                                    &hooks::CreateRefused::IgnoreUnknown,
+                                )),
+                            }
+                        };
+                        let this = here.as_ref() == Some(&root);
+                        (root, state, this)
+                    })
+                    .collect();
+                project_status(&checkouts, &mut status);
             }
             Err(error) => status.problems.push(error.to_string()),
         }

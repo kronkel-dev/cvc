@@ -678,7 +678,7 @@ fn post_checkout_hook_behaves_the_same_in_every_installed_posix_shell() -> anyho
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             format!(
-                "CVC: Claude Code hooks not installed in this worktree: {} does not exist; run `cvc harness install claude-code` here\n",
+                "CVC: Claude Code hooks not installed in this worktree: {} does not exist; run \"cvc harness install claude-code\" here\n",
                 gone.display()
             ),
             "{shell}"
@@ -717,7 +717,7 @@ fn post_checkout_hook_reports_an_unusable_recorded_binary_in_one_line() -> anyho
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
             format!(
-                "CVC: Claude Code hooks not installed in this worktree: {} {reason}; run `cvc harness install claude-code` here\n",
+                "CVC: Claude Code hooks not installed in this worktree: {} {reason}; run \"cvc harness install claude-code\" here\n",
                 binary.display()
             )
         );
@@ -729,7 +729,7 @@ fn post_checkout_hook_reports_an_unusable_recorded_binary_in_one_line() -> anyho
     // a relative common directory, so that is how the path reads.)
     let shown = ".git/cvc/harness/claude-code.path";
     let unusable = format!(
-        "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run `cvc harness install claude-code` here\n"
+        "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run \"cvc harness install claude-code\" here\n"
     );
     for content in [
         "",
@@ -743,6 +743,10 @@ fn post_checkout_hook_reports_an_unusable_recorded_binary_in_one_line() -> anyho
         "\\\\server\\share\\cvc.exe\n",
         "\\\\?\\C:\\cvc.exe\n",
         "~/cvc\n",
+        // #165: exactly one line, as the Rust half reads it.
+        "/opt/cvc\n/opt/other\n",
+        "/opt/cvc\n\n",
+        "/opt/cvc\nmore",
     ] {
         fs::write(&record, content)?;
         let output = run.run(&args);
@@ -782,27 +786,33 @@ fn post_checkout_hook_reports_an_unusable_recorded_binary_in_one_line() -> anyho
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!(
-            "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run `cvc harness install claude-code` here\n"
+            "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run \"cvc harness install claude-code\" here\n"
         )
     );
     fs::remove_file(&harness)?;
     fs::create_dir(&harness)?;
     assert_eq!(run.calls(), "");
 
-    // Windows-style absolute paths are recognized (and, here, simply do not
-    // exist): backslash or slash after the drive letter, either case.
+    // #165: a drive-letter path is absolute only on Windows; on Unix it is
+    // unusable, never started relative to the new worktree.
     for binary in ["C:\\Users\\me\\cvc.exe", "c:/Users/me/cvc.exe"] {
         fs::write(&record, format!("{binary}\n"))?;
         let output = run.run(&args);
         assert!(output.status.success(), "{binary}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            format!(
-                "CVC: Claude Code hooks not installed in this worktree: {binary} does not exist; run `cvc harness install claude-code` here\n"
-            ),
+            unusable,
             "{binary}"
         );
     }
+
+    // A path with a control character is never echoed.
+    fs::write(&record, "/opt/\u{1b}[2Jcvc\n")?;
+    let output = run.run(&args);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "CVC: Claude Code hooks not installed in this worktree: (a path with control characters) does not exist; run \"cvc harness install claude-code\" here\n"
+    );
 
     // Echoed paths are cut to 200 characters.
     let long = format!("/{}", "a".repeat(500));
@@ -813,7 +823,7 @@ fn post_checkout_hook_reports_an_unusable_recorded_binary_in_one_line() -> anyho
         line.contains(&"a".repeat(199)) && !line.contains(&"a".repeat(200)),
         "{line}"
     );
-    assert!(line.ends_with(" does not exist; run `cvc harness install claude-code` here\n"));
+    assert!(line.ends_with(" does not exist; run \"cvc harness install claude-code\" here\n"));
 
     // Outside any repository there is nothing to find: still a quiet success.
     let elsewhere = TempDir::new()?;
@@ -833,7 +843,7 @@ fn post_checkout_hook_starts_nothing_for_a_symlinked_record_or_directory() -> an
     let args = [NULL_OID, NEW_OID, "1"];
     let shown = ".git/cvc/harness/claude-code.path";
     let unusable = format!(
-        "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run `cvc harness install claude-code` here\n"
+        "CVC: Claude Code hooks not installed in this worktree: the harness record {shown} is unusable; run \"cvc harness install claude-code\" here\n"
     );
     let harness = run.path(".git/cvc/harness");
     let record = harness.join("claude-code.path");
@@ -1197,6 +1207,51 @@ fn post_checkout_hook_runs_each_recorded_binary_once() -> anyhow::Result<()> {
     assert_eq!(
         run.calls(),
         format!("older hook post-checkout {NULL_OID} {NEW_OID} 1\n")
+    );
+    Ok(())
+}
+
+/// Public issue 260: a branch switch starts nothing in a checkout without a
+/// `.codex/hooks.json`, and starts only the Codex record's binary, with
+/// Git's arguments, in one that has one.
+#[cfg(unix)]
+#[test]
+fn a_branch_switch_with_a_codex_hooks_file_runs_only_the_codex_record() -> anyhow::Result<()> {
+    let run = HookRun::new()?;
+    let layout = RepositoryLayout::discover(run.tmp.path())?;
+    run.record(&run.stub(&run.path("claude"), "claude", 0));
+    let codex = run.stub(&run.path("codex"), "codex", 7);
+    cvc_core::harness::record::write_record(&layout, cvc_core::harness::HarnessId::Codex, &codex)?;
+    let switch = [NEW_OID, "2222222222222222222222222222222222222222", "1"];
+    let output = run.run(&switch);
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert_eq!(run.calls(), "");
+
+    fs::create_dir_all(run.path(".codex"))?;
+    fs::write(run.path(".codex/hooks.json"), "{}")?;
+    let output = run.run(&switch);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        run.calls(),
+        format!("codex hook post-checkout {}\n", switch.join(" "))
+    );
+    // A file checkout (flag 0) still starts nothing.
+    run.run(&[NEW_OID, NEW_OID, "0"]);
+    assert_eq!(run.calls().lines().count(), 1);
+
+    // A Codex binary that is gone is reported on one line, and the switch
+    // goes on.
+    cvc_core::harness::record::write_record(
+        &layout,
+        cvc_core::harness::HarnessId::Codex,
+        &run.path("gone"),
+    )?;
+    let output = run.run(&switch);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see \"cvc harness status codex\"\n"
     );
     Ok(())
 }
@@ -1662,6 +1717,13 @@ fn a_failing_hook_before_the_pre_push_block_starts_no_cvc() -> anyhow::Result<()
         run.calls()
     );
     Ok(())
+}
+
+/// #165: the block holds no backtick, which a heredoc left open above it
+/// would expand into a command.
+#[test]
+fn the_post_checkout_block_holds_no_backtick() {
+    assert!(!hooks::POST_CHECKOUT_HOOK.contains('`'));
 }
 
 /// Security review of #92, F5: a path the block echoes never carries

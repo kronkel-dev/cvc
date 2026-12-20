@@ -775,7 +775,7 @@ fn a_deleted_recorded_binary_is_reported_and_never_fails_git() {
     let (wt, run) = fixture.worktree_add("wt");
     assert!(run.success, "{}", run.stderr);
     let expected = format!(
-        "{DECLINED}{} does not exist; run `cvc harness install claude-code` here",
+        "{DECLINED}{} does not exist; run \"cvc harness install claude-code\" here",
         custom.display()
     );
     assert_eq!(run.cvc_lines(), [expected.as_str()], "{}", run.stderr);
@@ -787,7 +787,7 @@ fn a_deleted_recorded_binary_is_reported_and_never_fails_git() {
     let (wt, run) = fixture.worktree_add("wt2");
     assert!(run.success, "{}", run.stderr);
     let expected = format!(
-        "{DECLINED}{} is not an executable file; run `cvc harness install claude-code` here",
+        "{DECLINED}{} is not an executable file; run \"cvc harness install claude-code\" here",
         custom.display()
     );
     assert_eq!(run.cvc_lines(), [expected.as_str()], "{}", run.stderr);
@@ -3066,8 +3066,8 @@ fn harness_install_upgrades_an_older_post_checkout_block_in_place() {
         1,
         "{content}"
     );
-    assert!(content.contains("begin (v2)") && !content.contains("old logic"));
-    assert!(content.starts_with("#!/bin/sh\necho user-above\n# CVC Hook: post-checkout begin (v2)"));
+    assert!(content.contains("begin (v3)") && !content.contains("old logic"));
+    assert!(content.starts_with("#!/bin/sh\necho user-above\n# CVC Hook: post-checkout begin (v3)"));
     assert!(content.ends_with("# CVC Hook: post-checkout end\necho user-below\n"));
     // And the hook still works, user parts included.
     let (wt, run) = fixture.worktree_add("wt");

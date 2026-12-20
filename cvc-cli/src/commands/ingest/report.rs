@@ -95,8 +95,16 @@ pub(crate) fn lines(summary: &Summary) -> Vec<String> {
         ),
         None => format!("cursor at {}", sanitize_for_terminal(&summary.cursor)),
     };
+    // A session that a run finds fully recorded says so first: "0 new
+    // thought(s)" alone read as if something had gone missing.
+    let up_to_date =
+        if summary.inserted == 0 && summary.pending_responses == 0 && summary.already_present > 0 {
+            "up to date, nothing new to record: "
+        } else {
+            ""
+        };
     let mut lines = vec![format!(
-        "CVC: {} session {}: {} new thought(s), {} already recorded, {} pending, {} linked to session commits; {cursor}",
+        "CVC: {} session {}: {up_to_date}{} new thought(s), {} recorded by earlier runs, {} pending, {} linked to session commits; {cursor}",
         summary.harness.display(),
         sanitize_for_terminal(&summary.session_id),
         summary.inserted,
@@ -212,7 +220,7 @@ mod tests {
         assert_eq!(
             lines(&hostile),
             [
-                "CVC: Claude Code session s?[2J?1: 2 new thought(s), 1 already recorded, 0 pending, 0 linked to session commits; cursor at byte 10; the record is 10 bytes",
+                "CVC: Claude Code session s?[2J?1: 2 new thought(s), 1 recorded by earlier runs, 0 pending, 0 linked to session commits; cursor at byte 10; the record is 10 bytes",
                 "  2 content block(s) of a type this version does not record were kept as placeholders: mys?[2Jtery?]52;c;SGVsbG8=?, x?y?z",
             ]
         );
@@ -240,7 +248,7 @@ mod tests {
         assert_eq!(
             printed,
             [
-                "CVC: Claude Code session s: 0 new thought(s), 12 already recorded, 0 pending, 2 linked to session commits; cursor at byte 10; the record is 10 bytes",
+                "CVC: Claude Code session s: up to date, nothing new to record: 0 new thought(s), 12 recorded by earlier runs, 0 pending, 2 linked to session commits; cursor at byte 10; the record is 10 bytes",
                 "  plus 3 subagent session(s): 0 new thought(s), 7 linked to commits",
             ]
         );
@@ -382,7 +390,7 @@ mod tests {
         );
         assert_eq!(
             lines(&summary)[0],
-            "CVC: Claude Code session s: 1 new thought(s), 2 already recorded, 3 pending, 2 linked to session commits; cursor at byte 40; the record is 50 bytes"
+            "CVC: Claude Code session s: 1 new thought(s), 2 recorded by earlier runs, 3 pending, 2 linked to session commits; cursor at byte 40; the record is 50 bytes"
         );
     }
 }

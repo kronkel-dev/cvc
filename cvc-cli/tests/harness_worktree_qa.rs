@@ -806,7 +806,7 @@ fn a_symlinked_record_or_directory_never_causes_its_binary_to_be_started() {
     let record = harness.join("claude-code.path");
     let good = fs::read_to_string(&record).unwrap();
     let unusable = format!(
-        "CVC: Claude Code hooks not installed in this worktree: the harness record {} is unusable; run `cvc harness install claude-code` here",
+        "CVC: Claude Code hooks not installed in this worktree: the harness record {} is unusable; run \"cvc harness install claude-code\" here",
         record.display()
     );
     let add = |name: &str| {

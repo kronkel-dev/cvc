@@ -636,9 +636,29 @@ pub fn other_worktrees(layout: &RepositoryLayout) -> Result<WorktreeSurvey> {
 }
 
 pub(crate) fn read_settings(path: &Path) -> Result<Map<String, Value>> {
+    let Some(text) = read_settings_text(path)? else {
+        return Ok(Map::new());
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => bail!(
+            "refusing to modify {}: top level is not a JSON object",
+            path.display()
+        ),
+        Err(error) => bail!(
+            "refusing to modify {}: not valid JSON ({error})",
+            path.display()
+        ),
+    }
+}
+
+/// The text of the settings file at `path` with [`read_settings`]'s checks
+/// (no symlink, a regular file, at most 4 MiB), `None` when it is missing or
+/// blank.
+pub(crate) fn read_settings_text(path: &Path) -> Result<Option<String>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     if metadata.file_type().is_symlink() {
@@ -658,19 +678,9 @@ pub(crate) fn read_settings(path: &Path) -> Result<Map<String, Value>> {
         .and_then(|file| file.take(MAX_SETTINGS_BYTES + 1).read_to_string(&mut text))
         .with_context(|| format!("failed to read {}", path.display()))?;
     if text.trim().is_empty() {
-        return Ok(Map::new());
+        return Ok(None);
     }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => bail!(
-            "refusing to modify {}: top level is not a JSON object",
-            path.display()
-        ),
-        Err(error) => bail!(
-            "refusing to modify {}: not valid JSON ({error})",
-            path.display()
-        ),
-    }
+    Ok(Some(text))
 }
 
 /// Opens without following a symlink swapped in after the metadata check.
@@ -716,6 +726,11 @@ fn create_temporary(path: &Path) -> std::io::Result<fs::File> {
 pub(crate) fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Value>) -> Result<()> {
     let mut rendered = serde_json::to_string_pretty(&Value::Object(settings.clone()))?;
     rendered.push('\n');
+    write_settings_rendered(dir, path, &rendered)
+}
+
+/// [`write_settings`] for text already rendered.
+pub(crate) fn write_settings_rendered(dir: &Path, path: &Path, rendered: &str) -> Result<()> {
     let existing_permissions = fs::symlink_metadata(path)
         .ok()
         .filter(|metadata| metadata.is_file())
