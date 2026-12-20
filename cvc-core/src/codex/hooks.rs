@@ -68,6 +68,31 @@ pub fn hook_command(binary: &Path) -> Result<String> {
     Ok(format!("{} {HOOK_SIGNATURE}", shell_quote(text)))
 }
 
+/// Whether `command` is exactly an entry of CVC's: one shell-quoted
+/// absolute path (single quotes on Unix, double quotes on Windows, as
+/// [`hook_command`] writes it), a space and `ingest codex --hook`. An entry
+/// that merely mentions the command is the person's, and is left alone.
+pub fn is_cvc_command(command: &str) -> bool {
+    let Some(word) = command.strip_suffix(&format!(" {HOOK_SIGNATURE}")) else {
+        return false;
+    };
+    let path = if cfg!(windows) {
+        word.strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .filter(|path| !path.contains('"'))
+            .map(str::to_owned)
+    } else {
+        word.strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+            .and_then(|inner| {
+                // Inside the quotes, a quote is only ever written as `'\''`.
+                let unquoted = inner.replace("'\\''", "\u{0}");
+                (!unquoted.contains('\'')).then(|| unquoted.replace('\u{0}', "'"))
+            })
+    };
+    path.is_some_and(|path| Path::new(&path).is_absolute())
+}
+
 /// The main checkout's root: Codex reads a repository's project hooks from
 /// there, for its linked worktrees too.
 pub fn main_checkout_root(layout: &RepositoryLayout) -> Result<PathBuf> {
@@ -175,7 +200,7 @@ pub fn install(file: &HooksFile, command: &str) -> Result<Action> {
                 let Some(existing) = handler.get("command").and_then(Value::as_str) else {
                     continue;
                 };
-                if !existing.contains(HOOK_SIGNATURE) {
+                if !is_cvc_command(existing) {
                     continue;
                 }
                 found = true;
@@ -244,7 +269,7 @@ pub fn uninstall(file: &HooksFile) -> Result<(usize, bool)> {
                 !handler
                     .get("command")
                     .and_then(Value::as_str)
-                    .is_some_and(|command| command.contains(HOOK_SIGNATURE))
+                    .is_some_and(is_cvc_command)
             });
             removed += count - handlers.len();
             !(handlers.is_empty() && count > 0)
@@ -283,7 +308,7 @@ pub fn installed(file: &HooksFile) -> bool {
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter_map(|handler| handler.get("command").and_then(Value::as_str))
-        .any(|command| command.contains(HOOK_SIGNATURE))
+        .any(is_cvc_command)
 }
 
 #[cfg(test)]
@@ -334,6 +359,42 @@ mod tests {
         assert_eq!(uninstall(&file).unwrap(), (4, false));
         let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
         assert_eq!(left, own);
+    }
+
+    /// Only an entry of exactly CVC's shape is CVC's: one that merely
+    /// mentions the command is the person's.
+    #[test]
+    fn only_entries_of_cvcs_exact_shape_are_cvcs() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = file(&temp);
+        fs::create_dir_all(&file.dir).unwrap();
+        let own = json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "echo ingest codex --hook >> /tmp/log"},
+            {"type": "command", "command": "cvc ingest codex --hook"},
+            {"type": "command", "command": "'relative/cvc' ingest codex --hook"},
+        ]}]}});
+        fs::write(&file.path, own.to_string()).unwrap();
+        assert!(!installed(&file));
+        assert_eq!(uninstall(&file).unwrap(), (0, false));
+        assert_eq!(install(&file, &command()).unwrap(), Action::Created);
+        assert!(installed(&file));
+        assert_eq!(uninstall(&file).unwrap(), (4, false));
+        let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(left, own);
+        assert!(is_cvc_command(&command()));
+        #[cfg(unix)]
+        assert!(is_cvc_command("'/opt/it'\\''s/cvc' ingest codex --hook"));
+        assert!(!is_cvc_command(&format!("{}; rm -rf /", command())));
+        assert!(!is_cvc_command(&format!("x {}", command())));
+    }
+
+    fn command() -> String {
+        let binary = if cfg!(windows) {
+            r"C:\cvc\cvc.exe"
+        } else {
+            "/bin/cvc"
+        };
+        format!("{} {HOOK_SIGNATURE}", shell_quote(binary))
     }
 
     #[test]
