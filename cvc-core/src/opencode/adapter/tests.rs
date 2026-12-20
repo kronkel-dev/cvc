@@ -580,11 +580,27 @@ fn the_plugin_installs_into_the_checkout_and_out_of_git() {
         notes.contains(&format!("worktree {}: plugin installed", root.display())),
         "{notes:?}"
     );
+    // This linked worktree is inside the main checkout, whose plugin
+    // OpenCode also loads there.
     let linked = fs::canonicalize(&linked).unwrap();
     assert!(
         notes.contains(&format!(
+            "worktree {}: plugin not installed, but OpenCode also loads the plugin of {}, which it is inside",
+            linked.display(),
+            root.display()
+        )),
+        "{notes:?}"
+    );
+    // One outside it does not.
+    let outside = TempDir::new().unwrap();
+    let apart = outside.path().join("apart");
+    repo.worktree("apart", &apart, None).unwrap();
+    let notes = Adapter.status(&context).unwrap().notes;
+    let apart = fs::canonicalize(&apart).unwrap();
+    assert!(
+        notes.contains(&format!(
             "worktree {}: plugin not installed",
-            linked.display()
+            apart.display()
         )),
         "{notes:?}"
     );
@@ -593,4 +609,125 @@ fn the_plugin_installs_into_the_checkout_and_out_of_git() {
     assert_eq!(removed.removed, 1);
     assert!(!fixture.root.join(".opencode").exists());
     assert!(Adapter.status(&context).unwrap().installed.is_empty());
+}
+
+// ---- review fixes ----------------------------------------------------------------------
+
+/// A linked worktree of the fixture's repository, with one commit so that
+/// it can be made.
+fn linked_worktree(fixture: &Fixture) -> PathBuf {
+    let repo = fixture.layout.repository();
+    if repo.head().is_err() {
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let signature = Signature::now("Fixture", "fixture@example.invalid").unwrap();
+        repo.commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
+            .unwrap();
+    }
+    let path = fixture._temp.path().join("linked");
+    repo.worktree("linked", &path, None).unwrap();
+    fs::canonicalize(path).unwrap()
+}
+
+/// A session is recorded by a run where it started, and a scan says how
+/// many sessions it left to another place.
+#[test]
+fn a_session_is_recorded_where_it_started() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let linked = linked_worktree(&fixture);
+    fixture.write(&format!(
+        "UPDATE session SET directory = '{}' WHERE id = '{ROOT_SESSION}'",
+        linked.to_str().unwrap()
+    ));
+    assert!(fixture.hook(idle(ROOT_SESSION, &fixture.root)).is_none());
+    assert_eq!(fixture.rows_of(ROOT_SESSION), 0);
+    assert!(matches!(
+        Adapter.locate_session(ROOT_SESSION, &fixture.layout),
+        Err(OpenCodeIngestError::OtherWorktree)
+    ));
+    assert!(Adapter.scan(&fixture.layout).unwrap().is_empty());
+    assert_eq!(
+        Adapter.scan_notes(&fixture.layout).unwrap(),
+        ["1 OpenCode session belongs to another worktree of this repository; run `cvc ingest opencode --scan` there"]
+    );
+    // From the linked worktree, it is that worktree's.
+    let there = RepositoryLayout::discover(&linked).unwrap();
+    assert!(Adapter.locate_session(ROOT_SESSION, &there).is_ok());
+}
+
+#[test]
+fn session_directories_are_checked_before_use() {
+    for directory in [
+        r"\\server\share\repo",
+        "//server/share/repo",
+        r"\\?\C:\repo",
+        r"\\.\pipe\repo",
+        "relative/repo",
+        "/repo\0/x",
+        "",
+    ] {
+        assert_eq!(plain_directory(directory), None, "{directory:?}");
+    }
+    let absolute = if cfg!(windows) { r"C:\repo" } else { "/repo" };
+    assert!(plain_directory(absolute).is_some());
+}
+
+/// An operator's final read leaves a running step open even when a later
+/// step follows it; the session's own idle closes it.
+#[test]
+fn only_the_sessions_own_idle_closes_a_superseded_step() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let later = |id: &str, parent: &str, at: i64| {
+        format!(
+            "INSERT INTO message VALUES ('{id}', '{ROOT_SESSION}', {at}, {at}, '{{\"role\":\"assistant\",\"parentID\":\"{parent}\",\"modelID\":\"m\",\"providerID\":\"p\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{{\"cwd\":\"/\",\"root\":\"/\"}},\"cost\":0,\"tokens\":{{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}},\"time\":{{\"created\":{at}}}}}');"
+        )
+    };
+    fixture.write(&later(
+        "msg_0000000000enStep",
+        "msg_0000000000bkUser",
+        T + 45_000,
+    ));
+    let located = Adapter
+        .locate_session(ROOT_SESSION, &fixture.layout)
+        .unwrap();
+    let operator = fixture.ingest(located, Finality::Final, false).unwrap();
+    assert_eq!(operator.root.inserted, 5);
+    let idle_run = fixture.hook(idle(ROOT_SESSION, &fixture.root)).unwrap();
+    assert_eq!(idle_run.root.inserted, 1, "the superseded step closes");
+}
+
+/// A child conversation's title names the agent that ran it.
+#[test]
+fn a_child_conversations_title_names_its_agent() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    fixture.write("UPDATE session SET title = 'Helper' WHERE id = 'ses_fixture0000000000000044'");
+    fixture.hook(idle(FAMILY_ROOT, &fixture.root)).unwrap();
+    let title = |id: &str| -> String {
+        fixture
+            .conn()
+            .query_row(
+                "SELECT title FROM conversations WHERE id = ?1",
+                params![format!("opencode:{id}")],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(title("ses_fixture0000000000000044"), "Helper (@general)");
+    assert!(
+        title(CHILD_ONE).contains("@explore"),
+        "{}",
+        title(CHILD_ONE)
+    );
+}
+
+/// The consent notice says exactly what is read of sessions other than the
+/// ones recorded.
+#[test]
+fn the_notice_says_what_is_read_of_other_sessions() {
+    let notice = HarnessId::OpenCode.channel().notice().unwrap();
+    assert!(
+        notice.contains("Of every other session only its id and start directory are read"),
+        "{notice}"
+    );
+    assert!(!notice.contains("kv"), "{notice}");
 }

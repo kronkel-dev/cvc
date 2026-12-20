@@ -146,6 +146,7 @@ impl AdapterVisitor for Operator {
         // file, leaves nothing behind. An adapter that finds sessions by id
         // or by scanning screens what it finds itself (see
         // `RecordSource::locate_session` and `RecordSource::scan`).
+        let scanning = matches!(self.target, Target::Scan);
         let located: Vec<Located<A::Source>> = match self.target {
             Target::File(path, id) => vec![adapter.admit_file(&path, id.as_deref())?],
             Target::Session(id) => vec![adapter.locate_session(&id, &layout)?],
@@ -167,6 +168,10 @@ impl AdapterVisitor for Operator {
             )
             .map_err(|error| explain(error, &store, A::ID, adapter.stop_hint()))?;
             lines.extend(report::lines(&report::Summary::new(A::ID, report)));
+        }
+        // What the scan left to other places, after what it recorded.
+        if scanning {
+            lines.extend(adapter.scan_notes(&layout)?);
         }
         Ok(lines)
     }

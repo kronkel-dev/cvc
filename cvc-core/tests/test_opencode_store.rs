@@ -1126,3 +1126,16 @@ fn the_children_of_one_session_are_capped() {
         cvc_core::opencode::family::MAX_MEMBERS
     );
 }
+
+/// A family walk stops once its deadline has passed.
+#[test]
+fn a_family_walk_stops_at_its_deadline() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    assert!(store
+        .family_until(&root_session, Some(std::time::Instant::now()))
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.family_until(&root_session, None).unwrap().len(), 4);
+}

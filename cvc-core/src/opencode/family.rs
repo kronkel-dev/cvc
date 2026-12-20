@@ -104,6 +104,16 @@ impl Store {
     /// parent, at most [`MAX_RELATION_DEPTH`] levels down and
     /// [`MAX_MEMBERS`] in all.
     pub fn family(&self, root: &Session) -> Result<Vec<Member>, StoreError> {
+        self.family_until(root, None)
+    }
+
+    /// [`Self::family`], walking no further once `deadline` has passed: the
+    /// members found by then.
+    pub fn family_until(
+        &self,
+        root: &Session,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Vec<Member>, StoreError> {
         let mut seen = HashSet::from([root.id.clone()]);
         let mut members = Vec::new();
         let mut level = vec![root.clone()];
@@ -111,7 +121,9 @@ impl Store {
             let mut next = Vec::new();
             for parent in &level {
                 for child in self.children(parent)? {
-                    if members.len() >= MAX_MEMBERS {
+                    if members.len() >= MAX_MEMBERS
+                        || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+                    {
                         return Ok(members);
                     }
                     if !seen.insert(child.clone()) {

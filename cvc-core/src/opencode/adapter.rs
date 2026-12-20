@@ -48,7 +48,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a run may take. The plugin starts it detached and OpenCode does
 /// not wait for it, so this is CVC's own bound.
@@ -76,6 +76,8 @@ pub enum OpenCodeIngestError {
     InvalidSession,
     #[error("the OpenCode session did not start in this repository (or started outside any Git repository); nothing of it is recorded here")]
     OtherRepository,
+    #[error("the OpenCode session started in another worktree of this repository; run this in that worktree")]
+    OtherWorktree,
     #[error("OpenCode's database changed place since the session was located")]
     DatabaseMoved,
     #[error("{0} is not supported for OpenCode; pass --session <id> or --scan")]
@@ -94,6 +96,12 @@ pub struct Source {
     session: String,
     /// The parent relation the run records for the session, if any.
     parent: Option<ParentRef>,
+    /// The session whose own idle started the run, if one did: only its
+    /// steps may be closed early ([`super::plan`]).
+    idle_session: Option<String>,
+    /// When a hook's run must be over: the family's members are located
+    /// only until then.
+    deadline: Option<Instant>,
 }
 
 /// One read of a session.
@@ -104,6 +112,8 @@ pub struct Window {
     parent: Option<ParentRef>,
     /// The sessions whose own row names this one as their parent.
     children: BTreeSet<String>,
+    /// This session's own idle started the run.
+    went_idle: bool,
 }
 
 #[cfg(test)]
@@ -163,31 +173,96 @@ fn session_id(id: &str) -> Option<&str> {
     (id.starts_with("ses") && is_safe_identifier(id)).then_some(id)
 }
 
-/// Whether `directory` is a directory of the same repository as `layout`.
-fn in_repository(directory: &str, layout: &RepositoryLayout) -> bool {
-    let directory = Path::new(directory);
-    if !directory.is_absolute() || !fs::metadata(directory).is_ok_and(|m| m.is_dir()) {
-        return false;
-    }
-    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    RepositoryLayout::discover(directory)
-        .is_ok_and(|found| canonical(found.common_git_dir()) == canonical(layout.common_git_dir()))
+/// Where a session started, relative to the worktree a run records in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Inside this worktree.
+    Here,
+    /// In another worktree of the same repository.
+    OtherWorktree,
+    /// Anywhere else, or nowhere that can be named.
+    Elsewhere,
 }
 
-/// The family root of `session`, located, once its start is known to be in
-/// `layout`'s repository.
+/// `directory` as a path cvc looks at further, checked before any filesystem
+/// call is made with it.
+fn plain_directory(directory: &str) -> Option<&Path> {
+    if directory.contains('\0') || directory.starts_with("\\\\") || directory.starts_with("//") {
+        return None;
+    }
+    let path = Path::new(directory);
+    if !path.is_absolute() {
+        return None;
+    }
+    #[cfg(windows)]
+    for component in path.components() {
+        if let std::path::Component::Prefix(prefix) = component {
+            if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+                return None;
+            }
+        }
+    }
+    Some(path)
+}
+
+/// Where `directory` is relative to `layout`'s worktree.
+fn place(directory: &str, layout: &RepositoryLayout) -> Place {
+    let Some(path) = plain_directory(directory) else {
+        return Place::Elsewhere;
+    };
+    if !fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Place::Elsewhere;
+    }
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(found) = RepositoryLayout::discover(path) else {
+        return Place::Elsewhere;
+    };
+    if canonical(found.common_git_dir()) != canonical(layout.common_git_dir()) {
+        return Place::Elsewhere;
+    }
+    let (Ok(here), Ok(there)) = (layout.worktree_root(), found.worktree_root()) else {
+        return Place::Elsewhere;
+    };
+    let here = canonical(here);
+    if canonical(there) == here && canonical(path).starts_with(&here) {
+        Place::Here
+    } else {
+        Place::OtherWorktree
+    }
+}
+
+/// The title a child session is given: OpenCode's own, with the agent that
+/// ran it when the title does not name it.
+fn agent_title(session: &Session) -> Option<String> {
+    let agent = session
+        .agent
+        .as_deref()
+        .filter(|agent| !agent.trim().is_empty())?;
+    let title = session.title.as_deref().unwrap_or_default().trim();
+    Some(if title.contains(&format!("@{agent}")) {
+        title.to_owned()
+    } else if title.is_empty() {
+        format!("@{agent} subagent")
+    } else {
+        format!("{title} (@{agent})")
+    })
+}
+
+/// The family root of `session`, located when its start is in this
+/// worktree; otherwise where it started.
 fn locate_root(
     store: &Store,
     database: TrustedDatabase,
     session: Session,
     layout: &RepositoryLayout,
-) -> Result<Option<Located<Source>>, OpenCodeIngestError> {
+) -> Result<Result<Located<Source>, Place>, OpenCodeIngestError> {
     let root = store.family_root(session)?;
-    if !in_repository(&root.directory, layout) {
-        return Ok(None);
+    match place(&root.directory, layout) {
+        Place::Here => {}
+        other => return Ok(Err(other)),
     }
     let parent = parent_relation(store, &root)?;
-    Ok(Some(Located {
+    Ok(Ok(Located {
         conversation_id: conversation(&root.id)?,
         family_root: conversation(&root.id)?,
         // A child whose parent is gone is still a subagent: no person typed
@@ -197,13 +272,52 @@ fn locate_root(
         } else {
             ConversationRole::Root
         },
+        title_seed: if root.parent_id.is_some() {
+            agent_title(&root)
+        } else {
+            None
+        },
         source: Source {
             database,
             session: root.id,
             parent,
+            idle_session: None,
+            deadline: None,
         },
-        title_seed: None,
     }))
+}
+
+/// Every family whose root started in this worktree, and how many roots of
+/// this repository started in another of its worktrees.
+fn survey(layout: &RepositoryLayout) -> Result<(Vec<Located<Source>>, usize), OpenCodeIngestError> {
+    let (database, store) = open()?;
+    let mut places: HashMap<String, Place> = HashMap::new();
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    let mut elsewhere: BTreeSet<String> = BTreeSet::new();
+    let mut found = Vec::new();
+    for (id, directory) in store.session_directories()? {
+        let near = *places
+            .entry(directory.clone())
+            .or_insert_with(|| place(&directory, layout));
+        if near == Place::Elsewhere || session_id(&id).is_none() {
+            continue;
+        }
+        let Some(session) = store.session(&id)? else {
+            continue;
+        };
+        match locate_root(&store, database.clone(), session, layout)? {
+            Ok(located) => {
+                if roots.insert(located.source.session.clone()) {
+                    found.push(located);
+                }
+            }
+            Err(Place::OtherWorktree) => {
+                elsewhere.insert(id);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok((found, elsewhere.len()))
 }
 
 impl Adapter {
@@ -220,8 +334,13 @@ impl Adapter {
         let (database, store) = open()?;
         let session = store.session(id)?.ok_or(OpenCodeIngestError::NotFound)?;
         Ok(match locate_root(&store, database, session, layout)? {
-            Some(located) => Admission::Ingest(located),
-            None => Admission::PassOver,
+            Ok(mut located) => {
+                located.source.idle_session =
+                    (request.event.as_deref() == Some(IDLE_EVENT)).then(|| id.to_owned());
+                located.source.deadline = Some(Instant::now() + HOOK_BUDGET);
+                Admission::Ingest(located)
+            }
+            Err(_) => Admission::PassOver,
         })
     }
 }
@@ -361,34 +480,25 @@ impl RecordSource for Adapter {
         let id = session_id(id).ok_or(OpenCodeIngestError::InvalidSession)?;
         let (database, store) = open()?;
         let session = store.session(id)?.ok_or(OpenCodeIngestError::NotFound)?;
-        locate_root(&store, database, session, layout)?.ok_or(OpenCodeIngestError::OtherRepository)
+        locate_root(&store, database, session, layout)?.map_err(|place| match place {
+            Place::OtherWorktree => OpenCodeIngestError::OtherWorktree,
+            _ => OpenCodeIngestError::OtherRepository,
+        })
     }
 
-    /// Every family whose root started in this repository, by when it was
-    /// last updated.
+    /// Every family whose root started in this worktree.
     fn scan(&self, layout: &RepositoryLayout) -> Result<Vec<Located<Source>>, OpenCodeIngestError> {
-        let (database, store) = open()?;
-        let mut here: HashMap<String, bool> = HashMap::new();
-        let mut roots: BTreeSet<String> = BTreeSet::new();
-        let mut found = Vec::new();
-        for (id, directory, _) in store.sessions_updated_since(0)? {
-            let in_repo = *here
-                .entry(directory.clone())
-                .or_insert_with(|| in_repository(&directory, layout));
-            if !in_repo || session_id(&id).is_none() {
-                continue;
-            }
-            let Some(session) = store.session(&id)? else {
-                continue;
-            };
-            let Some(located) = locate_root(&store, database.clone(), session, layout)? else {
-                continue;
-            };
-            if roots.insert(located.source.session.clone()) {
-                found.push(located);
-            }
-        }
-        Ok(found)
+        Ok(survey(layout)?.0)
+    }
+
+    /// The sessions of this repository a scan here leaves to another
+    /// worktree.
+    fn scan_notes(&self, layout: &RepositoryLayout) -> Result<Vec<String>, OpenCodeIngestError> {
+        Ok(match survey(layout)?.1 {
+            0 => Vec::new(),
+            1 => vec!["1 OpenCode session belongs to another worktree of this repository; run `cvc ingest opencode --scan` there".to_owned()],
+            n => vec![format!("{n} OpenCode sessions belong to another worktree of this repository; run `cvc ingest opencode --scan` there")],
+        })
     }
 
     /// The database was opened when the session was located.
@@ -431,6 +541,7 @@ impl RecordSource for Adapter {
             // cursor it was given.
             trusted: from.clone(),
             window: Window {
+                went_idle: source.idle_session.as_deref() == Some(source.session.as_str()),
                 read,
                 from: start,
                 parent: source.parent.clone(),
@@ -456,7 +567,7 @@ impl RecordSource for Adapter {
         };
         let worktree = fs::canonicalize(&root_session.directory).ok();
         let mut members = Vec::new();
-        for member in opencode.family(&root_session)? {
+        for member in opencode.family_until(&root_session, root.source.deadline)? {
             let session = member.session;
             // A child runs in its parent's directory; one that does not is
             // not this family's here.
@@ -473,12 +584,14 @@ impl RecordSource for Adapter {
                 conversation_id,
                 family_root: root.family_root.clone(),
                 role: ConversationRole::Subagent,
+                title_seed: agent_title(&session),
                 source: Source {
                     database: database.clone(),
                     parent: parent_relation(&opencode, &session)?,
+                    idle_session: root.source.idle_session.clone(),
+                    deadline: root.source.deadline,
                     session: session.id,
                 },
-                title_seed: None,
             });
         }
         Ok(FamilyRead { family, members })
@@ -536,7 +649,7 @@ impl Planner for Adapter {
     /// The planner's plan, with the parent relation the locator found and
     /// only the children whose own row names this session.
     fn plan(&self, window: &Window, input: &PlanInput<'_>) -> Plan<MessageCursor> {
-        let mut plan = super::plan(&window.read, &window.from, input);
+        let mut plan = super::plan(&window.read, &window.from, input, window.went_idle);
         plan.parent = window.parent.clone();
         plan.children
             .retain(|child| window.children.contains(&child.agent_id));
@@ -656,20 +769,29 @@ impl Installer for Adapter {
         }
         // OpenCode loads a checkout's plugin in that checkout only, so each
         // worktree is reported.
-        for (worktree, installed) in worktree_plugins(context.layout) {
-            status.notes.push(format!(
-                "worktree {}: plugin {}",
-                worktree.display(),
-                if installed {
-                    "installed"
-                } else {
-                    "not installed"
-                }
-            ));
+        let worktrees = worktree_plugins(context.layout);
+        for (worktree, installed) in &worktrees {
+            // A worktree nested inside another checkout also loads that
+            // checkout's plugin.
+            let nested_in = worktrees
+                .iter()
+                .find(|(other, other_installed)| {
+                    *other_installed && other != worktree && worktree.starts_with(other)
+                })
+                .map(|(other, _)| other);
+            status.notes.push(match (installed, nested_in) {
+                (true, _) => format!("worktree {}: plugin installed", worktree.display()),
+                (false, Some(other)) => format!(
+                    "worktree {}: plugin not installed, but OpenCode also loads the plugin of {}, which it is inside",
+                    worktree.display(),
+                    other.display()
+                ),
+                (false, None) => format!("worktree {}: plugin not installed", worktree.display()),
+            });
         }
         if !status.installed.is_empty() {
             status.notes.push(
-                "CVC reads OpenCode's database as OpenCode last checkpointed it: the newest responses are recorded after OpenCode's next checkpoint or when it exits; `cvc ingest opencode --scan` catches up".to_owned(),
+                "CVC reads OpenCode's database as OpenCode last checkpointed it, so the newest responses are recorded after OpenCode's next checkpoint: after closing OpenCode, run `cvc ingest opencode --scan` to catch up".to_owned(),
             );
         }
         Ok(status)

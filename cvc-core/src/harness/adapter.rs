@@ -419,6 +419,13 @@ pub trait RecordSource {
     /// that offers it screens what it returns here.
     fn scan(&self, layout: &RepositoryLayout) -> Result<Vec<Located<Self::Source>>, Self::Error>;
 
+    /// What a scan of `layout` tells the person beyond what it records (the
+    /// sessions it found that belong to another worktree, say), one sentence
+    /// each. The default says nothing.
+    fn scan_notes(&self, _layout: &RepositoryLayout) -> Result<Vec<String>, Self::Error> {
+        Ok(Vec::new())
+    }
+
     /// Whether [`Self::locate_session`] can find a session by its id, so
     /// that `--session` alone is refused before anything is looked at when
     /// it cannot. The default can.
