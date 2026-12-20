@@ -1289,23 +1289,45 @@ const CREDENTIAL_NAME_ENDING: &str = r"(?:token|secret|passw(?:or)?d|pwd|passphr
 /// The `secret_assignment` detector: a value of eight characters or more given
 /// to a name that ends in a [`CREDENTIAL_NAME_ENDING`], whatever comes before the
 /// ending (words separated by `_`, `-`, `.` or nothing, as in `githubToken`).
-/// The forms are `NAME=value`, `NAME: value`, `NAME := value`, a quoted name or
-/// value (`"NAME": "value"`, also with escaped quotes), `export NAME=value`,
-/// `--name=value` and `--name value`. A quoted value is redacted to its closing
-/// quote. A name with no value after it ("the token is valid") is not an
-/// assignment. A placeholder for a marker counts as one character, so that a
-/// marker is never read as part of a name or cut by a value. The `lead` group,
-/// the dashes of a flag, is kept in front of the marker.
+/// The forms are:
+///
+/// - `NAME=value`, `NAME: value`, `NAME := value`, `NAME => value`, with the
+///   name or the value quoted or not (`"NAME": "value"`, `"NAME"=>"value"`, also
+///   with escaped quotes), behind `export` or in a header (`X-Api-Token: value`);
+/// - a name in brackets, as PHP prints an array: `[NAME] => value`;
+/// - a flag: `--name=value` and `--name value`;
+/// - a line of a two-column table, as PowerShell prints `gci env:`: the name at
+///   the start of the line, two spaces or more, and a value that is the rest of
+///   the line and has no space in it;
+/// - two lines of a list, as PowerShell's `Format-List` prints a variable:
+///   `Name : NAME`, then `Value : value`.
+///
+/// A quoted value is redacted to its closing quote. A name with no value after
+/// it ("the token is valid") is not an assignment. A placeholder for a marker
+/// counts as one character, so that a marker is never read as part of a name or
+/// cut by a value. The `lead` group, the dashes of a flag, is kept in front of
+/// the marker. Terminal colour codes are not in the text this is matched on (see
+/// [`redact_matches`]).
 fn secret_assignment_pattern() -> String {
     const PLACEHOLDER: &str = r"\x00CVC[0-9]+\x00";
     let unit = format!(r#"(?:[^\s'"`\x00]|{PLACEHOLDER})"#);
-    let first = format!(r#"(?:[^\s'"`\x00-]|{PLACEHOLDER})"#);
+    // The first character of a value that is not after `=` or `:` is not a
+    // dash (`--no-auth --verbose`) or the start of a placeholder in a usage
+    // text (`--api-key <KEY>`, `--token [TOKEN]`).
+    let first = format!(r#"(?:[^\s'"`\x00<\[-]|{PLACEHOLDER})"#);
+    let rest_of_line = format!(r"(?:[^\r\n\x00]|{PLACEHOLDER})");
     let quoted = |quote: &str| format!(r"{quote}(?:[^{quote}\r\n\x00]|{PLACEHOLDER}){{8,}}{quote}");
     let quoted = format!(r#"\\?{}|\\?{}|{}"#, quoted("\""), quoted("'"), quoted("`"));
     let name = format!(r"[a-z0-9_.-]*{CREDENTIAL_NAME_ENDING}");
-    format!(
-        r#"(?i)(?:\b{name}(?:\\?["'])?\s*(?::=|[:=])\s*(?:{quoted}|(?:\\?["'`])?{unit}{{8,}})|(?P<lead>--){name}[ \t]+(?:{quoted}|{first}{unit}{{7,}}))"#
-    )
+    let assignment = format!(
+        r#"(?-u:\b){name}(?:\\?["'])?\]?\s*(?::=|=>|[:=])\s*(?:{quoted}|(?:\\?["'`])?{unit}{{8,}})"#
+    );
+    let flag = format!(r"(?P<lead>--){name}[ \t]+(?:{quoted}|{first}{unit}{{7,}})");
+    let table = format!(r"(?mR:^)[ \t]*{name}[ \t]{{2,}}{first}{unit}{{7,}}[ \t]*(?mR:$)");
+    let list = format!(
+        r"(?mR:^)[ \t]*(?:name|key)[ \t]*:[ \t]*{name}[ \t]*\r?\n[ \t]*value[ \t]*:[ \t]*{first}{rest_of_line}{{7,}}"
+    );
+    format!("(?i)(?:{list}|{table}|{assignment}|{flag})")
 }
 
 /// The built-in detectors in application order, compiled once.
@@ -2053,24 +2075,81 @@ pub fn scrub(input: &str) -> Result<String> {
     }
     let (mut out, mut protected) = stage_markers(input);
     for (kind, regex) in builtin_detectors() {
-        let count = regex.find_iter(&out).count();
-        if count > MAX_MATCHES {
-            return Err(PrivacyError::Validation("too many secret matches".into()));
-        }
-        // A marker written here is set aside at once, as the markers of the
-        // input were: the detectors after this one read around it, never into
-        // it (a kind such as `github_token` ends in a credential word).
-        out = regex
-            .replace_all(&out, |found: &regex::Captures<'_>| {
-                let lead = found.name("lead").map_or("", |lead| lead.as_str());
-                format!("{lead}{}", stage_marker(marker(kind), &mut protected))
-            })
-            .into_owned();
+        out = redact_matches(&out, kind, regex, &mut protected)?;
         if *kind == "pem" {
             out = stage_markers_onto(&redact_orphan_pem(out)?, &mut protected);
         }
     }
     settle_orphan_blocks(restore_markers(&out, &protected))
+}
+
+/// A terminal colour or style code: an ECMA-48 control sequence (`ESC [`,
+/// parameters, intermediates and a final byte), as `ls --color`, `grep --color`
+/// and test runners print.
+fn terminal_code_regex() -> &'static Regex {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    REGEX.get_or_init(|| re(r"\x1b\[[0-?]*[ -/]*[@-~]"))
+}
+
+/// `text` without its terminal codes, and for each byte of that the byte of
+/// `text` it is; `None` when `text` has no terminal code.
+fn without_terminal_codes(text: &str) -> Option<(String, Vec<usize>)> {
+    let mut codes = terminal_code_regex().find_iter(text).peekable();
+    codes.peek()?;
+    let mut view = String::with_capacity(text.len());
+    let mut origin = Vec::with_capacity(text.len());
+    let mut at = 0;
+    for code in codes
+        .map(|code| code.range())
+        .chain(std::iter::once(text.len()..text.len()))
+    {
+        view.push_str(&text[at..code.start]);
+        origin.extend(at..code.start);
+        at = code.end;
+    }
+    Some((view, origin))
+}
+
+/// `text` with each match of a detector replaced by a placeholder for a new
+/// marker of `kind`. The marker is set aside at once, as the markers of the
+/// input were: the detectors after this one read around it, never into it (a
+/// kind such as `github_token` ends in a credential word). The detector reads
+/// the text with its terminal codes left out, so that a colour code inside a
+/// name or between a name and its value does not hide the assignment; what it
+/// matches is redacted in `text` with the codes inside it.
+fn redact_matches(
+    text: &str,
+    kind: &'static str,
+    regex: &Regex,
+    protected: &mut Vec<String>,
+) -> Result<String> {
+    let stripped = without_terminal_codes(text);
+    let (view, origin) = match &stripped {
+        Some((view, origin)) => (view.as_str(), Some(origin.as_slice())),
+        None => (text, None),
+    };
+    if regex.find_iter(view).count() > MAX_MATCHES {
+        return Err(PrivacyError::Validation("too many secret matches".into()));
+    }
+    // A match's first byte, and the byte after its last, in `text`.
+    let start = |at: usize| origin.map_or(at, |origin| origin[at]);
+    let end = |at: usize| origin.map_or(at, |origin| origin[at - 1] + 1);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for found in regex.captures_iter(view) {
+        let whole = found.get(0).expect("a match has a whole");
+        if whole.is_empty() {
+            continue;
+        }
+        let kept = found
+            .name("lead")
+            .map_or(start(whole.start()), |lead| end(lead.end()));
+        out.push_str(&text[at..kept]);
+        out.push_str(&stage_marker(marker(kind), protected));
+        at = end(whole.end());
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
 }
 
 /// A placeholder [`scrub`] puts where a redaction marker was while it runs.

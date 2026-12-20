@@ -41,6 +41,7 @@ const NAMES: &[&str] = &[
     "BASIC_AUTH",
     "proxy-authorization",
     "key_passphrase",
+    "X-Api-Token",
 ];
 
 fn assert_redacted(text: &str, secret: &str) -> String {
@@ -67,6 +68,12 @@ fn a_prefixed_credential_name_is_redacted_in_every_assignment_form() {
             format!("{name}: {secret}"),
             format!("{name}:{secret}"),
             format!("{name} := {secret}"),
+            format!("{name} => {secret}"),
+            format!(r#""{name}"=>"{secret}""#),
+            format!(r#":{name} => "{secret}""#),
+            format!("[{name}] => {secret}"),
+            format!("    [{name}] => {secret}\n    [next] => 1"),
+            format!("['{name}'] => '{secret}'"),
             format!(r#"{name}="{secret}""#),
             format!("{name}='{secret}'"),
             format!(r#""{name}": "{secret}""#),
@@ -266,4 +273,134 @@ fn json_values_under_prefixed_credential_keys_are_replaced() {
         validate_sanitized_json(&scrubbed).unwrap();
     }
     assert!(validate_sanitized_json(&input).is_err());
+}
+
+/// Terminal colour codes as `grep --color` and `ls --color` print them.
+fn colour(text: &str) -> String {
+    format!("\u{1b}[01;31m\u{1b}[K{text}\u{1b}[m\u{1b}[K")
+}
+
+#[test]
+fn colour_codes_in_or_around_a_name_do_not_hide_an_assignment() {
+    let secret = value(12);
+    for text in [
+        // Around the whole name, and the value in another colour.
+        format!("{}={}", colour("DB_PASSWORD"), colour(&secret)),
+        // Inside the name, as a search for `pass` colours it.
+        format!("DB_{}WORD={secret}", colour("PASS")),
+        format!("SERVICE_TO{}KEN: {secret}", colour("")),
+        // Between the name and its value.
+        format!("export SERVICE_TOKEN\u{1b}[0m=\u{1b}[32m{secret}\u{1b}[0m"),
+        format!("--api-{} {secret}", colour("key")),
+        format!(r#""{}": "{secret}""#, colour("client_secret")),
+    ] {
+        assert_redacted(&text, &secret);
+    }
+    // The codes before and after an assignment are kept.
+    let text = format!("\u{1b}[1mstep\u{1b}[0m DB_PASSWORD={secret}\u{1b}[0m done");
+    let scrubbed = assert_redacted(&text, &secret);
+    assert!(scrubbed.starts_with("\u{1b}[1mstep\u{1b}[0m [CVC_REDACTED:v1:secret_assignment:"));
+    assert!(scrubbed.ends_with("]\u{1b}[0m done"), "{scrubbed:?}");
+    // Coloured text with no secret is left as it is.
+    for text in [
+        colour("error: the token is valid"),
+        format!("{} is set", colour("DB_PASSWORD")),
+        format!("{}  {}", colour("SERVICE_TOKEN"), colour("short")),
+    ] {
+        assert_eq!(scrub(&text).unwrap(), text, "{text:?}");
+    }
+}
+
+#[test]
+fn a_powershell_environment_table_row_is_redacted() {
+    let secret = value(14);
+    for newline in ["\n", "\r\n"] {
+        let table = [
+            "",
+            "Name                           Value",
+            "----                           -----",
+            "ComputerName                   build-agent-7",
+            &format!("DB_PASSWORD                    {secret}"),
+            &format!("  SERVICE_TOKEN                {secret}   "),
+            "TEMP                           C:\\Windows\\Temp",
+            "",
+        ]
+        .join(newline);
+        let scrubbed = assert_redacted(&table, &secret);
+        assert_eq!(scrubbed.matches(MARKER).count(), 2, "{scrubbed:?}");
+        for kept in [
+            "Name                           Value",
+            "ComputerName                   build-agent-7",
+            "TEMP                           C:\\Windows\\Temp",
+        ] {
+            assert!(
+                scrubbed.contains(&format!("{kept}{newline}")),
+                "{scrubbed:?}"
+            );
+        }
+        assert_eq!(scrubbed.matches(newline).count(), 7, "{scrubbed:?}");
+    }
+}
+
+#[test]
+fn a_powershell_format_list_entry_is_redacted() {
+    let secret = value(14);
+    for newline in ["\n", "\r\n"] {
+        let list = [
+            "",
+            "Name  : ComputerName",
+            "Value : build-agent-7",
+            "",
+            "Name  : DB_PASSWORD",
+            &format!("Value : {secret}"),
+            "",
+            "Key   : serviceToken",
+            &format!("Value : {secret}"),
+            "",
+        ]
+        .join(newline);
+        let scrubbed = assert_redacted(&list, &secret);
+        assert_eq!(scrubbed.matches(MARKER).count(), 2, "{scrubbed:?}");
+        assert!(scrubbed.contains("Name  : ComputerName"), "{scrubbed:?}");
+        assert!(scrubbed.contains("Value : build-agent-7"), "{scrubbed:?}");
+    }
+    // A short value, and a value under another name, are kept.
+    for text in [
+        "Name  : DB_PASSWORD\nValue : short",
+        "Name  : HOME_DIRECTORY\nValue : C:\\Users\\Public",
+    ] {
+        assert_eq!(scrub(text).unwrap(), text, "{text:?}");
+    }
+}
+
+#[test]
+fn escaped_json_inside_json_is_redacted() {
+    let secret = value(11);
+    let inner = serde_json::json!({ "DB_PASSWORD": secret, "X-Api-Token": secret }).to_string();
+    let outer = serde_json::json!({ "output": inner }).to_string();
+    assert!(outer.contains(r#"{\"DB_PASSWORD\":\""#), "{outer}");
+    // As JSON, and as text that is not JSON.
+    for scrubbed in [scrub_json(&outer).unwrap(), scrub(&outer).unwrap()] {
+        assert!(!scrubbed.contains(&secret), "{scrubbed}");
+        serde_json::from_str::<serde_json::Value>(&scrubbed).unwrap();
+    }
+}
+
+#[test]
+fn table_and_list_shapes_in_prose_and_code_are_left_alone() {
+    for text in [
+        "Credentials  are rotated every ninety days.",
+        "password  reset was requested",
+        "    AuthToken   string `json:\"auth_token\"`",
+        "Name  : DB_PASSWORD\nType  : String",
+        r#""max_tokens" => 128000000"#,
+        "[token_count] => 1234567890",
+        "the token => is valid",
+        // Usage texts.
+        "      --api-key <API_KEY>      The key to sign in with",
+        "      --service-token [SERVICE_TOKEN]",
+        "  auth        Sign in and out of the service",
+    ] {
+        assert_eq!(scrub(text).unwrap(), text, "{text:?}");
+    }
 }
