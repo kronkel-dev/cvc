@@ -111,6 +111,9 @@ pub struct Source {
     parent: Option<ParentRef>,
     /// Children a `SubagentStop` named, with their rollouts.
     hinted: Vec<(String, TrustedRollout)>,
+    /// Whether this run may read other threads' rollouts whole (not in
+    /// `SessionEnd`'s short budget; the next event does it then).
+    read_parents: bool,
 }
 
 impl Source {
@@ -155,8 +158,13 @@ fn thread_of(conversation_id: &str) -> Option<&str> {
 
 /// The thread description in `rollout`'s first line.
 fn first_meta(rollout: &TrustedRollout) -> Result<ThreadMeta, CodexIngestError> {
-    Ok(Body::open(&rollout.path, rollout.compressed)?.meta()?.0)
+    let line = reader::first_line(&rollout.path, rollout.compressed)?;
+    Ok(ThreadMeta::from_first_line(&line)?)
 }
+
+/// The most of another thread's rollout a run reads whole to see the
+/// children it names.
+const PARENT_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// `thread`'s rollout and description: where Codex's index says it is, else
 /// where its file name says, and only if that rollout holds `thread`.
@@ -176,8 +184,9 @@ fn locate_thread(
     (meta.thread_id == thread).then_some((rollout, meta))
 }
 
-/// Whether `parent`'s own rollout records spawning `child`, read whole and
-/// planned as the parent's own ingest would plan it.
+/// Whether `parent`'s own rollout records spawning `child`, read whole (up
+/// to [`PARENT_READ_LIMIT`]) and planned as the parent's own ingest would
+/// plan it.
 fn parent_names_child(home: &CodexHome, index: Option<&Index>, parent: &str, child: &str) -> bool {
     let Some((rollout, _)) = locate_thread(home, index, parent) else {
         return false;
@@ -185,7 +194,8 @@ fn parent_names_child(home: &CodexHome, index: Option<&Index>, parent: &str, chi
     let Ok(conversation_id) = conversation(parent) else {
         return false;
     };
-    let Ok(mut body) = Body::open(&rollout.path, rollout.compressed) else {
+    let Ok(mut body) = Body::open_within(&rollout.path, rollout.compressed, PARENT_READ_LIMIT)
+    else {
         return false;
     };
     let path = rollout.path.to_string_lossy().into_owned();
@@ -213,6 +223,7 @@ fn parent_relation(
     home: &CodexHome,
     index: Option<&Index>,
     store: Option<&CvcStore>,
+    read_parents: bool,
 ) -> Option<ParentRef> {
     let claimed = meta.parent();
     let indexed = index.and_then(|index| index.spawn_parent(&meta.thread_id));
@@ -235,7 +246,10 @@ fn parent_relation(
             });
             let named = match recorded {
                 Some(recorded) => recorded,
-                None => parent_names_child(home, index, &claimed.agent_id, &meta.thread_id),
+                None => {
+                    read_parents
+                        && parent_names_child(home, index, &claimed.agent_id, &meta.thread_id)
+                }
             };
             named.then_some(claimed)
         }
@@ -251,9 +265,10 @@ fn located(
     home: &CodexHome,
     index: Option<&Index>,
     store: Option<&CvcStore>,
+    read_parents: bool,
 ) -> Result<Located<Source>, CodexIngestError> {
     let conversation_id = conversation(&meta.thread_id)?;
-    let parent = parent_relation(meta, home, index, store);
+    let parent = parent_relation(meta, home, index, store, read_parents);
     let subagent = parent
         .as_ref()
         .is_some_and(|parent| parent.kind == RelationKind::Subagent);
@@ -275,6 +290,7 @@ fn located(
             thread: meta.thread_id.clone(),
             parent,
             hinted: Vec::new(),
+            read_parents,
         },
         title_seed: meta.title_seed(),
     })
@@ -341,7 +357,15 @@ impl Adapter {
                 _ => (rollout, meta),
             }
         };
-        let mut located = located(&root_meta, root_rollout, &home, index.as_ref(), None)?;
+        let read_parents = request.event.as_deref() != Some("SessionEnd");
+        let mut located = located(
+            &root_meta,
+            root_rollout,
+            &home,
+            index.as_ref(),
+            None,
+            read_parents,
+        )?;
         if let (Some(agent), Some(Value::String(path))) = (
             request.subagent.as_deref(),
             request.extra.get(AGENT_TRANSCRIPT_KEY),
@@ -527,7 +551,7 @@ impl RecordSource for Adapter {
             }
         }
         let index = Index::open(&home);
-        located(&meta, rollout, &home, index.as_ref(), None)
+        located(&meta, rollout, &home, index.as_ref(), None, true)
     }
 
     fn locate_session(
@@ -543,7 +567,7 @@ impl RecordSource for Adapter {
         let index = Index::open(&home);
         let (rollout, meta) = locate_thread(&home, index.as_ref(), thread)
             .ok_or_else(|| CodexIngestError::NotFound(thread.to_owned()))?;
-        located(&meta, rollout, &home, index.as_ref(), None)
+        located(&meta, rollout, &home, index.as_ref(), None, true)
     }
 
     /// Every captured thread that started in this repository and that no
@@ -580,7 +604,7 @@ impl RecordSource for Adapter {
             if !meta.kind.is_captured() || !here(meta.cwd.as_deref()) {
                 continue;
             }
-            let located = located(&meta, rollout, &home, index.as_ref(), None)?;
+            let located = located(&meta, rollout, &home, index.as_ref(), None, true)?;
             if located.family_root != located.conversation_id {
                 continue;
             }
@@ -737,7 +761,14 @@ impl RecordSource for Adapter {
             {
                 continue;
             }
-            let mut member = located(&meta, rollout, &home, index.as_ref(), Some(store))?;
+            let mut member = located(
+                &meta,
+                rollout,
+                &home,
+                index.as_ref(),
+                Some(store),
+                root.source.read_parents,
+            )?;
             member.family_root = root.family_root.clone();
             member.role = ConversationRole::Subagent;
             members.push(member);
