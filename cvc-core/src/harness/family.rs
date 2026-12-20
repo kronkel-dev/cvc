@@ -286,6 +286,7 @@ pub(crate) struct Rescued {
 /// `replayed` evidence, all of it reported in this worktree (see the module
 /// docs). A commit both name is this run's. Undone responses are never
 /// linked: no response in `undone` is claimed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
     store: &CvcStore,
