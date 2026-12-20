@@ -119,7 +119,8 @@ describe('looksLikeSecret', () => {
     // And it is as strict as it was: the same texts with what makes them a secret taken out are not.
     expect(looksLikeSecret(`${lead}Bearer abcdef`)).toBe(false);
     expect(looksLikeSecret(`${lead}password is hunter2hunter2`)).toBe(false);
-    expect(looksLikeSecret(`${lead}mypassword=hunter2hunter2`)).toBe(false);
+    expect(looksLikeSecret(`${lead}mypasswords=hunter2hunter2`)).toBe(false);
+    expect(looksLikeSecret(`${lead}mypassword=hunter2hunter2`)).toBe(true);
   });
 
   it('reads no more than the beginning of a long text, and takes a fraction of a second on any text', () => {
@@ -145,5 +146,87 @@ describe('looksLikeSecret', () => {
       looksLikeSecret(hostile);
     }
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  describe('a name that ends in a word for a secret, whatever comes before the word', () => {
+    // Names with something before the word, joined at runtime like the tokens above.
+    const NAMES = [
+      fake('SERVICE', '_TOKEN'),
+      fake('DB', '_PASSWORD'),
+      fake('X', '_SECRET'),
+      fake('db', '.password'),
+      fake('service', '-token'),
+      fake('github', 'Token'),
+      fake('Client', '_Secret'),
+      fake('MYSQL', '_PWD'),
+      fake('smtp', '_passwd'),
+      fake('OPENAI', '_API_KEY'),
+      fake('x-api', '-key'),
+      fake('X-Api', '-Token'),
+      fake('AWS_SECRET', '_ACCESS_KEY'),
+      fake('SSH', '_PRIVATE_KEY'),
+      fake('DJANGO', '_SECRET_KEY'),
+      fake('GCP', '_CREDENTIALS'),
+      fake('BASIC', '_AUTH'),
+      fake('key', '_passphrase'),
+    ];
+    const value = fake('0123', '4567', '89ab');
+    const forms = (name: string): string[] => {
+      const flag = name.toLowerCase().replace(/[_.]/g, '-');
+      return [
+        `${name}=${value}`,
+        `${name} = ${value}`,
+        `${name}: ${value}`,
+        `${name} := ${value}`,
+        `${name} => ${value}`,
+        `"${name}"=>"${value}"`,
+        `[${name}] => ${value}`,
+        `['${name}'] => '${value}'`,
+        `${name}="${value}"`,
+        `"${name}": "${value}"`,
+        `{\\"${name}\\":\\"${value}\\"}`,
+        `export ${name}=${value}`,
+        `--${flag}=${value}`,
+        `--${flag} ${value}`,
+        `--${flag} "${value}"`,
+      ];
+    };
+
+    it.each(NAMES)('knows %s in every form of an assignment', (name) => {
+      for (const text of forms(name)) expect(looksLikeSecret(text), text).toBe(true);
+    });
+
+    it('knows a token-shaped value after a prefixed name, and a quoted value with spaces in it', () => {
+      expect(looksLikeSecret(fake('SERVICE', '_TOKEN=', 'ghp', '_0123456789abcdefghijklmnopqrstuvwxyz'))).toBe(true);
+      expect(looksLikeSecret(fake('DB', '_PASSWORD="correct horse battery staple"'))).toBe(true);
+      expect(looksLikeSecret(fake('--db', '-password \'correct horse battery\''))).toBe(true);
+    });
+
+    it('keeps the minimum length of a value', () => {
+      for (const name of NAMES) {
+        expect(looksLikeSecret(`${name}=0123456`), name).toBe(false);
+        expect(looksLikeSecret(`--${name.toLowerCase()} 0123456`), name).toBe(false);
+        expect(looksLikeSecret(`${name}=01234567`), name).toBe(true);
+      }
+    });
+
+    it.each([
+      'the token is valid',
+      'The service token is valid for an hour.',
+      'Rotate the DB_PASSWORD before the release.',
+      'Set SERVICE_TOKEN in the environment and restart.',
+      'max_tokens=128000000',
+      'TOKEN_COUNT=123456789',
+      'tokenizer=whitespace-and-punctuation',
+      'author: someone-else-entirely',
+      'credentials_file=/etc/service/credentials.json',
+      '--token-file /var/run/service/token',
+      '--no-auth --verbose-logging',
+      '--api-key <API_KEY>',
+      '--service-token [SERVICE_TOKEN]',
+      'the token => is valid',
+    ])('lets prose and usage text through: %s', (text) => {
+      expect(looksLikeSecret(text)).toBe(false);
+    });
   });
 });
