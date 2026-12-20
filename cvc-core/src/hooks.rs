@@ -42,29 +42,34 @@ pub struct HookInstallOutcome {
 /// The managed `post-checkout` hook, appended to (or written as) the hook file.
 ///
 /// It exists to propagate the harnesses whose hooks live in each checkout
-/// (Claude Code, and Codex's project hooks) into a new worktree, so it
+/// (Claude Code, Codex's project hooks and OpenCode's project plugin) into
+/// a new worktree, so it
 /// stays out of the way of every other checkout: Git runs `post-checkout` as
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
 /// is relevant. The `case` filters on exactly that without starting `cvc`, so
 /// file checkouts, and `git checkout`/`git switch` in a checkout without a
-/// `.codex/hooks.json`, pay for a shell pattern match and nothing else. The
+/// `.codex/hooks.json` or `.opencode/plugins/cvc-capture.js`, pay for a
+/// shell pattern match and two file tests, and nothing else. The
 /// binary it runs narrows this further: it acts only inside a linked
 /// worktree.
 ///
 /// The one other case is a branch switch (a real previous ref, flag 1) in a
-/// checkout that has a `.codex/hooks.json`: the branch now checked out may
-/// have a `.gitignore` that un-ignores it, and CVC's entries in it hold the
-/// machine-specific path of `cvc`. The block then runs only the binary of
-/// the Codex record, which removes CVC's entries if Git no longer ignores the
-/// file ([`crate::codex::hooks::recheck_after_checkout`]); a record or binary
+/// checkout that has a `.codex/hooks.json` or an OpenCode plugin: the branch
+/// now checked out may have a `.gitignore` that un-ignores it, and CVC's
+/// entries in it, or CVC's plugin, hold the machine-specific path of `cvc`.
+/// The block then runs only the binary of the record of each harness whose
+/// file is there, which removes CVC's entries or plugin if Git no longer
+/// ignores the file ([`crate::codex::hooks::recheck_after_checkout`],
+/// [`crate::opencode::plugin::recheck_after_checkout`]); a record or binary
 /// it cannot use there is reported on one line.
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
-/// [`crate::claude_code::harness_record`]) and in `codex.path`, each record
-/// on its own, so that a record naming an older cvc, which knows no Codex,
-/// does not keep the other from running; a binary both name runs once. Each
+/// [`crate::claude_code::harness_record`]), in `codex.path` and in
+/// `opencode.path`, each record on its own, so that a record naming an
+/// older cvc, which knows no Codex or OpenCode, does not keep the others
+/// from running; a binary several name runs once. Each
 /// binary installs every harness it knows whose record is there, and
 /// creates only what is not there yet. Nothing else runs:
 /// no `PATH` lookup,
@@ -106,11 +111,15 @@ macro_rules! post_checkout_block {
     ($absolute:literal) => {
         concat!(
             r#"
-# CVC Hook: post-checkout begin (v3)
+# CVC Hook: post-checkout begin (v4)
 cvc_status=$?
 cvc_mode=
 case "${3:-}:${1:-}" in
-1:*[!0]*) [ ! -f .codex/hooks.json ] || cvc_mode=switch ;;
+1:*[!0]*)
+    if [ -f .codex/hooks.json ] || [ -f .opencode/plugins/cvc-capture.js ]; then
+        cvc_mode=switch
+    fi
+    ;;
 1:) ;;
 1:*) cvc_mode=new ;;
 esac
@@ -119,14 +128,30 @@ if [ -n "$cvc_mode" ]; then
     cvc_dir="$cvc_common/cvc/harness"
     cvc_stop=
     cvc_ran=
-    for cvc_harness in claude-code codex; do
+    for cvc_harness in claude-code codex opencode; do
         [ -z "$cvc_stop" ] || break
-        # After a branch switch only Codex's file is checked.
-        [ "$cvc_mode" = new ] || [ "$cvc_harness" = codex ] || continue
         case "$cvc_harness" in
-        claude-code) cvc_agent='Claude Code' ;;
-        *) cvc_agent=Codex ;;
+        claude-code)
+            cvc_agent='Claude Code'
+            cvc_what='Claude Code hooks'
+            cvc_file=
+            ;;
+        codex)
+            cvc_agent=Codex
+            cvc_what='Codex hooks'
+            cvc_file=.codex/hooks.json
+            ;;
+        *)
+            cvc_agent=OpenCode
+            cvc_what='OpenCode plugin'
+            cvc_file=.opencode/plugins/cvc-capture.js
+            ;;
         esac
+        # After a branch switch only the files that hold the path of cvc
+        # are checked, each by its own record's binary.
+        if [ "$cvc_mode" = switch ]; then
+            [ -n "$cvc_file" ] && [ -f "$cvc_file" ] || continue
+        fi
         cvc_record="$cvc_dir/$cvc_harness.path"
         cvc_bin=
         cvc_more=
@@ -179,17 +204,17 @@ if [ -n "$cvc_mode" ]; then
         *[[:cntrl:]]*) cvc_show_bin='(a path with control characters)' ;;
         esac
         if [ -n "$cvc_problem" ] && [ "$cvc_mode" = switch ]; then
-            printf 'CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see "cvc harness status codex"\n' >&2 || :
+            printf 'CVC: %s was not checked against this branch: the %s harness record or the cvc it names is unusable; see "cvc harness status %s"\n' "$cvc_file" "$cvc_agent" "$cvc_harness" >&2 || :
         else
             case "$cvc_problem" in
             record)
-                printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_record" "$cvc_harness" >&2 || :
+                printf 'CVC: %s not installed in this worktree: the harness record %.200s is unusable; run "cvc harness install %s" here\n' "$cvc_what" "$cvc_show_record" "$cvc_harness" >&2 || :
                 ;;
             missing)
-                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_bin" "$cvc_harness" >&2 || :
+                printf 'CVC: %s not installed in this worktree: %.200s does not exist; run "cvc harness install %s" here\n' "$cvc_what" "$cvc_show_bin" "$cvc_harness" >&2 || :
                 ;;
             executable)
-                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run "cvc harness install %s" here\n' "$cvc_agent" "$cvc_show_bin" "$cvc_harness" >&2 || :
+                printf 'CVC: %s not installed in this worktree: %.200s is not an executable file; run "cvc harness install %s" here\n' "$cvc_what" "$cvc_show_bin" "$cvc_harness" >&2 || :
                 ;;
             esac
         fi
@@ -204,7 +229,7 @@ fi
 
 /// The version of the managed `post-checkout` block this build writes, which
 /// [`POST_CHECKOUT_HOOK`]'s begin line says (tied by a test).
-pub const POST_CHECKOUT_VERSION: u32 = 3;
+pub const POST_CHECKOUT_VERSION: u32 = 4;
 
 #[cfg(windows)]
 pub const POST_CHECKOUT_HOOK: &str = post_checkout_block!(r"/*|[A-Za-z]:/*|[A-Za-z]:\\*");
@@ -238,8 +263,7 @@ const LEGACY_POST_REWRITE: &str = "# CVC Hook\ncvc hook post-rewrite \"$@\" || :
 
 /// The hooks CVC has always managed: they observe commits, pushes, merges and
 /// rewrites, with the arguments each passes on and its legacy one-line block.
-/// `post-rewrite` is an internal companion that is not reported unless it had
-/// to be skipped.
+/// Each is reported like any other (`post-rewrite` too, #209).
 const CORE_HOOKS: [(&str, &str, &str); 4] = [
     ("post-commit", "", LEGACY_POST_COMMIT),
     ("pre-push", " \"$@\"", LEGACY_PRE_PUSH),
@@ -743,8 +767,8 @@ fn replace_file(path: &Path, content: &str) -> Result<()> {
 }
 
 /// Installs one managed hook into `hooks_dir`. `None` means the hook is not
-/// reported (`post-rewrite` that went in without incident, and in
-/// [`Mode::UpgradeOnly`] anything that was not brought up to date).
+/// reported: in [`Mode::UpgradeOnly`], anything that was not brought up to
+/// date.
 fn install_hook(
     hooks_dir: &Path,
     hook_name: &'static str,
@@ -813,11 +837,6 @@ fn install_hook(
         fs::set_permissions(&hook_path, perms)?;
     }
 
-    // post-rewrite is an internal companion hook, installed with the same
-    // safety guarantees as the reported hooks but not reported.
-    if hook_name == "post-rewrite" && action != HookAction::Updated {
-        return Ok(None);
-    }
     Ok(Some(outcome(hook_path, action)))
 }
 

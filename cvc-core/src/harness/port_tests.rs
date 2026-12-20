@@ -1346,9 +1346,10 @@ fn a_grown_window_carries_over_to_the_next_run() {
     let mut big = response("resp:big", 2);
     big["text"] = json!("x".repeat(300 * 1024));
     let path = fixture.record("t1", &[first, big, response("resp:z", 3)]);
-    // Every read takes 60 ms, whatever it reads: the first, which closes a
-    // response, measures about 3 s per MiB.
-    fs::write(fixture.root.join("delay-ms"), "60").unwrap();
+    // Every read takes 200 ms, whatever it reads: the first, which closes a
+    // response in a window smaller than the smallest one, measures about
+    // 3 s per MiB over that one (64 KiB).
+    fs::write(fixture.root.join("delay-ms"), "200").unwrap();
     let base = 24 * 1024;
     let run = || {
         take_limits();
@@ -1858,6 +1859,44 @@ fn a_replayed_commit_links_no_row_of_another_worktree() {
     assert_eq!((report.root.inserted, report.linked.root), (1, 1));
     assert_eq!(fixture.links_of("cursor:t1", "resp:here"), [c1]);
     assert!(fixture.links_of("cursor:t1", "resp:there").is_empty());
+}
+
+/// Public issue 268: a hook's run whose root batch closes one small step
+/// on a slow disk (each read takes 400 ms here, most of it not the bytes)
+/// still reads the family's member, which has nothing new, within a
+/// 20-second budget, so the final run of a session leaves no backlog flag
+/// and no pending rescue. The rate was once measured over the root's few
+/// hundred bytes and priced every later window out of the budget.
+#[test]
+fn a_slow_small_batch_still_reads_the_rest_of_the_family() {
+    let fixture = Fixture::new(Ack::WithCursor);
+    let mut root = response("resp:r", 30);
+    root["child"] = json!("c1");
+    let path = fixture.record("r1", &[root.clone()]);
+    fixture.record("c1.member", &[response("resp:c", 31)]);
+    let hook = || {
+        batched(
+            Some(Instant::now() + Duration::from_secs(20)),
+            engine::HOOK_BATCH.bytes.unwrap(),
+            Finality::Final,
+        )
+    };
+    // The child's turn, read by a first run.
+    let first = fixture.ingest_options(&path, "r1", hook()).unwrap();
+    assert!(!first.cut_short && !first.backlog, "{first:?}");
+    // The root's final step, read by the root's own final run on a slow
+    // disk: the member, with nothing new, is read all the same.
+    fixture.record("r1", &[root, response("resp:r2", 40)]);
+    fs::write(fixture.root.join("delay-ms"), "400").unwrap();
+    let last = fixture.ingest_options(&path, "r1", hook()).unwrap();
+    assert_eq!(last.root.inserted, 1);
+    assert_eq!(last.members.len(), 1);
+    assert!(!last.members[0].cut_short, "{last:?}");
+    assert!(
+        !last.cut_short && !last.backlog && !last.rescue_pending,
+        "{last:?}"
+    );
+    assert!(backlog_ids(&fixture.store).is_empty());
 }
 
 /// A run cut short anywhere in the family, the root's own record included,

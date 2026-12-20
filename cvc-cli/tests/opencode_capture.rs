@@ -326,3 +326,262 @@ fn a_commit_no_session_names_links_no_opencode_response() {
         "the responses stay recorded, unlinked"
     );
 }
+
+/// What Git shows in the checkout at `root` (untracked files included), and
+/// every tracked file's content.
+fn tracked_state_of(fixture: &Fixture, root: &Path) -> (String, Vec<(String, Vec<u8>)>) {
+    let git = |args: &[&str]| {
+        fixture
+            .command("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+    let listed = git(&["ls-files"]);
+    let files = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(|name| (name.to_owned(), fs::read(root.join(name)).unwrap()))
+        .collect();
+    (String::from_utf8_lossy(&status.stdout).into_owned(), files)
+}
+
+/// `git worktree add` of a new branch `name` at `path`, through Git and its
+/// hooks; returns the worktree's canonical path and what Git printed.
+fn add_worktree(fixture: &Fixture, name: &str, path: &Path) -> (PathBuf, String) {
+    let output = fixture
+        .command("git")
+        .args(["worktree", "add", "-q", "-b", name, path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    (
+        fs::canonicalize(path).unwrap(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+const PLUGIN: &str = ".opencode/plugins/cvc-capture.js";
+
+/// Public issue 268: OpenCode 1.19.6 loads only the plugin of the checkout
+/// it runs in, even in a worktree nested inside the main checkout. A project
+/// install writes the plugin into every checkout, nested ones included; a
+/// worktree created afterwards gets its own from Git's `post-checkout` hook
+/// (the record `opencode.path` names the binary); status says so; uninstall
+/// removes them all and the record, so a worktree created after it gets
+/// none. Nothing Git tracks changes, and nothing it shows.
+#[test]
+fn a_project_install_covers_every_worktree_and_new_ones_get_the_plugin() {
+    let fixture = initialized();
+    fs::write(fixture.repo.join(".gitignore"), "/.worktrees/\n").unwrap();
+    fixture.git(&["add", ".gitignore"]);
+    fixture.git(&["commit", "-q", "-m", "ignore nested worktrees"]);
+    let (nested, _) = add_worktree(&fixture, "nested", &fixture.repo.join(".worktrees/nested"));
+    let (sibling, _) = add_worktree(&fixture, "sibling", &fixture.temp.path().join("sibling"));
+    let before: Vec<_> = [&fixture.repo, &nested, &sibling]
+        .iter()
+        .map(|root| tracked_state_of(&fixture, root))
+        .collect();
+
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    let printed = fixture.cvc_ok(&["harness", "install", "opencode", "--binary", binary]);
+    for root in [&fixture.repo, &nested, &sibling] {
+        let text = fs::read_to_string(root.join(PLUGIN)).unwrap();
+        assert!(
+            text.contains(&serde_json::to_string(binary).unwrap()),
+            "{printed}"
+        );
+    }
+    assert!(
+        printed.contains("Worktrees created from now on"),
+        "{printed}"
+    );
+    let after: Vec<_> = [&fixture.repo, &nested, &sibling]
+        .iter()
+        .map(|root| tracked_state_of(&fixture, root))
+        .collect();
+    assert_eq!(after, before, "the plugins are ignored by Git");
+    let record = fixture.repo.join(".git/cvc/harness/opencode.path");
+    assert_eq!(fs::read_to_string(&record).unwrap(), format!("{binary}\n"));
+
+    // A worktree created now, nested or not, gets its own.
+    let (created, printed) = add_worktree(
+        &fixture,
+        "created",
+        &fixture.repo.join(".worktrees/created"),
+    );
+    assert!(created.join(PLUGIN).is_file(), "{printed}");
+    assert!(
+        printed.contains("CVC: installed the OpenCode capture plugin in this worktree (.opencode/plugins/cvc-capture.js)"),
+        "{printed}"
+    );
+    assert_eq!(
+        fs::read_to_string(created.join(PLUGIN)).unwrap(),
+        fs::read_to_string(fixture.repo.join(PLUGIN)).unwrap()
+    );
+    let (_, created_files) = tracked_state_of(&fixture, &created);
+    let (created_status, _) = tracked_state_of(&fixture, &created);
+    assert!(created_status.is_empty(), "{created_status}");
+    assert_eq!(created_files, before[0].1);
+
+    let shown = fixture.cvc_ok(&["harness", "status", "opencode"]);
+    assert!(shown.contains("project_hooks_installed: yes\n"), "{shown}");
+    assert!(
+        shown.contains(&format!("binary_for_new_worktrees: {binary}\n")),
+        "{shown}"
+    );
+    for root in [&nested, &sibling, &created] {
+        assert!(
+            shown.contains(&format!(
+                "note: plugin installed in {}",
+                root.join(PLUGIN).display()
+            )),
+            "{shown}"
+        );
+    }
+
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "opencode"]);
+    assert!(
+        removed.contains(&format!(
+            "Removed the plugin file {}",
+            fs::canonicalize(&fixture.repo)
+                .unwrap()
+                .join(PLUGIN)
+                .display()
+        )),
+        "{removed}"
+    );
+    assert!(!removed.contains("hook entr"), "{removed}");
+    assert!(
+        removed.contains("New worktrees will no longer get the OpenCode plugin."),
+        "{removed}"
+    );
+    for root in [&fixture.repo, &nested, &sibling, &created] {
+        assert!(!root.join(".opencode").exists(), "{removed}");
+    }
+    assert!(!record.exists());
+    let (later, printed) = add_worktree(&fixture, "later", &fixture.temp.path().join("later"));
+    assert!(!later.join(".opencode").exists(), "{printed}");
+    assert!(!printed.contains("CVC"), "{printed}");
+    let now: Vec<_> = [&fixture.repo, &nested, &sibling]
+        .iter()
+        .map(|root| tracked_state_of(&fixture, root))
+        .collect();
+    assert_eq!(now, before);
+}
+
+/// A new worktree gets no plugin while the acknowledgement does not cover
+/// OpenCode, nor where Git would not ignore it; each is said in one line.
+#[test]
+fn a_new_worktree_gets_the_plugin_only_while_covered_and_ignored() {
+    let fixture = initialized();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "opencode", "--binary", binary]);
+
+    // A branch whose .gitignore un-ignores the plugin.
+    fixture.git(&["switch", "-q", "-c", "unignoring"]);
+    fs::write(fixture.repo.join(".gitignore"), format!("!/{PLUGIN}\n")).unwrap();
+    fixture.git(&["add", ".gitignore"]);
+    fixture.git(&["commit", "-q", "-m", "un-ignore the plugin"]);
+    fixture.git(&["switch", "-q", "-"]);
+    let path = fixture.temp.path().join("unignored");
+    let output = fixture
+        .command("git")
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().unwrap(),
+            "unignoring",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed = String::from_utf8_lossy(&output.stderr);
+    assert!(!path.join(PLUGIN).exists(), "{printed}");
+    assert!(
+        printed.contains("CVC: OpenCode plugin not installed in this worktree: Git does not ignore .opencode/plugins/cvc-capture.js in this worktree"),
+        "{printed}"
+    );
+
+    // Coverage withdrawn for OpenCode: nothing is written.
+    let privacy = fixture.repo.join(".git/cvc/privacy.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&privacy).unwrap()).unwrap();
+    state["capture_acknowledged_channels"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|channel| channel != "opencode");
+    fs::write(&privacy, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    let (uncovered, printed) = add_worktree(
+        &fixture,
+        "uncovered",
+        &fixture.temp.path().join("uncovered"),
+    );
+    assert!(!uncovered.join(".opencode").exists(), "{printed}");
+    assert!(
+        printed.contains("CVC: OpenCode plugin not installed in this worktree: local capture is not acknowledged for OpenCode"),
+        "{printed}"
+    );
+}
+
+/// Checking out, in an installed checkout, a branch whose `.gitignore`
+/// un-ignores the plugin would leave it, with the absolute path of `cvc`,
+/// where `git add` takes it. Git's post-checkout hook removes CVC's plugin
+/// and says so in one line; a branch that ignores it changes nothing, and a
+/// file of that name that is not CVC's is never touched.
+#[test]
+fn checking_out_a_branch_that_un_ignores_the_plugin_removes_it() {
+    let fixture = initialized();
+    let switch = |branch: &str| {
+        let output = fixture
+            .command("git")
+            .args(["switch", "-q", branch])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    fixture.git(&["switch", "-q", "-c", "unignoring"]);
+    fs::write(fixture.repo.join(".gitignore"), format!("!/{PLUGIN}\n")).unwrap();
+    fixture.git(&["add", ".gitignore"]);
+    fixture.git(&["commit", "-q", "-m", "un-ignore the plugin"]);
+    fixture.git(&["switch", "-q", "-c", "ignoring", "HEAD~1"]);
+
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "opencode", "--binary", binary]);
+    let plugin = fixture.repo.join(PLUGIN);
+    assert!(plugin.is_file());
+    let printed = switch("ignoring");
+    assert!(plugin.is_file() && !printed.contains("CVC"), "{printed}");
+
+    let printed = switch("unignoring");
+    assert!(!plugin.exists(), "{printed}");
+    let lines: Vec<_> = printed
+        .lines()
+        .filter(|line| line.contains("CVC"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{printed}");
+    assert!(
+        lines[0].starts_with("CVC: removed the plugin file .opencode/plugins/cvc-capture.js from this worktree: Git does not ignore the file on this branch"),
+        "{printed}"
+    );
+    assert!(
+        !status(&fixture).contains(".opencode"),
+        "{}",
+        status(&fixture)
+    );
+
+    // A file of that name that is not CVC's stays.
+    fs::write(&plugin, "export default {}\n").unwrap();
+    switch("ignoring");
+    let printed = switch("unignoring");
+    assert_eq!(fs::read_to_string(&plugin).unwrap(), "export default {}\n");
+    assert!(!printed.contains("CVC"), "{printed}");
+}

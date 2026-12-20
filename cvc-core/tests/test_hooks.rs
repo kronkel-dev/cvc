@@ -25,7 +25,7 @@ fn test_install_creates_hooks() -> anyhow::Result<()> {
     // install() must report outcomes to the caller rather than print/log
     // directly -- it's shared by cvc-lsp and cvc-mcp, both stdio JSON-RPC
     // servers where unframed stdout output corrupts the protocol stream.
-    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes.len(), 4);
     for outcome in &outcomes {
         assert_eq!(outcome.action, HookAction::Created);
     }
@@ -303,7 +303,7 @@ fn only_init_and_harness_install_add_post_checkout() -> anyhow::Result<()> {
     let outcomes = hooks::install_layout(&layout)?;
     assert_eq!(
         reported(&outcomes),
-        ["post-commit", "pre-push", "post-merge"]
+        ["post-commit", "pre-push", "post-merge", "post-rewrite"]
     );
     for name in ["post-commit", "pre-push", "post-merge", "post-rewrite"] {
         assert!(hooks_dir.join(name).exists(), "{name}");
@@ -331,7 +331,13 @@ fn only_init_and_harness_install_add_post_checkout() -> anyhow::Result<()> {
     let outcomes = hooks::install_all(&layout)?;
     assert_eq!(
         reported(&outcomes),
-        ["post-commit", "pre-push", "post-merge", "post-checkout"]
+        [
+            "post-commit",
+            "pre-push",
+            "post-merge",
+            "post-rewrite",
+            "post-checkout"
+        ]
     );
     assert!(outcomes
         .iter()
@@ -1252,6 +1258,73 @@ fn a_branch_switch_with_a_codex_hooks_file_runs_only_the_codex_record() -> anyho
     assert_eq!(
         String::from_utf8(output.stderr)?,
         "CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see \"cvc harness status codex\"\n"
+    );
+    Ok(())
+}
+
+/// Public issue 268: the OpenCode record is tried like the others, for a
+/// new worktree; and a branch switch in a checkout with an OpenCode plugin
+/// starts only the OpenCode record's binary, once even when the Codex
+/// record names the same one, and reports an unusable one on one line.
+#[cfg(unix)]
+#[test]
+fn the_opencode_record_runs_for_new_worktrees_and_plugin_switches() -> anyhow::Result<()> {
+    use cvc_core::harness::{record, HarnessId};
+    let run = HookRun::new()?;
+    let layout = RepositoryLayout::discover(run.tmp.path())?;
+    let opencode = run.stub(&run.path("opencode"), "opencode", 0);
+    record::write_record(&layout, HarnessId::OpenCode, &opencode)?;
+    let output = run.run(&[NULL_OID, NEW_OID, "1"]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {NULL_OID} {NEW_OID} 1\n")
+    );
+
+    fs::remove_file(&run.log)?;
+    let switch = [NEW_OID, "2222222222222222222222222222222222222222", "1"];
+    assert!(run.run(&switch).status.success());
+    assert_eq!(run.calls(), "", "no plugin, no run");
+    fs::create_dir_all(run.path(".opencode/plugins"))?;
+    fs::write(run.path(".opencode/plugins/cvc-capture.js"), "")?;
+    run.record(&run.stub(&run.path("claude"), "claude", 0));
+    let output = run.run(&switch);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {}\n", switch.join(" "))
+    );
+    // Both files there, one binary named by both records: it runs once.
+    fs::remove_file(&run.log)?;
+    fs::create_dir_all(run.path(".codex"))?;
+    fs::write(run.path(".codex/hooks.json"), "{}")?;
+    record::write_record(&layout, HarnessId::Codex, &opencode)?;
+    assert!(run.run(&switch).status.success());
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {}\n", switch.join(" "))
+    );
+
+    // An OpenCode binary that is gone is reported on one line.
+    fs::remove_file(run.path(".codex/hooks.json"))?;
+    record::write_record(&layout, HarnessId::OpenCode, &run.path("gone"))?;
+    let output = run.run(&switch);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "CVC: .opencode/plugins/cvc-capture.js was not checked against this branch: the OpenCode harness record or the cvc it names is unusable; see \"cvc harness status opencode\"\n"
+    );
+    let output = run.run(&[NULL_OID, NEW_OID, "1"]);
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("CVC: OpenCode plugin not installed in this worktree: "),
+        "{stderr}"
     );
     Ok(())
 }

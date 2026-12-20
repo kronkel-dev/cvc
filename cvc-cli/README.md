@@ -93,13 +93,13 @@ checkout_hooks_installed: yes
 note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
 binary_for_new_worktrees: /opt/cvc/bin/cvc
 capture_covered: true
-capture_covers: VS Code, Claude Code, Codex
-capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
+capture_covers: VS Code, Claude Code, Codex, OpenCode
+capture_unavailable_in_this_cvc: Cursor, Antigravity
 ```
 
 - `harness:` is the agent's name.
 - `<scope>_hooks_installed: yes|no` says whether cvc's own hook entries are present in that scope, one line per scope cvc installs the agent's hooks in (`checkout_` for Claude Code). It cannot see hooks that come from elsewhere, so for Claude Code it adds a `note:` that the plugin's hooks, or entries in other Claude Code settings files, also record while capture is covered.
-- `binary_for_new_worktrees:` is the binary the recorded install runs in new worktrees, when there is one.
+- `binary_for_new_worktrees:` is the binary the recorded install runs in new worktrees, when there is one (Claude Code and OpenCode; Codex records one too, which `status` does not print).
 - `capture_covered: true|false` says whether the repository's capture acknowledgement covers this agent's channel. When it is `false`, a `note:` says why and which command to run.
 - `problem:` lines name something that stops the hooks from working, or that `status` could not read.
 - `status` opens the CVC database to list the backlog, and prints `problem: cannot read where its sessions were read up to: …` when it cannot.
@@ -199,7 +199,7 @@ cvc harness uninstall claude-code
 The settings file is per checkout, but the install is per repository. Besides this checkout's entries, `install` does two things so that worktrees created later get the same hooks:
 
 - It writes a record of the binary to `$(git rev-parse --git-common-dir)/cvc/harness/claude-code.path`: one absolute path and a newline, the same binary the entries run. Every worktree shares it. It is written atomically with mode `0600`. `install` will not write through a symlink, and fails its record step (with a warning, leaving the rest of the install in place) if the `harness` directory already exists and is owned by someone else or writable by group or others. The Git hook starts nothing from a record that is a symlink, or that sits in a symlinked `harness` directory, and says so on one line. `cvc hook post-checkout` also installs nothing from a record owned by someone else or, on Unix, writable by group or others. Those owner and mode checks govern what is written into settings, not which program the Git hook starts: the shell block cannot check them portably and starts the recorded binary first. The trust boundary is write access to the common Git directory, which also lets anyone edit `hooks/post-checkout` itself.
-- It adds CVC's block to Git's `post-checkout` hook, creating the file if needed, and says so when it does. It never recreates any other hook you removed. `cvc init` installs the same block; with no record it does nothing. The block is wrapped in `# CVC Hook: post-checkout begin (v1)` and `# CVC Hook: post-checkout end` lines. Running `install` or `init` again leaves a current block alone and replaces an older version in place, with your own content above and below untouched; it never adds a second copy.
+- It adds CVC's block to Git's `post-checkout` hook, creating the file if needed, and says so when it does. It never recreates any other hook you removed. `cvc init` installs the same block; with no record it does nothing. The block is wrapped in `# CVC Hook: post-checkout begin (v4)` and `# CVC Hook: post-checkout end` lines. Version 4 also follows OpenCode's record (`opencode.path`), and checks a checkout's OpenCode plugin after a branch switch, as for Codex's hooks file. Running `install` or `init` again leaves a current block alone and replaces an older version in place, with your own content above and below untouched; it never adds a second copy.
 
 `install` refuses a `--binary` that is not an absolute path to an executable file, and records nothing then. It also refuses, exits 1 and changes nothing in a checkout whose `.claude/settings.local.json` Git tracks, or whose `.claude` is a symlink or a file. Where a `.gitignore` rule in the checkout overrides the `info/exclude` entry, so that Git does not ignore `.claude/settings.local.json`, `install` still installs the hooks, and prints `warning: Git does not ignore .claude/settings.local.json in this checkout: a .gitignore rule overrides the entry CVC added to .git/info/exclude. The file holds a machine-specific path; do not commit it, or fix the rule.` to stderr.
 
@@ -372,8 +372,8 @@ sharing_consented: false
 auto_push: false
 remote: origin
 destination_fingerprint: <64 hexadecimal digits>
-capture_covers: VS Code, Claude Code, Codex
-capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
+capture_covers: VS Code, Claude Code, Codex, OpenCode
+capture_unavailable_in_this_cvc: Cursor, Antigravity
 ```
 
 - `capture_covers:` lists the channels the acknowledgement covers here (`none` if it covers none).

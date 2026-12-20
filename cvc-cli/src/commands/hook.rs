@@ -87,18 +87,9 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     }
     if !is_null_oid(previous) {
         // A branch switch: the branch now checked out may un-ignore the
-        // Codex project hooks file, which holds the path of `cvc`.
-        let outcome = env::current_dir()
-            .context("Failed to get current directory")
-            .and_then(|cwd| recheck_codex_hooks_file(&cwd));
-        match outcome {
-            Ok(Some(line)) => eprintln!("{line}"),
-            Ok(None) => {}
-            Err(error) => eprintln!(
-                "CVC: post-checkout: {}",
-                warning_text(&format!("{error:#}"))
-            ),
-        }
+        // Codex project hooks file or the OpenCode plugin, which hold the
+        // path of `cvc`.
+        recheck_machine_specific_files();
         return Ok(());
     }
     let outcome = env::current_dir()
@@ -137,20 +128,134 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
             warning_text(&format!("{error:#}"))
         ),
     }
-    // Leaving an unborn branch looks the same to Git as a new worktree, and
-    // the branch now checked out may un-ignore the Codex hooks file too.
     let outcome = env::current_dir()
         .context("Failed to get current directory")
-        .and_then(|cwd| recheck_codex_hooks_file(&cwd));
+        .and_then(|cwd| propagate_opencode_harness(&cwd));
     match outcome {
-        Ok(Some(line)) => eprintln!("{line}"),
-        Ok(None) => {}
+        Ok(Propagation::Nothing) => {}
+        Ok(Propagation::Installed) => println!(
+            "CVC: installed the OpenCode capture plugin in this worktree ({})",
+            cvc_core::opencode::plugin::PROJECT_RELATIVE_PATH
+        ),
+        Ok(Propagation::Declined(reason)) => eprintln!(
+            "CVC: OpenCode plugin not installed in this worktree: {}",
+            warning_text(&reason)
+        ),
         Err(error) => eprintln!(
             "CVC: post-checkout: {}",
             warning_text(&format!("{error:#}"))
         ),
     }
+    // Leaving an unborn branch looks the same to Git as a new worktree, and
+    // the branch now checked out may un-ignore those files too.
+    recheck_machine_specific_files();
     Ok(())
+}
+
+/// Checks the Codex project hooks file and the OpenCode plugin of the
+/// checkout this runs in against the branch now checked out, and prints
+/// one line for what each check did or could not do.
+fn recheck_machine_specific_files() {
+    /// One file's check: the line to print, if any.
+    type Check = fn(&Path) -> Result<Option<String>>;
+    let checks: [Check; 2] = [recheck_codex_hooks_file, recheck_opencode_plugin];
+    for check in checks {
+        let outcome = env::current_dir()
+            .context("Failed to get current directory")
+            .and_then(|cwd| check(&cwd));
+        match outcome {
+            Ok(Some(line)) => eprintln!("{line}"),
+            Ok(None) => {}
+            Err(error) => eprintln!(
+                "CVC: post-checkout: {}",
+                warning_text(&format!("{error:#}"))
+            ),
+        }
+    }
+}
+
+/// After a branch switch in the checkout at `cwd`: the one line to print
+/// when CVC's OpenCode plugin had to go because Git does not ignore it on
+/// this branch, or when Git tracks it (see
+/// [`cvc_core::opencode::plugin::recheck_after_checkout`]). Outside a
+/// CVC-initialized checkout it does nothing.
+fn recheck_opencode_plugin(cwd: &Path) -> Result<Option<String>> {
+    use cvc_core::opencode::plugin::{recheck_after_checkout, Recheck, PROJECT_RELATIVE_PATH};
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(root) = layout.worktree_root() else {
+        return Ok(None);
+    };
+    if !layout.cvc_dir().is_dir() {
+        return Ok(None);
+    }
+    Ok(match recheck_after_checkout(root)? {
+        Recheck::Nothing => None,
+        Recheck::Tracked => Some(format!(
+            "CVC: warning: Git tracks {PROJECT_RELATIVE_PATH} on this branch and it is CVC's OpenCode plugin with a machine-specific path; CVC left it as it is"
+        )),
+        Recheck::Removed { ignore_unknown } => Some(format!(
+            "CVC: removed the plugin file {PROJECT_RELATIVE_PATH} from this worktree: {}, and it is CVC's OpenCode plugin with a machine-specific path (run \"cvc harness install opencode\" on a branch that ignores it to restore it)",
+            if ignore_unknown {
+                "Git could not say whether it ignores the file on this branch"
+            } else {
+                "Git does not ignore the file on this branch"
+            }
+        )),
+    })
+}
+
+/// Installs CVC's OpenCode plugin into the new linked worktree at `cwd`
+/// when the repository's OpenCode record asks for it (a project install):
+/// OpenCode loads only the plugin of the checkout it runs in. The same
+/// rules as for Codex: the record's checks, the acknowledgement covering
+/// OpenCode, and create-only, where Git is known to ignore the file.
+fn propagate_opencode_harness(cwd: &Path) -> Result<Propagation> {
+    use cvc_core::opencode::plugin;
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(Propagation::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    if matches!(
+        layout.worktree_root(),
+        Err(RepositoryLayoutError::BareRepository)
+    ) || !layout.cvc_dir().is_dir()
+        || !layout.is_linked_worktree()
+    {
+        return Ok(Propagation::Nothing);
+    }
+    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::OpenCode) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => return Ok(Propagation::Nothing),
+        Err(error) => return Ok(Propagation::Declined(format!("{error:#}"))),
+    };
+    if let Err(error) = plugin::render(&binary) {
+        return Ok(Propagation::Declined(format!(
+            "{error:#}; run `cvc harness install opencode` here"
+        )));
+    }
+    if !privacy::capture_covers(layout.repository(), HarnessId::OpenCode.channel())? {
+        return Ok(Propagation::Declined(
+            "local capture is not acknowledged for OpenCode in this repository".into(),
+        ));
+    }
+    // Another recorded binary may have written it first.
+    if let Ok(root) = layout.worktree_root() {
+        if plugin::installed(&plugin::checkout_file(root)).is_some() {
+            return Ok(Propagation::Nothing);
+        }
+    }
+    match plugin::create_in_worktree(&layout, &binary) {
+        Ok(()) => Ok(Propagation::Installed),
+        Err(error) if error.is::<plugin::CreateRefused>() => {
+            Ok(Propagation::Declined(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// After a branch switch in the checkout at `cwd`: the one line to print

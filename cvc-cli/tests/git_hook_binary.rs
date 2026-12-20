@@ -62,6 +62,19 @@ fn init_records_its_binary_and_an_older_cvc_on_path_never_runs() -> anyhow::Resu
         .output()?);
     let stdout = String::from_utf8(init.stdout)?;
     assert!(stdout.contains("Git hooks run "), "{stdout}");
+    // Public issue 209: every hook init installs is named, post-rewrite too.
+    for name in [
+        "post-commit",
+        "pre-push",
+        "post-merge",
+        "post-rewrite",
+        "post-checkout",
+    ] {
+        assert!(
+            stdout.contains(&format!("Created new {name} hook at ")),
+            "{stdout}"
+        );
+    }
 
     let layout = cvc_core::repository::RepositoryLayout::discover(&repo)?;
     let recorded = cvc_core::hooks::read_binary_record(&layout)?.expect("init records a binary");
@@ -92,7 +105,13 @@ fn init_records_its_binary_and_an_older_cvc_on_path_never_runs() -> anyhow::Resu
     let again_err = String::from_utf8(again.stderr)?;
     assert!(again_out.contains("Git hooks run "), "{again_out}");
     assert!(!again_err.contains("newer cvc"), "{again_err}");
-    for name in ["post-commit", "pre-push", "post-merge", "post-checkout"] {
+    for name in [
+        "post-commit",
+        "pre-push",
+        "post-merge",
+        "post-rewrite",
+        "post-checkout",
+    ] {
         assert!(
             again_out.contains(&format!("CVC hook already present in {name}")),
             "{again_out}"
