@@ -11,6 +11,8 @@
 //!   and columns, hiding the two layouts behind one interface.
 //! * [`model`]: sessions, messages and parts in one shape for both layouts,
 //!   with everything the planner does not use dropped as rows are decoded.
+//! * [`family`]: a session and its child (subagent) sessions, from the
+//!   store's own `parent_id` rows.
 //! * [`cursor`] and [`planner`]: pure, over what the reader read: a window
 //!   of one session becomes the engine's planner types
 //!   ([`crate::harness::candidate`]).
@@ -35,6 +37,7 @@
 //! `data:` URLs (an attachment is kept as its MIME type), error details
 //! (only an error's name), token counts and costs.
 pub mod cursor;
+pub mod family;
 pub mod home;
 pub mod model;
 pub mod planner;
