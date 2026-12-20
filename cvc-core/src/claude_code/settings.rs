@@ -437,7 +437,21 @@ fn install_with(
     };
     if changed {
         let dir = ensure_claude_dir(root)?;
-        write_settings(&dir, &settings_path, &settings)?;
+        if create_only {
+            // Never replace a file that appeared since it was checked for.
+            create_settings(&dir, &settings_path, &settings).map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+                {
+                    SettingsExist.into()
+                } else {
+                    error
+                }
+            })?;
+        } else {
+            write_settings(&dir, &settings_path, &settings)?;
+        }
     }
     Ok(InstallOutcome {
         settings_path,
@@ -728,6 +742,66 @@ pub(crate) fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Val
         return Err(error).with_context(|| format!("failed to write {}", path.display()));
     }
     Ok(())
+}
+
+/// Creates `path` inside the already verified directory `dir` holding
+/// `settings`, and never replaces anything: what is at `path` when the file
+/// would land (a file someone created after it was checked for, a link) is
+/// kept, and the call fails. The content is written to an exclusively
+/// created temporary file and linked into place (`link(2)`, which refuses an
+/// existing name), so the file never appears half written; where the file
+/// system has no hard links, the file is created in place with `create_new`
+/// (`O_EXCL`), which refuses an existing name too. For the unattended
+/// create-only paths, which must never merge into or replace a file a
+/// branch or the person put there.
+pub(crate) fn create_settings(
+    dir: &Path,
+    path: &Path,
+    settings: &Map<String, Value>,
+) -> Result<()> {
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(settings.clone()))?;
+    rendered.push('\n');
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.json");
+    let temporary = dir.join(format!(".{name}.{}.cvc-tmp", uuid::Uuid::new_v4()));
+    let staged = (|| -> std::io::Result<()> {
+        let mut file = create_temporary(&temporary)?;
+        file.write_all(rendered.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(error) = staged {
+        let _ = fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("failed to write {}", path.display()));
+    }
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(error).with_context(|| format!("{} already exists", path.display()))
+        }
+        // No hard links here: create the file itself, exclusively.
+        Err(_) => {
+            let written = (|| -> std::io::Result<()> {
+                let mut file = create_temporary(path)?;
+                file.write_all(rendered.as_bytes())?;
+                file.sync_all()
+            })();
+            match written {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(error).with_context(|| format!("{} already exists", path.display()))
+                }
+                Err(error) => {
+                    // Only what this call created is removed.
+                    let _ = fs::remove_file(path);
+                    Err(error).with_context(|| format!("failed to write {}", path.display()))
+                }
+            }
+        }
+    }
 }
 
 /// Whether Git ignores the settings file in this checkout, by every source it

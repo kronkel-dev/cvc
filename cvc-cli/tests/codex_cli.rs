@@ -592,3 +592,58 @@ fn the_log_is_in_time_order() {
     sorted.sort_by(|a, b| b.cmp(a));
     assert_eq!(times, sorted, "{log}");
 }
+
+/// A checkout whose own `.gitignore` stops Git ignoring `.codex/hooks.json`
+/// (here a linked worktree's branch un-ignores it) gets no hooks from a
+/// project install: its file, the person's own, is left exactly as it was,
+/// so the absolute binary path cannot end up committed there, and the
+/// install says which checkout it skipped. The other checkouts get theirs.
+#[test]
+fn a_project_install_skips_a_checkout_where_git_does_not_ignore_the_file() {
+    let fixture = acknowledged();
+    let unignoring = linked_worktree(&fixture, "wt-unignored");
+    fs::write(unignoring.join(".gitignore"), "!/.codex/hooks.json\n").unwrap();
+    let git = |args: &[&str]| {
+        let output = fixture
+            .command("git")
+            .arg("-C")
+            .arg(&unignoring)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["add", ".gitignore"]);
+    git(&["commit", "-q", "-m", "un-ignore the Codex hooks"]);
+    fs::create_dir_all(unignoring.join(".codex")).unwrap();
+    let own = "{\"hooks\": {}}\n";
+    fs::write(unignoring.join(".codex/hooks.json"), own).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    let output = fixture
+        .cvc_command(&["harness", "install", "codex", "--binary", binary])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(unignoring.join(".codex/hooks.json")).unwrap(),
+        own,
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "skipped {}: Git does not ignore .codex/hooks.json there",
+            unignoring.display()
+        )),
+        "{printed}"
+    );
+    assert!(
+        fixture.repo.join(".codex/hooks.json").is_file(),
+        "{printed}"
+    );
+}

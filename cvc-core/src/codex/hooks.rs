@@ -184,9 +184,16 @@ fn tracked_in(root: &Path) -> Result<bool> {
 
 /// Prepares the project scope for the checkouts at `roots`: refuses a hooks
 /// file Git tracks in any of them, adds it to the shared `info/exclude`, and
-/// returns the roots where Git still does not ignore it (a `.gitignore` rule
-/// overrides the entry).
-pub fn prepare_project(layout: &RepositoryLayout, roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
+/// returns, for each root, why it must be skipped, if it must: Git, asked
+/// with `git check-ignore` in that checkout once the entry is in, does not
+/// say it ignores the file (a `.gitignore` rule there overrides the entry,
+/// or Git gives no answer). The file holds the absolute path of `cvc`, so it
+/// is never written where a commit could carry it, as for a new worktree
+/// ([`create_in_worktree`]).
+pub fn prepare_project(
+    layout: &RepositoryLayout,
+    roots: &[PathBuf],
+) -> Result<Vec<Option<CreateRefused>>> {
     for root in roots {
         if tracked_in(root)? {
             bail!(
@@ -200,19 +207,16 @@ pub fn prepare_project(layout: &RepositoryLayout, roots: &[PathBuf]) -> Result<V
         EXCLUDE_LINE,
         "# CVC: machine-specific Codex hook path, never committed",
     )?;
-    let mut not_ignored = Vec::new();
-    for root in roots {
-        // Opened again, so that the entry just added is read.
-        let repository = git2::Repository::open(root)
-            .with_context(|| format!("failed to open the checkout at {}", root.display()))?;
-        if !repository
-            .is_path_ignored(PROJECT_HOOKS_RELATIVE_PATH)
-            .unwrap_or(false)
-        {
-            not_ignored.push(root.clone());
-        }
-    }
-    Ok(not_ignored)
+    Ok(roots
+        .iter()
+        .map(|root| {
+            match crate::claude_code::settings::git_ignores(root, PROJECT_HOOKS_RELATIVE_PATH) {
+                Some(true) => None,
+                Some(false) => Some(CreateRefused::NotIgnored),
+                None => Some(CreateRefused::IgnoreUnknown),
+            }
+        })
+        .collect())
 }
 
 /// Why [`create_in_worktree`] wrote nothing.
@@ -259,15 +263,29 @@ pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()
         Some(false) => return Err(CreateRefused::NotIgnored.into()),
         None => return Err(CreateRefused::IgnoreUnknown.into()),
     }
-    install(&file, command)?;
-    Ok(())
+    create(&file, command)
 }
 
 /// Writes CVC's entries into `file`, keeping everything else in it. An
 /// entry of CVC's already there is brought up to date. Idempotent.
 pub fn install(file: &HooksFile, command: &str) -> Result<Action> {
+    install_with(file, command, false)
+}
+
+/// [`install`], creating the file only: anything already at its path stays
+/// as it is and the call fails, even what appeared after it was checked for
+/// ([`crate::claude_code::settings::create_settings`]).
+fn create(file: &HooksFile, command: &str) -> Result<()> {
+    install_with(file, command, true).map(|_| ())
+}
+
+fn install_with(file: &HooksFile, command: &str, create_only: bool) -> Result<Action> {
     let dir_exists = check_dir(&file.dir)?;
-    let mut settings = read_settings(&file.path)?;
+    let mut settings = if create_only {
+        Map::new()
+    } else {
+        read_settings(&file.path)?
+    };
     let hooks = settings
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()))
@@ -330,7 +348,21 @@ pub fn install(file: &HooksFile, command: &str) -> Result<Action> {
                 .with_context(|| format!("failed to create {}", file.dir.display()))?;
             check_dir(&file.dir)?;
         }
-        write_settings(&file.dir, &file.path, &settings)?;
+        if create_only {
+            crate::claude_code::settings::create_settings(&file.dir, &file.path, &settings)
+                .map_err(|error| {
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+                    {
+                        CreateRefused::Exists.into()
+                    } else {
+                        error
+                    }
+                })?;
+        } else {
+            write_settings(&file.dir, &file.path, &settings)?;
+        }
     }
     Ok(if !existed {
         Action::Created
@@ -510,6 +542,33 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(&file.path).unwrap(), text);
         }
+    }
+
+    /// Creating never replaces: whatever appeared at the path first, even
+    /// between the check and the write, stays as it was.
+    #[test]
+    fn creating_the_file_never_replaces_one_that_is_there() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = file(&temp);
+        fs::create_dir_all(&file.dir).unwrap();
+        fs::write(&file.path, "the branch's own\n").unwrap();
+        let settings = Map::from_iter([("hooks".to_owned(), json!({}))]);
+        let error = crate::claude_code::settings::create_settings(&file.dir, &file.path, &settings)
+            .unwrap_err();
+        assert!(
+            error.is::<std::io::Error>() || format!("{error:#}").contains("exists"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read_to_string(&file.path).unwrap(),
+            "the branch's own\n"
+        );
+        fs::remove_file(&file.path).unwrap();
+        crate::claude_code::settings::create_settings(&file.dir, &file.path, &settings).unwrap();
+        let written: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(written, json!({"hooks": {}}));
+        // No temporary file is left beside it.
+        assert_eq!(fs::read_dir(&file.dir).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

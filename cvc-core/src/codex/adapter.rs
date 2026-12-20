@@ -920,17 +920,30 @@ impl Installer for Adapter {
         let (location, action) = match scope {
             InstallScope::Project => {
                 let roots = hooks::checkout_roots(context.layout)?;
-                for root in hooks::prepare_project(context.layout, &roots)? {
-                    warnings.push(format!(
-                        "Git does not ignore {} in {}; it holds a machine-specific path and must not be committed",
-                        hooks::PROJECT_HOOKS_RELATIVE_PATH,
-                        root.display()
-                    ));
-                }
+                let skipped = hooks::prepare_project(context.layout, &roots)?;
                 let mut actions = Vec::new();
-                for (n, root) in roots.iter().enumerate() {
+                let mut location = None;
+                for (n, (root, skip)) in roots.iter().zip(skipped).enumerate() {
                     let file = hooks::checkout_file(root);
+                    if let Some(reason) = skip {
+                        let why = match reason {
+                            hooks::CreateRefused::IgnoreUnknown => format!(
+                                "Git could not say whether it ignores {} there",
+                                hooks::PROJECT_HOOKS_RELATIVE_PATH
+                            ),
+                            _ => format!(
+                                "Git does not ignore {} there (a .gitignore rule overrides CVC's info/exclude entry)",
+                                hooks::PROJECT_HOOKS_RELATIVE_PATH
+                            ),
+                        };
+                        warnings.push(format!(
+                            "skipped {}: {why}; the file would hold a machine-specific path a commit could carry, so nothing was written there (fix the rule, then run `cvc harness install codex` again)",
+                            root.display()
+                        ));
+                        continue;
+                    }
                     let action = hooks::install(&file, &command)?;
+                    location.get_or_insert_with(|| file.path.clone());
                     if n > 0 {
                         notes.push(format!(
                             "{} in the linked worktree's {}",
@@ -940,6 +953,12 @@ impl Installer for Adapter {
                     }
                     actions.push(action);
                 }
+                let Some(location) = location else {
+                    anyhow::bail!(
+                        "nothing installed: Git does not ignore {} in any checkout of this repository; fix the .gitignore rule, or use `--scope user`",
+                        hooks::PROJECT_HOOKS_RELATIVE_PATH
+                    );
+                };
                 notes.push(PROJECT_TRUST_NOTE.to_owned());
                 match crate::harness::record::write_record(
                     context.layout,
@@ -962,7 +981,7 @@ impl Installer for Adapter {
                         "could not record this install for new worktrees: {error:#}"
                     )),
                 }
-                (hooks::checkout_file(&roots[0]).path, combined(&actions))
+                (location, combined(&actions))
             }
             InstallScope::User => {
                 let file = self.hooks_file(context, scope)?;
