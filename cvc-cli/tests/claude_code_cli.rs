@@ -803,7 +803,10 @@ fn post_commit_hook_names_the_commit_when_the_harness_is_installed() {
         .to_string();
     assert_eq!(
         named.trim(),
-        format!("CVC: Linked 0 thought(s) to commit {}.", &head[..12])
+        format!(
+            "CVC: nothing linked here yet; an agent session's next ingest links its thoughts to commit {}.",
+            &head[..12]
+        )
     );
 }
 
@@ -1835,20 +1838,20 @@ fn post_commit_hook_names_the_commit_for_a_claude_code_session_that_may_be_captu
 
     // Capture has not been acknowledged, so no session is capturing.
     let output = commit("unacknowledged", &[("CLAUDECODE", "1")]);
-    assert!(!output.contains("CVC: Linked"), "{output}");
+    assert!(!output.contains(" to commit "), "{output}");
 
     fixture.acknowledge_capture();
     // Not from a Claude Code session.
     let output = commit("by hand", &[]);
-    assert!(!output.contains("CVC: Linked"), "{output}");
+    assert!(!output.contains(" to commit "), "{output}");
     // The variable is a flag, set to 1.
     let output = commit("not a session", &[("CLAUDECODE", "0")]);
-    assert!(!output.contains("CVC: Linked"), "{output}");
+    assert!(!output.contains(" to commit "), "{output}");
     // From a session, even with `-q`.
     let output = commit("from a session", &[("CLAUDECODE", "1")]);
     assert!(
         output.contains(&format!(
-            "CVC: Linked 0 thought(s) to commit {}.",
+            "CVC: nothing linked here yet; an agent session's next ingest links its thoughts to commit {}.",
             &head()[..12]
         )),
         "{output}"

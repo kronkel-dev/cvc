@@ -90,7 +90,7 @@ impl Summary {
 pub(crate) fn lines(summary: &Summary) -> Vec<String> {
     let cursor = match summary.record_len {
         Some(len) => format!(
-            "cursor at {} of {len}",
+            "cursor at {}; the record is {len} bytes",
             sanitize_for_terminal(&summary.cursor)
         ),
         None => format!("cursor at {}", sanitize_for_terminal(&summary.cursor)),
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(
             lines(&hostile),
             [
-                "CVC: Claude Code session s?[2J?1: 2 new thought(s), 1 already recorded, 0 pending, 0 linked to session commits; cursor at byte 10 of 10",
+                "CVC: Claude Code session s?[2J?1: 2 new thought(s), 1 already recorded, 0 pending, 0 linked to session commits; cursor at byte 10; the record is 10 bytes",
                 "  2 content block(s) of a type this version does not record were kept as placeholders: mys?[2Jtery?]52;c;SGVsbG8=?, x?y?z",
             ]
         );
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(
             printed,
             [
-                "CVC: Claude Code session s: 0 new thought(s), 12 already recorded, 0 pending, 2 linked to session commits; cursor at byte 10 of 10",
+                "CVC: Claude Code session s: 0 new thought(s), 12 already recorded, 0 pending, 2 linked to session commits; cursor at byte 10; the record is 10 bytes",
                 "  plus 3 subagent session(s): 0 new thought(s), 7 linked to commits",
             ]
         );
@@ -254,6 +254,23 @@ mod tests {
             ..clean()
         });
         assert!(printed[0].ends_with("; cursor at row ?[2J1"), "{printed:?}");
+    }
+
+    /// A cursor that counts ordinals is not reported against the record's
+    /// length in bytes: each figure says its unit.
+    #[test]
+    fn the_cursor_and_the_record_length_each_say_their_unit() {
+        let mut cursor = JsonlCursor::start("/t.jsonl").at(120);
+        cursor.last_ordinal = Some(39);
+        let printed = lines(&Summary {
+            cursor: cursor.describe(),
+            record_len: Some(150),
+            ..clean()
+        });
+        assert!(
+            printed[0].ends_with("; cursor at ordinal 39 (byte 120); the record is 150 bytes"),
+            "{printed:?}"
+        );
     }
 
     #[test]
@@ -365,7 +382,7 @@ mod tests {
         );
         assert_eq!(
             lines(&summary)[0],
-            "CVC: Claude Code session s: 1 new thought(s), 2 already recorded, 3 pending, 2 linked to session commits; cursor at byte 40 of 50"
+            "CVC: Claude Code session s: 1 new thought(s), 2 already recorded, 3 pending, 2 linked to session commits; cursor at byte 40; the record is 50 bytes"
         );
     }
 }

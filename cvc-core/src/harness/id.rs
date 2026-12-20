@@ -250,6 +250,27 @@ impl HarnessId {
         }
     }
 
+    /// Whether this harness's thoughts are linked to commits only by the
+    /// commit evidence its own record holds (the commit a session's own tool
+    /// output names, through the family rescue), and never by the post-commit
+    /// linker's time window (`crate::linker`).
+    ///
+    /// The time window links every floating thought of the worktree that has
+    /// no context items, so a finished session's responses written after its
+    /// own commit, or responses a revert undid, would be claimed by the next
+    /// commit someone else makes there. A harness whose ingest stores commit
+    /// evidence does not need the window, and must not be given it. Claude
+    /// Code keeps the 0.7.x behaviour. No catch-all arm: a new harness does
+    /// not compile until it is decided here.
+    pub const fn links_only_by_own_commit_evidence(self) -> bool {
+        match self {
+            HarnessId::ClaudeCode => false,
+            HarnessId::Codex | HarnessId::OpenCode | HarnessId::Cursor | HarnessId::Antigravity => {
+                true
+            }
+        }
+    }
+
     /// The conversation id for the agent's own id `agent_id`: `<prefix><agent
     /// id>`, or `agent_id` unchanged for Claude Code.
     ///

@@ -152,6 +152,12 @@ impl AdapterVisitor for Operator {
             Target::Session(id) => vec![adapter.locate_session(&id, &layout)?],
             Target::Scan => adapter.scan(&layout)?,
         };
+        if scanning && located.is_empty() {
+            return Ok(vec![format!(
+                "CVC: no {} session of this repository was found to record.",
+                A::ID.display()
+            )]);
+        }
         let policy = load_policy(&layout)?;
         // An operator's run also finishes the store's one-time capture-source
         // upgrade, which a hook never runs.

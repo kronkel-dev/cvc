@@ -70,7 +70,7 @@ fn head(dir: &Path) -> String {
 
 fn names_head(output: &str, dir: &Path) -> bool {
     output.contains(&format!(
-        "CVC: Linked 0 thought(s) to commit {}.",
+        "CVC: nothing linked here yet; an agent session's next ingest links its thoughts to commit {}.",
         &head(dir)[..12]
     ))
 }
@@ -119,13 +119,13 @@ fn every_marker_names_a_quiet_commit_where_capture_covers_its_agent() {
     }
     for (name, value) in NOT_COVERABLE {
         let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
-        assert!(!output.contains("CVC: Linked"), "{name}: {output}");
+        assert!(!output.contains(" to commit "), "{name}: {output}");
     }
     // Nested agents (Codex started from a Claude Code shell) set several
     // markers; the line is printed once.
     let output = quiet_commit(&fixture, &fixture.repo, "nested", &MARKERS);
     assert!(names_head(&output, &fixture.repo), "{output}");
-    assert_eq!(output.matches("CVC: Linked").count(), 1, "{output}");
+    assert_eq!(output.matches(" to commit ").count(), 1, "{output}");
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn no_marker_names_a_commit_before_capture_is_acknowledged() {
     let fixture = initialized();
     for (name, value) in MARKERS {
         let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
-        assert!(!output.contains("CVC: Linked"), "{name}: {output}");
+        assert!(!output.contains(" to commit "), "{name}: {output}");
     }
 }
 
@@ -160,7 +160,7 @@ fn empty_unknown_and_unconfirmed_markers_name_nothing() {
         vec![("ANTIGRAVITY_AGENT", "1")],
     ] {
         let output = quiet_commit(&fixture, &fixture.repo, "unmarked", &env);
-        assert!(!output.contains("CVC: Linked"), "{env:?}: {output}");
+        assert!(!output.contains(" to commit "), "{env:?}: {output}");
     }
 }
 
@@ -205,7 +205,7 @@ fn a_marker_names_nothing_where_the_acknowledgement_does_not_cover_its_agent() {
     let fixture = initialized();
     cvc_core::privacy::acknowledge_capture(&fixture.open_repo()).unwrap();
     let output = quiet_commit(&fixture, &fixture.repo, "codex", &[MARKERS[1]]);
-    assert!(!output.contains("CVC: Linked"), "{output}");
+    assert!(!output.contains(" to commit "), "{output}");
     let output = quiet_commit(&fixture, &fixture.repo, "claude", &[MARKERS[0]]);
     assert!(names_head(&output, &fixture.repo), "{output}");
 }
