@@ -146,11 +146,18 @@ impl AdapterVisitor for Operator {
         // file, leaves nothing behind. An adapter that finds sessions by id
         // or by scanning screens what it finds itself (see
         // `RecordSource::locate_session` and `RecordSource::scan`).
+        let scanning = matches!(self.target, Target::Scan);
         let located: Vec<Located<A::Source>> = match self.target {
             Target::File(path, id) => vec![adapter.admit_file(&path, id.as_deref())?],
             Target::Session(id) => vec![adapter.locate_session(&id, &layout)?],
             Target::Scan => adapter.scan(&layout)?,
         };
+        if scanning && located.is_empty() {
+            return Ok(vec![format!(
+                "CVC: no {} session of this repository was found to record.",
+                A::ID.display()
+            )]);
+        }
         let policy = load_policy(&layout)?;
         // An operator's run also finishes the store's one-time capture-source
         // upgrade, which a hook never runs.

@@ -16,7 +16,8 @@
 //! * Where the cursor was taken on another first line, or no longer lands on
 //!   a line boundary, the rollout was replaced, and the next epoch opens:
 //!   a reverted thread (its new file names the prefix it keeps in
-//!   `history_base`) is read from its start, its inherited records skipped
+//!   `history_base`, or is a revert file, `…-<thread>_<rollout id>.jsonl`,
+//!   that keeps none) is read from its start, its inherited records skipped
 //!   by the planner; a rollout rewritten in place or migrated to a new layout
 //!   resumes by ordinal, after the last ordinal the cursor read, so that
 //!   nothing already recorded is planned again. A cursor without an ordinal
@@ -354,6 +355,23 @@ pub struct RolloutRead {
     pub record_len: u64,
 }
 
+/// Whether the rollout at `path` is a revert file of `thread`: Codex names
+/// the rollout `thread/revert` writes `rollout-<time>-<thread>_<rollout
+/// id>.jsonl`, keeping the thread's id and giving the new file a rollout id
+/// of its own, and names every other rollout `rollout-<time>-<thread>.jsonl`
+/// (`codex-rs/rollout/src/recorder.rs`, Codex 0.177.4). Exact evidence of
+/// a revert even where the new rollout keeps no prefix and so names no
+/// `history_base`.
+pub fn is_revert_file(path: &str, thread: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(super::home::named_thread)
+        .is_some_and(|(named, rollout)| {
+            named == thread && rollout.is_some_and(|rollout| rollout != thread)
+        })
+}
+
 /// Reads the window of `body` from `from` (see the module docs): at most
 /// `limit` bytes of complete lines (always one, however long), from the
 /// start of the rollout when `rescan`.
@@ -364,11 +382,12 @@ pub fn read_window(
     limit: Option<u64>,
     rescan: bool,
 ) -> Result<RolloutRead, ReadError> {
-    let (meta, first) = body.meta()?;
+    let (mut meta, first) = body.meta()?;
+    meta.revert_file = is_revert_file(path, &meta.thread_id);
     let len = body.len();
     let (resolved, replaced) = resolve(body, &meta, path, from)?;
     let start_cursor = if rescan {
-        rescan_start(&resolved)
+        rescan_start(&resolved, &meta)
     } else {
         resolved.clone()
     };
@@ -389,7 +408,7 @@ pub fn read_window(
             .rposition(|b| *b == b'\n')
             .map_or(0, |at| at as u64 + 1);
     let limited = stop < len && body.newline_from(end)?.is_some();
-    let window = RolloutWindow::from_parts(WindowParts {
+    let mut window = RolloutWindow::from_parts(WindowParts {
         first_line: &first,
         record_len: len,
         from: &start_cursor,
@@ -399,6 +418,7 @@ pub fn read_window(
         body: &bytes,
         limited,
     })?;
+    window.meta.revert_file = meta.revert_file;
     Ok(RolloutRead {
         window,
         trusted: resolved,
@@ -411,11 +431,20 @@ pub fn read_window(
 /// in an epoch opened by placing the cursor by ordinal (a migrated or
 /// rewritten rollout), where that epoch began, since what lies before it
 /// was recorded from the replaced rollout under keys that need not match.
-fn rescan_start(resolved: &JsonlCursor) -> JsonlCursor {
+///
+/// A revert file that keeps no prefix holds nothing of the rollout it
+/// replaced, so where an epoch took it for a migration (as a cvc that did not
+/// know such files did, resuming it by ordinal and losing the turn after the
+/// revert) it is read from its start, which recovers that turn.
+fn rescan_start(resolved: &JsonlCursor, meta: &ThreadMeta) -> JsonlCursor {
     let extra = resolved.carry.extra.as_ref();
+    let taken_for_a_migration = meta.revert_file
+        && meta.history_base.is_none()
+        && resolved.epoch_reason == Some(EpochReason::Migrated);
     let floor = extra
         .and_then(|extra| extra.get(EPOCH_FLOOR_CARRY))
-        .and_then(Value::as_u64);
+        .and_then(Value::as_u64)
+        .filter(|_| !taken_for_a_migration);
     let floor_context = extra
         .and_then(|extra| extra.get(EPOCH_FLOOR_TURN_CONTEXT_CARRY))
         .and_then(Value::as_u64);
@@ -462,7 +491,7 @@ fn resolve(
         let placed = by_ordinal(body, meta, &from)?;
         return Ok((placed, Some(EpochReason::Rewritten)));
     }
-    if meta.history_base.is_some() {
+    if meta.reverts() {
         from.file_id = Some(meta.file_id.clone());
         from.byte_offset = 0;
         from.last_ordinal = None;
@@ -552,11 +581,20 @@ const MAX_UNDONE_SPANS: usize = 16;
 /// record it kept (inclusive) to its first record of its own (inclusive),
 /// `None` for that end while it has none. The thread's responses the revert
 /// undid were made in between.
+///
+/// Only a kept record this rollout holds bounds the span from below. The
+/// time of its first line is not one: Codex writes a revert file's
+/// `session_meta` when it reverts, after the responses it undid. A revert
+/// that keeps nothing, or whose kept prefix is in another file, undid
+/// everything before its own first record as far as this file can tell, so
+/// the span then starts at the beginning of time: what is never linked
+/// widens, it never narrows.
 fn undone_span(body: &mut Body, meta: &ThreadMeta) -> Result<(i64, Option<i64>), ReadError> {
-    let Some(base) = &meta.history_base else {
+    if !meta.reverts() {
         return Ok((i64::MIN, None));
-    };
-    let mut kept = meta.timestamp.map(|time| time.timestamp());
+    }
+    let base = meta.history_base.as_ref();
+    let mut kept: Option<i64> = None;
     let mut own = None;
     body.lines_from(
         meta.first_line_end,
@@ -565,10 +603,10 @@ fn undone_span(body: &mut Body, meta: &ThreadMeta) -> Result<(i64, Option<i64>),
             let Some(head) = line.and_then(|line| serde_json::from_slice::<Head>(line).ok()) else {
                 return true;
             };
-            let inherited = match head.ordinal {
+            let inherited = base.is_some_and(|base| match head.ordinal {
                 Some(ordinal) => ordinal < base.end_ordinal_exclusive,
                 None => offset < base.end_byte_offset,
-            };
+            });
             if inherited {
                 if let Some(seconds) = head.seconds() {
                     kept = Some(kept.map_or(seconds, |known| known.max(seconds)));
@@ -649,7 +687,7 @@ fn close_undone_span(
         Some(Value::Object(extra)) => undone_spans(extra),
         _ => return Ok(()),
     };
-    if !spans.last().is_some_and(|(_, to)| to.is_none()) || meta.history_base.is_none() {
+    if !spans.last().is_some_and(|(_, to)| to.is_none()) || !meta.reverts() {
         return Ok(());
     }
     let (_, own) = undone_span(body, meta)?;

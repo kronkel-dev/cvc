@@ -39,6 +39,19 @@ const IMAGE: &str = "[image]";
 /// `Builder::message`).
 const HARNESS_CONTEXT: &str = "harness_context";
 
+/// What an encrypted part of a message is recorded as: a known part,
+/// deliberately not recorded (Codex 0.177.4 encrypts the task a subagent is
+/// sent), so it is not counted as drift.
+const ENCRYPTED: &str = "[encrypted]";
+
+/// What an encrypted or opaque value in a tool call's arguments becomes.
+/// Its field stays, so the placeholder names it.
+pub const ENCRYPTED_ARGUMENT: &str = "[cvc: encrypted, not recorded]";
+
+/// What a field that a tool's allow-list does not name becomes
+/// ([`argument_allow_list`]).
+pub const UNLISTED_ARGUMENT: &str = "[cvc: not recorded]";
+
 /// `response_item` types that are not part of what this parser records: not
 /// conversation text (search plumbing, snapshots, encrypted compactions,
 /// request controls) or the result of a hosted tool whose payload is an image.
@@ -329,7 +342,7 @@ impl Builder<'_> {
             "response_item" => self.response_item(line),
             "inter_agent_communication" => {
                 self.seal();
-                if let Some(content) = str_field(payload, "content") {
+                if let Some(content) = str_field(payload, "content").map(without_tokens) {
                     let kind = if self.user_kind() == PartKind::Task {
                         PartKind::Task
                     } else {
@@ -339,7 +352,7 @@ impl Builder<'_> {
                         kind,
                         name: None,
                         is_error: false,
-                        text: content.to_owned(),
+                        text: content.into_owned(),
                     });
                 }
             }
@@ -502,7 +515,7 @@ impl Builder<'_> {
             call_id: None,
             name: "command".into(),
             protocol: ToolProtocol::Native,
-            arguments: json!({ "command": command }).to_string(),
+            arguments: without_opaque(json!({ "command": command })).to_string(),
             status: Some(status),
             expects_output: false,
             has_output: true,
@@ -550,6 +563,7 @@ impl Builder<'_> {
                     _ => name,
                 };
                 let shell = shell_command(&arguments);
+                let arguments = recorded_arguments(&full_name, arguments);
                 self.call(
                     line,
                     Call {
@@ -579,18 +593,19 @@ impl Builder<'_> {
                     let response = self.model_output(line);
                     response.context.extend(paths);
                 }
+                let shell = (name == "exec").then(|| code_mode_command(input)).flatten();
                 self.call(
                     line,
                     Call {
                         call_id: str_field(payload, "call_id").map(str::to_owned),
                         name,
                         protocol: ToolProtocol::Native,
-                        arguments: Value::String(input.to_owned()).to_string(),
+                        arguments: without_opaque(Value::String(input.to_owned())).to_string(),
                         status: None,
                         expects_output: true,
                         has_output: false,
                         within: None,
-                        shell: None,
+                        shell,
                     },
                 );
             }
@@ -603,7 +618,7 @@ impl Builder<'_> {
                         call_id: str_field(payload, "call_id").map(str::to_owned),
                         name: "local_shell".into(),
                         protocol: ToolProtocol::Native,
-                        arguments: action.to_string(),
+                        arguments: without_opaque(action).to_string(),
                         status: None,
                         expects_output: true,
                         has_output: false,
@@ -624,7 +639,7 @@ impl Builder<'_> {
                         call_id: None,
                         name: "web_search".into(),
                         protocol: ToolProtocol::Server,
-                        arguments: action.to_string(),
+                        arguments: without_opaque(action).to_string(),
                         status: Some(status),
                         expects_output: false,
                         has_output: false,
@@ -634,6 +649,10 @@ impl Builder<'_> {
                 );
             }
             "function_call_output" | "custom_tool_call_output" => self.output(payload),
+            // A message another agent sent this subagent (Codex 0.177.4):
+            // its task, or a follow-up. In a root thread it is a child's
+            // report, which the child's own conversation records.
+            "agent_message" if self.user_kind() == PartKind::Task => self.agent_message(payload),
             known if RESPONSE_BOOKKEEPING.contains(&known) => {
                 self.drift.skip(&format!("response_item.{known}"))
             }
@@ -728,6 +747,46 @@ impl Builder<'_> {
         }
     }
 
+    /// A `response_item.agent_message` sent to this subagent: its plain
+    /// text parts, in order, are one part of the next response's stimulus,
+    /// of the subagent's task kind; an encrypted part is [`ENCRYPTED`], an
+    /// unfamiliar one a counted placeholder. Like any message, it ends the
+    /// response under way.
+    fn agent_message(&mut self, payload: &Value) {
+        let mut text = String::new();
+        let parts: Vec<&Value> = payload
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .collect();
+        for part in &parts {
+            match str_field(part, "type") {
+                Some("input_text" | "output_text" | "text") => {
+                    text.push_str(&without_tokens(str_field(part, "text").unwrap_or("")));
+                }
+                Some("encrypted_content") => text.push_str(ENCRYPTED),
+                Some("input_image") => text.push_str(IMAGE),
+                other => {
+                    let name = other.unwrap_or("");
+                    self.stimulus_unrecorded.push(DRIFT.placeholders.name(name));
+                    text.push_str(&self.drift.placeholder(DRIFT.placeholders, name));
+                }
+            }
+        }
+        if !parts.is_empty() {
+            self.seal();
+        }
+        if !text.trim().is_empty() {
+            self.push_stimulus(StimulusPart {
+                kind: PartKind::Task,
+                name: None,
+                is_error: false,
+                text,
+            });
+        }
+    }
+
     fn call(&mut self, line: &RolloutLine, call: Call) {
         let id = call.call_id.clone();
         let r = {
@@ -745,6 +804,7 @@ impl Builder<'_> {
     /// stimulus.
     fn output(&mut self, payload: &Value) {
         let (text, failed, unrecorded) = output_text(payload.get("output"));
+        let text = without_tokens(&text).into_owned();
         for name in &unrecorded {
             self.drift.placeholder(DRIFT.placeholders, name);
         }
@@ -766,6 +826,12 @@ impl Builder<'_> {
             if let Some(command) = call.shell.clone() {
                 let commits = commit_candidates_from_command(&command, &text);
                 push_unique(&mut response.commits, commits);
+                // A code-mode script's result carries the command's own
+                // output as a JSON string, which is read as such.
+                for inner in script_outputs(payload.get("output")) {
+                    let commits = commit_candidates_from_command(&command, &inner);
+                    push_unique(&mut response.commits, commits);
+                }
             }
         } else if let Some(response) = self.responses.last_mut() {
             // A result whose call this window does not know still ends the
@@ -955,10 +1021,7 @@ impl Builder<'_> {
             let key = response_key(
                 response,
                 &mut keys,
-                self.meta
-                    .history_base
-                    .as_ref()
-                    .map(|_| &self.meta.file_id.sha256[..16]),
+                self.meta.reverts().then(|| &self.meta.file_id.sha256[..16]),
             );
             let id = derived_interaction_id(self.input.harness, self.input.conversation_id, &key);
             for child in &response.children {
@@ -1157,6 +1220,344 @@ fn shell_command(arguments: &Value) -> Option<String> {
     }
 }
 
+/// The fields a tool's arguments may keep as they are, for the tools that
+/// carry what one agent delegates to another (Codex 0.177.4's
+/// `collaboration` namespace, `codex-rs/core/src/tools/handlers/
+/// multi_agents_v2`). Every other field of their arguments is
+/// [`UNLISTED_ARGUMENT`]. `None` for a tool without a list, whose
+/// arguments are only rid of encrypted and opaque values
+/// ([`without_opaque`]).
+fn argument_allow_list(tool: &str) -> Option<&'static [&'static str]> {
+    match tool {
+        "collaboration.spawn_agent" => Some(&[
+            "agent_type",
+            "environment_ids",
+            "fork_context",
+            "fork_turns",
+            "message",
+            "model",
+            "reasoning_effort",
+            "service_tier",
+            "task_name",
+        ]),
+        "collaboration.send_message" | "collaboration.followup_task" => {
+            Some(&["message", "target"])
+        }
+        _ => None,
+    }
+}
+
+/// A tool call's arguments as they are recorded: rid of encrypted and opaque
+/// values everywhere ([`without_opaque`]), and of every top-level field the
+/// tool's allow-list does not name ([`argument_allow_list`]). A field that
+/// goes keeps its name, with a placeholder for its value.
+///
+/// In a tool of the `collaboration` namespace, a field that carries what is
+/// delegated ([`ENCODED_PAYLOAD_FIELDS`]) fails closed: any value that
+/// [`looks_encoded`] is taken for an encrypted payload, Fernet token or not.
+fn recorded_arguments(tool: &str, arguments: Value) -> Value {
+    let arguments = without_opaque(arguments);
+    let delegation = tool.starts_with("collaboration.");
+    match (argument_allow_list(tool), arguments) {
+        (allowed, Value::Object(fields)) if allowed.is_some() || delegation => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| {
+                    if allowed.is_some_and(|allowed| !allowed.contains(&key.as_str())) {
+                        return (key, Value::String(UNLISTED_ARGUMENT.to_owned()));
+                    }
+                    let encoded = ENCODED_PAYLOAD_FIELDS.contains(&key.as_str())
+                        && value.as_str().is_some_and(looks_encoded);
+                    if encoded {
+                        (key, Value::String(ENCRYPTED_ARGUMENT.to_owned()))
+                    } else {
+                        (key, value)
+                    }
+                })
+                .collect(),
+        ),
+        (_, arguments) => arguments,
+    }
+}
+
+/// The fields of a `collaboration` tool's arguments that carry what one
+/// agent delegates to another, and so may carry it encrypted.
+const ENCODED_PAYLOAD_FIELDS: &[&str] = &["message"];
+
+/// Whether `text` looks like an encoded payload rather than words: at least
+/// 64 characters, no white space, and only the characters of base64 and
+/// URL-safe base64. Text a model writes for another agent has spaces; an
+/// encrypted payload has none.
+fn looks_encoded(text: &str) -> bool {
+    text.len() >= 64
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
+        })
+}
+
+/// `text` with every Fernet token in it ([`is_opaque`]) replaced by
+/// [`ENCRYPTED_ARGUMENT`], and the rest kept: a token can sit inside a
+/// larger text (arguments that are not JSON, a tool's output, a message
+/// another agent sent).
+fn without_tokens(text: &str) -> std::borrow::Cow<'_, str> {
+    const PREFIX: &str = "gAAAAA";
+    if !text.contains(PREFIX) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let token_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'=');
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = text[at..].find(PREFIX) {
+        let start = at + found;
+        // A token starts where a run of token characters starts.
+        if start > 0 && token_byte(bytes[start - 1]) {
+            at = start + PREFIX.len();
+            continue;
+        }
+        let end = start
+            + bytes[start..]
+                .iter()
+                .take_while(|byte| token_byte(**byte))
+                .count();
+        if is_opaque(&text[start..end]) {
+            out.push_str(&text[copied..start]);
+            out.push_str(ENCRYPTED_ARGUMENT);
+            copied = end;
+        }
+        at = end.max(start + PREFIX.len());
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// `value` with every encrypted or opaque value replaced by
+/// [`ENCRYPTED_ARGUMENT`]: the value of a field whose name says it is
+/// encrypted, any string that is a Fernet token (what Codex 0.177.4
+/// records for an encrypted `spawn_agent` message), and any such token
+/// inside a string ([`without_tokens`]), at any depth.
+fn without_opaque(value: Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| {
+                    if key.to_ascii_lowercase().contains("encrypted") {
+                        (key, Value::String(ENCRYPTED_ARGUMENT.to_owned()))
+                    } else {
+                        (key, without_opaque(value))
+                    }
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(without_opaque).collect()),
+        Value::String(text) if is_opaque(&text) => Value::String(ENCRYPTED_ARGUMENT.to_owned()),
+        Value::String(text) => Value::String(without_tokens(&text).into_owned()),
+        other => other,
+    }
+}
+
+/// Whether `text` is a Fernet token: URL-safe base64 of a version byte
+/// `0x80` and a 64-bit time whose top bytes are zero (so it begins
+/// `gAAAAA`), at least as long as the smallest token (an empty message).
+fn is_opaque(text: &str) -> bool {
+    const SMALLEST_TOKEN: usize = 100;
+    text.len() >= SMALLEST_TOKEN
+        && text.starts_with("gAAAAA")
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'='))
+}
+
+/// The shell command of a code-mode `exec` script that is exactly one
+/// call of `tools.exec_command` whose `cmd` is a literal, as Codex 0.177.4
+/// writes it: `text(await tools.exec_command({cmd: "…"}))`, with or
+/// without the `text(…)` and the `await`, other literal fields beside
+/// `cmd`, and white space and a final `;` anywhere a script may have them.
+/// Any other script is JavaScript this parser does not run, and gives
+/// `None`: its command is not known exactly (its `CommandExecution` items,
+/// where Codex writes them, still are).
+fn code_mode_command(script: &str) -> Option<String> {
+    let mut script = Script::new(script);
+    let wrapped = script.eat_word("text") && script.eat('(');
+    script.eat_word("await");
+    if !(script.eat_word("tools") && script.eat('.') && script.eat_word("exec_command")) {
+        return None;
+    }
+    if !(script.eat('(') && script.eat('{')) {
+        return None;
+    }
+    let mut command = None;
+    loop {
+        if script.eat('}') {
+            break;
+        }
+        let key = script.identifier()?;
+        if !script.eat(':') {
+            return None;
+        }
+        match script.literal()? {
+            Literal::Text(text) if key == "cmd" => command = Some(text),
+            Literal::Text(_) | Literal::Other if key != "cmd" => {}
+            _ => return None,
+        }
+        if !script.eat(',') {
+            if !script.eat('}') {
+                return None;
+            }
+            break;
+        }
+    }
+    if !script.eat(')') || (wrapped && !script.eat(')')) {
+        return None;
+    }
+    script.eat(';');
+    script.at_end().then_some(command).flatten()
+}
+
+/// A literal in a code-mode script.
+enum Literal {
+    Text(String),
+    /// A number, `true`, `false` or `null`.
+    Other,
+}
+
+/// A code-mode script, read token by token from the front.
+struct Script<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Script<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { rest: text }
+    }
+
+    fn skip_space(&mut self) {
+        self.rest = self.rest.trim_start();
+    }
+
+    fn at_end(&mut self) -> bool {
+        self.skip_space();
+        self.rest.is_empty()
+    }
+
+    fn eat(&mut self, token: char) -> bool {
+        self.skip_space();
+        match self.rest.strip_prefix(token) {
+            Some(rest) => {
+                self.rest = rest;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `word`, as a whole identifier.
+    fn eat_word(&mut self, word: &str) -> bool {
+        self.skip_space();
+        let Some(rest) = self.rest.strip_prefix(word) else {
+            return false;
+        };
+        if rest
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_' || next == '$')
+        {
+            return false;
+        }
+        self.rest = rest;
+        true
+    }
+
+    fn identifier(&mut self) -> Option<String> {
+        self.skip_space();
+        let end = self
+            .rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(self.rest.len());
+        if end == 0 || self.rest.as_bytes()[0].is_ascii_digit() {
+            return None;
+        }
+        let (name, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some(name.to_owned())
+    }
+
+    fn literal(&mut self) -> Option<Literal> {
+        self.skip_space();
+        let quote = self.rest.chars().next()?;
+        if matches!(quote, '"' | '\'' | '`') {
+            return self.string(quote).map(Literal::Text);
+        }
+        for word in ["true", "false", "null"] {
+            if self.eat_word(word) {
+                return Some(Literal::Other);
+            }
+        }
+        let end = self
+            .rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(self.rest.len());
+        if end == 0 || self.rest[..end].parse::<f64>().is_err() {
+            return None;
+        }
+        self.rest = &self.rest[end..];
+        Some(Literal::Other)
+    }
+
+    /// A string literal opened by `quote`, with JavaScript's escapes; a
+    /// template literal only without `${`, whose value would be computed.
+    fn string(&mut self, quote: char) -> Option<String> {
+        let source: &'a str = self.rest;
+        let offset = quote.len_utf8();
+        let mut chars = source[offset..].char_indices();
+        let mut text = String::new();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                c if c == quote => {
+                    self.rest = &source[offset + at + c.len_utf8()..];
+                    return Some(text);
+                }
+                '$' if quote == '`' && source[offset + at..].starts_with("${") => return None,
+                '\n' | '\r' if quote != '`' => return None,
+                '\\' => {
+                    let (_, escaped) = chars.next()?;
+                    match escaped {
+                        'n' => text.push('\n'),
+                        't' => text.push('\t'),
+                        'r' => text.push('\r'),
+                        '0' => text.push('\0'),
+                        'b' => text.push('\u{8}'),
+                        'f' => text.push('\u{c}'),
+                        'v' => text.push('\u{b}'),
+                        '\\' | '\'' | '"' | '`' | '$' | '/' => text.push(escaped),
+                        // A line continuation, an `\x`, `\u` or any other
+                        // escape: not read, so not known exactly.
+                        _ => return None,
+                    }
+                }
+                c => text.push(c),
+            }
+        }
+        None
+    }
+}
+
+/// The command output inside a code-mode script's result: the `output`
+/// string of each part of it that is a JSON object (Codex 0.177.4's
+/// `exec_command` result, `{"exit_code", "output", …}`).
+fn script_outputs(output: Option<&Value>) -> Vec<String> {
+    output
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|part| str_field(part, "text"))
+        .filter_map(|text| serde_json::from_str::<Value>(text.trim()).ok())
+        .filter_map(|value| str_field(&value, "output").map(str::to_owned))
+        .collect()
+}
+
 /// The files an `apply_patch` input names.
 fn patch_paths(input: &str) -> impl Iterator<Item = &str> {
     input.lines().filter_map(|line| {
@@ -1317,6 +1718,72 @@ mod tests {
         ] {
             assert!(!is_injected_context(prompt), "{prompt:?}");
         }
+    }
+
+    /// Only a script that is exactly one `tools.exec_command` call with a
+    /// literal `cmd` gives a command; anything computed gives none.
+    #[test]
+    fn a_code_mode_command_is_read_only_when_it_is_exact() {
+        for (script, command) in [
+            (
+                r#"text(await tools.exec_command({cmd:"git commit -q -m x"}))"#,
+                "git commit -q -m x",
+            ),
+            (
+                "text(await tools.exec_command({cmd:`git commit -am 'a b'`}))",
+                "git commit -am 'a b'",
+            ),
+            (
+                r#"await tools.exec_command({ cmd: 'ls -la', yield_time_ms: 1000, tty: false });"#,
+                "ls -la",
+            ),
+            (
+                r#"text(await tools.exec_command({workdir: "/w", cmd: "echo \"hi\"\n"}))"#,
+                "echo \"hi\"\n",
+            ),
+        ] {
+            assert_eq!(
+                code_mode_command(script).as_deref(),
+                Some(command),
+                "{script}"
+            );
+        }
+        for script in [
+            "text(await tools.exec_command({cmd:`git commit -m ${message}`}))",
+            "text(await tools.exec_command({cmd: command}))",
+            r#"text(await tools.exec_command({cmd:"a"})); text(await tools.exec_command({cmd:"b"}))"#,
+            r#"text(await tools.exec_command({cmd:"a" + "b"}))"#,
+            r#"text(await tools.exec_command({cmd:"\u0067it commit"}))"#,
+            r#"text(await tools.write_stdin({cmd:"x"}))"#,
+            r#"text(await tools.exec_command({}))"#,
+            r#"text(await tools.exec_command({cmd:"unterminated))"#,
+        ] {
+            assert_eq!(code_mode_command(script), None, "{script}");
+        }
+    }
+
+    /// Encrypted and opaque values go at any depth, and the allow-list of a
+    /// delegation tool keeps only what it names.
+    #[test]
+    fn opaque_arguments_are_replaced_and_keep_their_field() {
+        let token = format!("gAAAAAB{}", "x".repeat(120));
+        let recorded = recorded_arguments(
+            "collaboration.send_message",
+            json!({"target": "/root/a", "message": token, "extra": 1}),
+        );
+        assert_eq!(
+            recorded,
+            json!({"target": "/root/a", "message": ENCRYPTED_ARGUMENT, "extra": UNLISTED_ARGUMENT})
+        );
+        let nested = recorded_arguments(
+            "mcp__x__y",
+            json!({"items": [{"encrypted_content": "abc"}, token, "gAAAAA short"]}),
+        );
+        assert_eq!(
+            nested,
+            json!({"items": [{"encrypted_content": ENCRYPTED_ARGUMENT}, ENCRYPTED_ARGUMENT, "gAAAAA short"]})
+        );
+        assert!(!is_opaque(&"A".repeat(200)));
     }
 
     #[test]

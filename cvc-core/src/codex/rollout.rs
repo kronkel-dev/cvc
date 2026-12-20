@@ -122,6 +122,11 @@ pub struct ThreadMeta {
     pub forked_from_id: Option<String>,
     pub forked_from_ordinal_exclusive: Option<u64>,
     pub history_base: Option<HistoryBase>,
+    /// Whether the rollout's file is one Codex's `thread/revert` wrote
+    /// (`rollout-<time>-<thread>_<rollout id>.jsonl`), whether or not it
+    /// keeps a prefix (`history_base`). Told by the reader from the file
+    /// name, never from the first line: `false` until a reader sets it.
+    pub revert_file: bool,
     pub subagent_history_start_ordinal: Option<u64>,
     pub agent_nickname: Option<String>,
     pub agent_role: Option<String>,
@@ -226,6 +231,7 @@ impl ThreadMeta {
                 .get("forked_from_ordinal_exclusive")
                 .and_then(Value::as_u64),
             history_base,
+            revert_file: false,
             subagent_history_start_ordinal: payload
                 .get("subagent_history_start_ordinal")
                 .and_then(Value::as_u64),
@@ -282,6 +288,14 @@ impl ThreadMeta {
     pub fn is_subagent(&self) -> bool {
         self.parent()
             .is_some_and(|parent| parent.kind == RelationKind::Subagent)
+    }
+
+    /// Whether the rollout reverted its thread: it names the prefix it keeps
+    /// (`history_base`), or it is a revert file that keeps none (Codex
+    /// 0.177.4 writes no `history_base` for a revert to before the first
+    /// turn).
+    pub fn reverts(&self) -> bool {
+        self.history_base.is_some() || self.revert_file
     }
 
     /// Where the thread's own history begins, for a paginated rollout that

@@ -698,6 +698,7 @@ impl Installer for Adapter {
             location: outcome.settings_path,
             removed: outcome.removed,
             deleted_file: outcome.deleted_file,
+            notes: Vec::new(),
         })
     }
 
