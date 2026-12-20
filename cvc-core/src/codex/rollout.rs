@@ -8,7 +8,6 @@
 use crate::db::{RelationEvidence, RelationKind};
 use crate::harness::candidate::{ParentRef, SourcePosition};
 use crate::harness::cursor::{FileId, JsonlCursor};
-use crate::harness::drift::{DriftError, PlaceholderStyle};
 use crate::harness::{HarnessId, IdError};
 use crate::privacy::is_safe_identifier;
 use chrono::{DateTime, Utc};
@@ -38,10 +37,10 @@ pub enum CodexError {
     NotARollout(&'static str),
     #[error("the rollout's first line is not complete yet")]
     Incomplete,
-    #[error("Codex rollout history mode {0:?} is not one this cvc reads")]
-    UnknownHistoryMode(String),
-    #[error("Codex rollout of version {0}")]
-    Version(#[from] DriftError),
+    #[error("the Codex rollout's history mode is not one this cvc reads")]
+    UnknownHistoryMode,
+    #[error("the Codex rollout's version is not one this cvc reads (a major version other than 0, or none it can parse)")]
+    Version,
     #[error("the cursor is past the end of the rollout")]
     CursorPastEnd,
     #[error("the cursor belongs to another rollout")]
@@ -183,16 +182,15 @@ impl ThreadMeta {
         let cli_version = text(payload, "cli_version").ok_or(CodexError::NotARollout(
             "`session_meta` has no `cli_version`",
         ))?;
-        super::DRIFT.pin.check_major(&cli_version)?;
+        super::DRIFT
+            .pin
+            .check_major(&cli_version)
+            .map_err(|_| CodexError::Version)?;
         let generation = match payload.get("history_mode") {
             None | Some(Value::Null) => Generation::Legacy,
             Some(Value::String(mode)) if mode == "legacy" => Generation::Legacy,
             Some(Value::String(mode)) if mode == "paginated" => Generation::Paginated,
-            Some(Value::String(mode)) => {
-                return Err(CodexError::UnknownHistoryMode(
-                    PlaceholderStyle::Sanitised.name(mode),
-                ))
-            }
+            Some(Value::String(_)) => return Err(CodexError::UnknownHistoryMode),
             Some(_) => {
                 return Err(CodexError::NotARollout(
                     "`session_meta.history_mode` is not a string",
@@ -606,13 +604,18 @@ mod tests {
         assert_eq!(meta(paginated).unwrap().generation, Generation::Paginated);
         let mut future = base();
         future["history_mode"] = json!("future");
-        assert_eq!(
-            meta(future),
-            Err(CodexError::UnknownHistoryMode("future".into()))
-        );
+        assert_eq!(meta(future), Err(CodexError::UnknownHistoryMode));
+        // Neither error carries a value from the record.
+        let mut odd = base();
+        odd["history_mode"] = json!("secret-marker");
+        odd["cli_version"] = json!("9.secret-marker");
+        assert!(!meta(odd).unwrap_err().to_string().contains("secret-marker"));
+        let mut odd = base();
+        odd["history_mode"] = json!("secret-marker");
+        assert!(!meta(odd).unwrap_err().to_string().contains("secret-marker"));
         let mut major = base();
         major["cli_version"] = json!("1.0.0");
-        assert!(matches!(meta(major), Err(CodexError::Version(_))));
+        assert_eq!(meta(major), Err(CodexError::Version));
         let pre = json!({"id": "t", "timestamp": "2025-08-01T00:00:00Z", "instructions": null, "git": null});
         assert_eq!(
             ThreadMeta::from_first_line(pre.to_string().as_bytes()),
