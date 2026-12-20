@@ -86,11 +86,23 @@ impl CodexHome {
         self.root.join(HOOKS_FILE)
     }
 
-    /// The directories session records live in, where they exist.
+    /// The directories session records live in, where they exist as Codex's
+    /// own: real directories of the resolved home, never links.
     fn record_dirs(&self) -> Vec<PathBuf> {
+        let Ok(home) = fs::canonicalize(&self.root) else {
+            return Vec::new();
+        };
         [SESSIONS_DIR, ARCHIVED_DIR]
             .into_iter()
-            .filter_map(|dir| fs::canonicalize(self.root.join(dir)).ok())
+            .filter_map(|dir| {
+                let path = home.join(dir);
+                let metadata = fs::symlink_metadata(&path).ok()?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return None;
+                }
+                let resolved = fs::canonicalize(&path).ok()?;
+                resolved.starts_with(&home).then_some(resolved)
+            })
             .collect()
     }
 
@@ -168,8 +180,8 @@ impl CodexHome {
     /// entries.
     fn walk(&self, visit: &mut dyn FnMut(&Path)) {
         let mut budget = MAX_WALK_ENTRIES;
-        for dir in [SESSIONS_DIR, ARCHIVED_DIR] {
-            walk_dir(&self.root.join(dir), 4, &mut budget, visit);
+        for dir in self.record_dirs() {
+            walk_dir(&dir, 4, &mut budget, visit);
         }
     }
 }
@@ -346,6 +358,26 @@ mod tests {
             home.trusted(&alias).unwrap().path,
             fs::canonicalize(&inner).unwrap()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_directories_must_be_codexs_own() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = CodexHome::at(temp.path().join("codex"));
+        fs::create_dir_all(home.root()).unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir_all(elsewhere.join("2026/01/01")).unwrap();
+        let rollout = elsewhere.join("2026/01/01/rollout-2026-01-01T00-00-00-t1.jsonl");
+        fs::write(&rollout, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.root().join("sessions")).unwrap();
+        let named = home
+            .root()
+            .join("sessions/2026/01/01/rollout-2026-01-01T00-00-00-t1.jsonl");
+        assert_eq!(home.trusted(&named), Err(NotASessionRecord));
+        assert_eq!(home.trusted(&rollout), Err(NotASessionRecord));
+        assert_eq!(home.find_rollout("t1"), None);
+        assert!(home.list_rollouts().is_empty());
     }
 
     #[test]
