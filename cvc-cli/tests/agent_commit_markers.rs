@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Public issue 188: the post-commit hook names the commit when an agent's
 //! marker is in the environment Git's hooks inherit (`CLAUDECODE=1`,
 //! `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `CURSOR_AGENT=1`) in a
