@@ -1,0 +1,3 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 1, 2026, 10:00 AM (UTC+0)</timestamp>\n<user_query>\nPrint the current branch, then reply with one word: done.\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"I'll check the branch."},{"type":"tool_use","id":"call-00000000-0000-4000-8000-000000000303-0\nfc_00000000-0000-4000-8000-000000000304_0","name":"Shell","input":{"command":"git branch --show-current","description":"Show the current branch"}}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"done"}]}}
