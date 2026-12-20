@@ -1,0 +1,113 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "bd352b2a-9fdb-8214-8947-211a1050447e",
+      "key": "resp:resp_root_1",
+      "model": "gpt-fixture-2",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(4)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Split the work between two helpers."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:04+00:00",
+      "tools": [
+        {
+          "arguments": "{\"agent_role\":\"worker\",\"task\":\"Write the parser.\"}",
+          "name": "spawn_agent",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "8c409b3d-d38c-83d1-9d51-9f3a12480432",
+      "key": "resp:resp_root_2",
+      "model": "gpt-fixture-2",
+      "parent": "bd352b2a-9fdb-8214-8947-211a1050447e",
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(9)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "spawn_agent",
+          "text": "{\"agent_id\": \"00000000-0000-7000-8000-00000000c011\", \"nickname\": \"Ada\"}"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:09+00:00",
+      "tools": [
+        {
+          "arguments": "{\"agent_id\":\"00000000-0000-7000-8000-00000000c011\",\"message\":\"Also add tests.\"}",
+          "name": "send_message",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "15ec09bf-2808-83b7-9e9a-87601f82ddd8",
+      "key": "resp:resp_root_3",
+      "model": "gpt-fixture-2",
+      "parent": "8c409b3d-d38c-83d1-9d51-9f3a12480432",
+      "reasoning": null,
+      "response": "Both helpers are working.",
+      "start": "Ordinal(13)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "send_message",
+          "text": "sent"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:13+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [
+    {
+      "agent_id": "00000000-0000-7000-8000-00000000c011",
+      "evidence": "ParentRecord",
+      "kind": "Subagent",
+      "spawn_call_id": "call_spawn_a",
+      "spawn_key": "resp:resp_root_1"
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": "Split the work between two helpers.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 4649,
+    "carry_extra": {
+      "turn_context": 578
+    },
+    "last_ordinal": 12
+  }
+}

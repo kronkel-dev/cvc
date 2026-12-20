@@ -1,0 +1,109 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "336232e2-c364-860d-93d5-f6688699e3d2",
+      "key": "resp:resp_a_1",
+      "model": "gpt-fixture-2",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(7)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Write the parser."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:07+00:00",
+      "tools": [
+        {
+          "arguments": "{\"agent_role\":\"explorer\",\"task\":\"Write the tokenizer.\"}",
+          "name": "spawn_agent",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "5074ff96-7e00-84f7-9d35-2450b35b6009",
+      "key": "resp:resp_a_2",
+      "model": "gpt-fixture-2",
+      "parent": "336232e2-c364-860d-93d5-f6688699e3d2",
+      "reasoning": null,
+      "response": "Parser written.",
+      "start": "Ordinal(11)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "spawn_agent",
+          "text": "{\"agent_id\": \"00000000-0000-7000-8000-00000000c012\"}"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:11+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "bedc1051-4dfa-832c-8a3c-3f182298f6fd",
+      "key": "resp:resp_a_3",
+      "model": "gpt-fixture-2",
+      "parent": "5074ff96-7e00-84f7-9d35-2450b35b6009",
+      "reasoning": null,
+      "response": "Tests added.",
+      "start": "Ordinal(16)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Also add tests."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:16+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [
+    {
+      "agent_id": "00000000-0000-7000-8000-00000000c012",
+      "evidence": "ParentRecord",
+      "kind": "Subagent",
+      "spawn_call_id": "call_spawn_b",
+      "spawn_key": "resp:resp_a_1"
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "parent": {
+    "agent_id": "00000000-0000-7000-8000-00000000c010",
+    "evidence": "ChildRecord",
+    "kind": "Subagent"
+  },
+  "pending": 0,
+  "resume": {
+    "byte_offset": 5921,
+    "carry_extra": {
+      "turn_context": 2208
+    },
+    "last_ordinal": 15
+  }
+}

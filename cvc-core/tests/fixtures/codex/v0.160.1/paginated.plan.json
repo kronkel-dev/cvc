@@ -1,0 +1,141 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [
+        "0fedcba98765"
+      ],
+      "context": [],
+      "id": "4d64c8a3-2a6a-851e-b3bc-13b5e862dd7a",
+      "key": "resp:resp_fixture_1",
+      "model": "gpt-fixture-2",
+      "parent": null,
+      "reasoning": null,
+      "response": "I'll look at the helper first.",
+      "start": "Ordinal(8)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Rename the helper and commit."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:08+00:00",
+      "tools": [
+        {
+          "arguments": "\"const r = await tools.exec_command({cmd: 'git mv src/a.rs src/b.rs && git commit -q -m rename'});\"",
+          "name": "exec",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        },
+        {
+          "arguments": "{\"command\":\"bash -lc git mv src/a.rs src/b.rs && git commit -q -m rename\"}",
+          "name": "command",
+          "protocol": "native",
+          "status": "Success",
+          "within": 0
+        },
+        {
+          "arguments": "{\"command\":\"bash -lc git log --oneline -1\"}",
+          "name": "command",
+          "protocol": "native",
+          "status": "Success",
+          "within": 0
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [
+        "src/b.rs"
+      ],
+      "id": "f10a1180-8133-8cdd-9acc-19d8300b70c5",
+      "key": "resp:resp_fixture_2",
+      "model": "gpt-fixture-2",
+      "parent": "4d64c8a3-2a6a-851e-b3bc-13b5e862dd7a",
+      "reasoning": {
+        "kind": "ProviderSummary",
+        "text": "**Checking the rename**"
+      },
+      "response": null,
+      "start": "Ordinal(16)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "exec",
+          "text": "Script completed\nOutput:\n0fedcba rename"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:16+00:00",
+      "tools": [
+        {
+          "arguments": "{\"url\":\"https://example.invalid/guide\"}",
+          "name": "mcp__docs.fetch",
+          "protocol": "mcp",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "1eb66a5e-9a45-88cd-8731-5f3d63301c23",
+      "key": "resp:resp_fixture_3",
+      "model": "gpt-fixture-2",
+      "parent": "f10a1180-8133-8cdd-9acc-19d8300b70c5",
+      "reasoning": null,
+      "response": "Renamed and committed as 0fedcba.",
+      "start": "Ordinal(24)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "mcp__docs.fetch",
+          "text": "Guide: rename helpers with care."
+        },
+        {
+          "is_error": false,
+          "kind": "meta",
+          "name": null,
+          "text": "[HologramItem]"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:24+00:00",
+      "tools": [],
+      "unrecorded": [
+        "HologramItem"
+      ]
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {
+      "HologramItem": 1
+    },
+    "skipped": {
+      "event_msg.token_count": 1,
+      "harness_context": 3,
+      "item.McpToolCall": 1,
+      "world_state": 1
+    }
+  },
+  "first_prompt": "Rename the helper and commit.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 8504,
+    "carry_extra": {
+      "turn_context": 1666
+    },
+    "last_ordinal": 23
+  }
+}

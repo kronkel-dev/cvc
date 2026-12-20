@@ -1,0 +1,74 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "bf69448b-6678-83fc-80e1-aa9dcf259421",
+      "key": "resp:resp_cap_1",
+      "model": "gpt-fixture-3",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(4)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Print the build log."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:04+00:00",
+      "tools": [
+        {
+          "arguments": "{\"cmd\":\"cat build.log\"}",
+          "name": "exec_command",
+          "protocol": "native",
+          "status": "Failure",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "09f4b3f8-f38c-855f-8318-a868d028d709",
+      "key": "resp:resp_cap_2",
+      "model": "gpt-fixture-3",
+      "parent": "bf69448b-6678-83fc-80e1-aa9dcf259421",
+      "reasoning": null,
+      "response": "The build failed at the end.",
+      "start": "Ordinal(7)",
+      "stimulus": [
+        {
+          "is_error": true,
+          "kind": "tool_result",
+          "name": "exec_command",
+          "text": "Process exited with code 1\nOutput:\nline 1\n... command output truncated for persistence ...\nline 9000\n"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:07+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": "Print the build log.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 2298,
+    "carry_extra": {
+      "turn_context": 552
+    },
+    "last_ordinal": 6
+  }
+}

@@ -1,0 +1,183 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [
+        "src/lib.rs"
+      ],
+      "id": "f5b2f8a3-4e2d-8a75-b609-298e334a7e55",
+      "key": "off:1811",
+      "model": "gpt-fixture-1",
+      "parent": null,
+      "reasoning": {
+        "kind": "ProviderSummary",
+        "text": "**Planning the change**\n\nEdit src/lib.rs, then commit."
+      },
+      "response": null,
+      "start": "Byte(1811)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Add a greeting function to src/lib.rs and commit it."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:07+00:00",
+      "tools": [
+        {
+          "arguments": "\"*** Begin Patch\\n*** Add File: src/lib.rs\\n+pub fn greet() -> &'static str { \\\"hello\\\" }\\n*** Update File: ../outside/notes.md\\n*** End Patch\"",
+          "name": "apply_patch",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [
+        "1a2b3c4d5e6f"
+      ],
+      "context": [],
+      "id": "243c6681-d96d-8a27-bb49-c8d71a0a982a",
+      "key": "off:2720",
+      "model": "gpt-fixture-1",
+      "parent": "f5b2f8a3-4e2d-8a75-b609-298e334a7e55",
+      "reasoning": null,
+      "response": null,
+      "start": "Byte(2720)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "apply_patch",
+          "text": "Success. Updated the following files:\nA src/lib.rs\n"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:11+00:00",
+      "tools": [
+        {
+          "arguments": "{\"command\":[\"bash\",\"-lc\",\"git add src/lib.rs && git commit -q -m 'Add greeting'\"],\"workdir\":\"/fixture/worktree\"}",
+          "name": "shell",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "d54f0ebf-e920-8f78-8095-9b3a9ff97810",
+      "key": "off:3368",
+      "model": "gpt-fixture-1",
+      "parent": "243c6681-d96d-8a27-bb49-c8d71a0a982a",
+      "reasoning": null,
+      "response": "Added `greet` and committed it.",
+      "start": "Byte(3368)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "shell",
+          "text": "Exit code: 0\nWall time: 0.2 seconds\nOutput:\nCVC: Linked 0 thought(s) to commit 1a2b3c4d5e6f.\n"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:14+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "19e0d06c-6346-87a5-b1e7-f9bdf1c09613",
+      "key": "off:4326",
+      "model": "gpt-fixture-1",
+      "parent": "d54f0ebf-e920-8f78-8095-9b3a9ff97810",
+      "reasoning": null,
+      "response": "It shows two boxes joined by an arrow.\n\n[output_hologram]\n\n[mystery_item]",
+      "start": "Byte(4326)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "What does this diagram show?"
+        },
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "[image]"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:20+00:00",
+      "tools": [],
+      "unrecorded": [
+        "output_hologram",
+        "mystery_item"
+      ]
+    },
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "b155b1c5-201d-8209-aca4-83041db5cd67",
+      "key": "off:5336",
+      "model": "gpt-fixture-1",
+      "parent": "19e0d06c-6346-87a5-b1e7-f9bdf1c09613",
+      "reasoning": null,
+      "response": "You're welcome.",
+      "start": "Byte(5336)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "compaction_summary",
+          "name": null,
+          "text": "Summary: greet() was added and committed."
+        },
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Thanks."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:26+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {
+      "mystery_item": 1,
+      "output_hologram": 1
+    },
+    "skipped": {
+      "event_msg.agent_message": 1,
+      "event_msg.agent_reasoning": 1,
+      "event_msg.exec_command_begin": 1,
+      "event_msg.token_count": 1,
+      "event_msg.user_message": 1,
+      "harness_context": 2
+    }
+  },
+  "first_prompt": "Add a greeting function to src/lib.rs and commit it.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 5336,
+    "carry_extra": {
+      "turn_context": 523
+    },
+    "last_ordinal": null
+  }
+}

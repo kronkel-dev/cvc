@@ -1,0 +1,80 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [
+        "abcdef0123456789abcdef0123456789abcdef01"
+      ],
+      "context": [],
+      "id": "22a678ee-91e3-8140-a49f-4cd4a7118977",
+      "key": "resp:resp_b_1",
+      "model": "gpt-fixture-2",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(4)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Write the tokenizer."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:04+00:00",
+      "tools": [
+        {
+          "arguments": "{\"cmd\":\"git commit -q -am tokenizer\"}",
+          "name": "exec_command",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "38461eaf-e987-8dc5-bfb4-7f65ef512966",
+      "key": "resp:resp_b_2",
+      "model": "gpt-fixture-2",
+      "parent": "22a678ee-91e3-8140-a49f-4cd4a7118977",
+      "reasoning": null,
+      "response": "Tokenizer committed.",
+      "start": "Ordinal(7)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "exec_command",
+          "text": "Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit abcdef0123456789abcdef0123456789abcdef01.\n"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:07+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "parent": {
+    "agent_id": "00000000-0000-7000-8000-00000000c011",
+    "evidence": "ChildRecord",
+    "kind": "Subagent"
+  },
+  "pending": 0,
+  "resume": {
+    "byte_offset": 2627,
+    "carry_extra": {
+      "turn_context": 851
+    },
+    "last_ordinal": 6
+  }
+}
