@@ -975,8 +975,9 @@ fn an_older_marked_block_is_replaced_in_place_exactly_once() -> anyhow::Result<(
     );
     #[cfg(unix)]
     {
+        // An existing hook keeps its mode.
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::metadata(&hook)?.permissions().mode() & 0o777, 0o644);
     }
     Ok(())
 }
@@ -1333,8 +1334,8 @@ fn a_missing_recorded_binary_gives_one_line_and_keeps_the_hook_status() -> anyho
     );
     assert_eq!(run.calls(), "");
 
-    // Appended to a user's hook, the block returns that hook's status: a
-    // failing pre-push check still blocks the push, a passing one does not.
+    // Appended to a user's hook, the block keeps the exit status of the hook
+    // it is appended to.
     let hook = root.join(".git/hooks/pre-push");
     let block = fs::read_to_string(&hook)?;
     let block = block.strip_prefix("#!/bin/sh\n").unwrap();
@@ -1539,5 +1540,151 @@ fn worktrees_share_the_binary_record() -> anyhow::Result<()> {
         hooks::binary_record_path(&layout)
     );
     assert_eq!(hooks::read_binary_record(&from_linked)?, Some(binary));
+    Ok(())
+}
+
+/// Security review of #92, M1: only a hook file CVC creates gets mode 0755.
+/// Migrating (or appending to) an existing hook keeps its mode, so a hook
+/// disabled with `chmod -x` stays disabled and a 0700 hook stays private.
+#[cfg(unix)]
+#[test]
+fn migration_keeps_the_mode_of_an_existing_hook() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, _) = setup_repo();
+    let layout = layout_of(&tmp);
+    let hooks_dir = tmp.path().join(".git/hooks");
+    fs::create_dir_all(&hooks_dir)?;
+    for (name, mode) in [("post-commit", 0o644), ("pre-push", 0o700)] {
+        let hook = hooks_dir.join(name);
+        let legacy = if name == "pre-push" {
+            "# CVC Hook\ncvc hook pre-push \"$@\" || :\n"
+        } else {
+            "# CVC Hook\ncvc hook post-commit || :\n"
+        };
+        fs::write(&hook, format!("#!/bin/sh\necho mine\n{legacy}"))?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(mode))?;
+    }
+    // A user hook CVC appends to keeps its mode as well.
+    let merge = hooks_dir.join("post-merge");
+    fs::write(&merge, "#!/bin/sh\necho mine\n")?;
+    fs::set_permissions(&merge, fs::Permissions::from_mode(0o750))?;
+
+    let outcomes = hooks::install_layout(&layout)?;
+    let action = |name: &str| {
+        outcomes
+            .iter()
+            .find(|outcome| outcome.hook_name == name)
+            .map(|outcome| outcome.action)
+    };
+    assert_eq!(action("post-commit"), Some(HookAction::Updated));
+    assert_eq!(action("pre-push"), Some(HookAction::Updated));
+    assert_eq!(action("post-merge"), Some(HookAction::Appended));
+    let mode = |name: &str| {
+        fs::metadata(hooks_dir.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("post-commit"), 0o644);
+    assert_eq!(mode("pre-push"), 0o700);
+    assert_eq!(mode("post-merge"), 0o750);
+    // The one CVC created is executable.
+    assert_eq!(mode("post-rewrite"), 0o755);
+    // `cvc harness install`'s upgrade-only pass keeps modes too.
+    fs::write(
+        hooks_dir.join("post-commit"),
+        "#!/bin/sh\n# CVC Hook\ncvc hook post-commit || :\n",
+    )?;
+    hooks::upgrade_core(&layout)?;
+    assert_eq!(mode("post-commit"), 0o644);
+    Ok(())
+}
+
+/// Security review of #92, M2: when the part of `pre-push` before CVC's
+/// block failed, Git will not push; the block then starts no cvc at all,
+/// says so in one line, and keeps that status.
+#[cfg(unix)]
+#[test]
+fn a_failing_hook_before_the_pre_push_block_starts_no_cvc() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let run = CoreRun::new()?;
+    let root = run.tmp.path().to_path_buf();
+    run.git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let before = run.calls();
+    let hook = root.join(".git/hooks/pre-push");
+    let block = fs::read_to_string(&hook)?;
+    let block = block.strip_prefix("#!/bin/sh\n").unwrap().to_owned();
+    fs::write(&hook, format!("#!/bin/sh\nfalse\n{block}"))?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let remote = root.join("remote.git");
+    git2::Repository::init_bare(&remote)?;
+
+    let mut command = Command::new(git_directory().join("git"));
+    command
+        .args(["push", "-q"])
+        .arg(&remote)
+        .arg("HEAD:refs/heads/main")
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", &run.path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(Stdio::null());
+    let output = output_retrying(&mut command);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr)?;
+    let lines: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.starts_with("CVC:"))
+        .collect();
+    assert_eq!(
+        lines,
+        ["CVC: pre-push hook skipped: the hook it is appended to exited with status 1"],
+        "{stderr}"
+    );
+    assert_eq!(run.calls(), before, "cvc ran");
+    assert!(git2::Repository::open(&remote)?
+        .find_reference("refs/heads/main")
+        .is_err());
+
+    // With the part before it succeeding, the push goes through and cvc runs.
+    fs::write(&hook, format!("#!/bin/sh\ntrue\n{block}"))?;
+    let output = output_retrying(&mut command);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        run.calls().ends_with(&format!(
+            "recorded 1 hook pre-push {} {}\n",
+            remote.display(),
+            remote.display()
+        )),
+        "{}",
+        run.calls()
+    );
+    Ok(())
+}
+
+/// Security review of #92, F5: a path the block echoes never carries
+/// control characters to the terminal.
+#[cfg(unix)]
+#[test]
+fn the_skip_line_never_echoes_control_characters() -> anyhow::Result<()> {
+    let run = CoreRun::new()?;
+    let root = run.tmp.path().to_path_buf();
+    let record = root.join(".git/cvc/harness/git-hooks.path");
+    fs::write(&record, "/opt/\u{1b}[2Jcvc\n")?;
+    let output = output_retrying(
+        Command::new(root.join(".git/hooks/post-commit"))
+            .current_dir(&root)
+            .env_clear()
+            .env("PATH", &run.path)
+            .stdin(Stdio::null()),
+    );
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(
+        stderr,
+        "CVC: post-commit hook skipped: the recorded cvc (a path with control characters) does not exist; run \"cvc init\" here\n"
+    );
     Ok(())
 }

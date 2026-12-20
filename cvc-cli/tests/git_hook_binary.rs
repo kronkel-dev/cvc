@@ -83,10 +83,21 @@ fn init_records_its_binary_and_an_older_cvc_on_path_never_runs() -> anyhow::Resu
     assert!(!stderr.contains("skipped"), "{stderr}");
     assert!(!trace.exists(), "the cvc on PATH ran a hook");
 
-    // Running init again leaves the record and the blocks as they are.
-    ok(run(env!("CARGO_BIN_EXE_cvc"), &repo, &home, &path)
+    // Running init again (security review M3) finds its own blocks current,
+    // not newer, and records the binary again.
+    let again = ok(run(env!("CARGO_BIN_EXE_cvc"), &repo, &home, &path)
         .arg("init")
         .output()?);
+    let again_out = String::from_utf8(again.stdout)?;
+    let again_err = String::from_utf8(again.stderr)?;
+    assert!(again_out.contains("Git hooks run "), "{again_out}");
+    assert!(!again_err.contains("newer cvc"), "{again_err}");
+    for name in ["post-commit", "pre-push", "post-merge", "post-checkout"] {
+        assert!(
+            again_out.contains(&format!("CVC hook already present in {name}")),
+            "{again_out}"
+        );
+    }
     assert_eq!(
         cvc_core::hooks::read_binary_record(&layout)?,
         Some(recorded)
@@ -103,7 +114,7 @@ fn a_hook_block_newer_than_the_binary_is_declined_with_a_note() -> anyhow::Resul
     for args in [
         vec!["hook", "post-commit"],
         vec!["hook", "post-merge", "0"],
-        vec!["hook", "post-checkout", "a", "b", "1"],
+        vec!["hook", "post-rewrite", "amend"],
     ] {
         let output = ok(
             run(env!("CARGO_BIN_EXE_cvc"), temp.path(), temp.path(), &path)
@@ -121,6 +132,16 @@ fn a_hook_block_newer_than_the_binary_is_declined_with_a_note() -> anyhow::Resul
             "{args:?}"
         );
     }
+    // Only the four core hooks read it (security review F3): post-checkout,
+    // whose block sets no version, runs whatever the variable says.
+    let output = ok(
+        run(env!("CARGO_BIN_EXE_cvc"), temp.path(), temp.path(), &path)
+            .args(["hook", "post-checkout", "a", "b", "1"])
+            .env(cvc_core::hooks::HOOK_BLOCK_ENV, "999")
+            .output()?,
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+
     // The block's own version runs as before (here: outside a repository,
     // which the post-commit hook reports and survives).
     let output = ok(
@@ -133,5 +154,96 @@ fn a_hook_block_newer_than_the_binary_is_declined_with_a_note() -> anyhow::Resul
             .output()?,
     );
     assert!(!String::from_utf8(output.stderr)?.contains("newer cvc"));
+    Ok(())
+}
+
+/// Security review F3: the variable a hook block sets for cvc does not reach
+/// the programs cvc starts.
+#[cfg(unix)]
+#[test]
+fn the_hook_block_variable_does_not_reach_what_cvc_starts() -> anyhow::Result<()> {
+    let temp = tempfile::TempDir::new()?;
+    let home = temp.path().join("home");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(home.join("empty.gitconfig"), "")?;
+    git2::Repository::init(&repo)?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ok(run(env!("CARGO_BIN_EXE_cvc"), &repo, &home, &path)
+        .arg("init")
+        .output()?);
+    let output = run(env!("CARGO_BIN_EXE_cvc"), &repo, &home, &path)
+        .args([
+            "run",
+            "--",
+            "sh",
+            "-c",
+            "echo \"block=${CVC_HOOK_BLOCK-unset}\"",
+        ])
+        .env(cvc_core::hooks::HOOK_BLOCK_ENV, "1")
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("block=unset"), "{output:?}");
+    Ok(())
+}
+
+/// A stub that reports `version` the way cvc does, at `at`.
+#[cfg(unix)]
+fn version_stub(at: &Path, version: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, format!("#!/bin/sh\necho 'cvc {version}'\n")).unwrap();
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    at.to_path_buf()
+}
+
+/// Security review F2: `cvc init` does not point the Git hooks away from a
+/// newer cvc that is recorded, unless told to with `--force`; an older one
+/// is replaced.
+#[cfg(unix)]
+#[test]
+fn init_keeps_a_newer_recorded_binary_unless_forced() -> anyhow::Result<()> {
+    let temp = tempfile::TempDir::new()?;
+    let home = temp.path().join("home");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(home.join("empty.gitconfig"), "")?;
+    git2::Repository::init(&repo)?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let cvc = |args: &[&str]| {
+        run(env!("CARGO_BIN_EXE_cvc"), &repo, &home, &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    ok(cvc(&["init"]));
+    let layout = cvc_core::repository::RepositoryLayout::discover(&repo)?;
+    let newer = version_stub(&temp.path().join("newer/cvc"), "999.0.0");
+    cvc_core::hooks::write_binary_record(&layout, &newer)?;
+
+    let kept = ok(cvc(&["init"]));
+    let stderr = String::from_utf8(kept.stderr)?;
+    assert!(
+        stderr.contains(&format!(
+            "kept {} as the cvc the Git hooks run: it reports 999.0.0, newer than this cvc {}",
+            newer.display(),
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{stderr}"
+    );
+    assert_eq!(
+        cvc_core::hooks::read_binary_record(&layout)?,
+        Some(newer.clone())
+    );
+
+    ok(cvc(&["init", "--force"]));
+    let forced = cvc_core::hooks::read_binary_record(&layout)?.unwrap();
+    assert_ne!(forced, newer);
+
+    // An older recorded cvc is replaced without asking.
+    let older = version_stub(&temp.path().join("older/cvc"), "0.1.0");
+    cvc_core::hooks::write_binary_record(&layout, &older)?;
+    ok(cvc(&["init"]));
+    assert_ne!(cvc_core::hooks::read_binary_record(&layout)?, Some(older));
     Ok(())
 }

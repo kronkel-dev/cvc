@@ -199,7 +199,8 @@ const ABSOLUTE_PATTERN: &str = "/*";
 
 /// The managed block of one core hook. `@NAME@` is the hook, `@ARGS@` what it
 /// passes on, `@LEGACY@` its legacy one-line block, `@ABSOLUTE@` the
-/// absolute-path patterns, `@VERSION@` [`CORE_BLOCK_VERSION`].
+/// absolute-path patterns, `@VERSION@` [`CORE_BLOCK_VERSION`], `@GUARD@`
+/// the line that marks a failed hook before the block (see [`core_block`]).
 const CORE_BLOCK_TEMPLATE: &str = r#"
 # CVC Hook: @NAME@ begin (v@VERSION@)
 cvc_status=$?
@@ -212,7 +213,10 @@ if [ -n "$cvc_common" ] && [ -d "$cvc_common/cvc" ]; then
     cvc_bin=
     cvc_more=
     cvc_state=bad
-    if [ -L "$cvc_common/cvc/harness" ] || [ -L "$cvc_record" ]; then
+@GUARD@
+    if [ "$cvc_state" = failed ]; then
+        :
+    elif [ -L "$cvc_common/cvc/harness" ] || [ -L "$cvc_record" ]; then
         :
     elif [ ! -e "$cvc_record" ]; then
         cvc_state=none
@@ -224,20 +228,31 @@ if [ -n "$cvc_common" ] && [ -d "$cvc_common/cvc" ]; then
         @ABSOLUTE@) cvc_state=run ;;
         esac
     fi
+    cvc_show_record=$cvc_record
+    case "$cvc_show_record" in
+    *[[:cntrl:]]*) cvc_show_record='(a path with control characters)' ;;
+    esac
+    cvc_show_bin=$cvc_bin
+    case "$cvc_show_bin" in
+    *[[:cntrl:]]*) cvc_show_bin='(a path with control characters)' ;;
+    esac
     case "$cvc_state" in
+    failed)
+        printf 'CVC: @NAME@ hook skipped: the hook it is appended to exited with status %.20s\n' "$cvc_status" >&2 || :
+        ;;
     none)
         printf 'CVC: @NAME@ hook skipped: no cvc binary is recorded for this repository; run "cvc init" here\n' >&2 || :
         ;;
     bad)
-        printf 'CVC: @NAME@ hook skipped: the binary record %.200s is unusable; run "cvc init" here\n' "$cvc_record" >&2 || :
+        printf 'CVC: @NAME@ hook skipped: the binary record %.200s is unusable; run "cvc init" here\n' "$cvc_show_record" >&2 || :
         ;;
     *)
         if [ ! -e "$cvc_bin" ]; then
-            printf 'CVC: @NAME@ hook skipped: the recorded cvc %.200s does not exist; run "cvc init" here\n' "$cvc_bin" >&2 || :
+            printf 'CVC: @NAME@ hook skipped: the recorded cvc %.200s does not exist; run "cvc init" here\n' "$cvc_show_bin" >&2 || :
         elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
             CVC_HOOK_BLOCK=@VERSION@ "$cvc_bin" hook @NAME@@ARGS@ || :
         else
-            printf 'CVC: @NAME@ hook skipped: the recorded cvc %.200s is not an executable file; run "cvc init" here\n' "$cvc_bin" >&2 || :
+            printf 'CVC: @NAME@ hook skipped: the recorded cvc %.200s is not an executable file; run "cvc init" here\n' "$cvc_show_bin" >&2 || :
         fi
         ;;
     esac
@@ -255,15 +270,16 @@ fi
 /// would link what the current one refuses. The record is in the common
 /// directory, so every linked worktree runs the same binary. Like the
 /// `post-checkout` block it uses only shell builtins besides `git`, works
-/// under `set -u`, and ends by restoring the status the script had when it
-/// started, so it never changes what a user's hook it was appended to
-/// returns, `pre-push` included.
+/// under `set -u`, and keeps the exit status of the hook it is appended to.
+/// In `pre-push`, when that status is not zero, it starts nothing and says so
+/// on one line.
 ///
 /// Outside a CVC-initialized repository (no `<common dir>/cvc`, as when a
 /// global `core.hooksPath` runs it everywhere) it does nothing and says
 /// nothing. Inside one, a missing or unusable record and a recorded binary
 /// that is missing or not an executable file are each reported on exactly one
-/// line with echoed paths cut to 200 characters, and nothing runs. The record
+/// line with echoed paths cut to 200 bytes (a path holding a control
+/// character is not echoed at all), and nothing runs. The record
 /// must be one absolute path on one line (a drive-letter path only on
 /// Windows), and a symlinked record or record directory is refused; the
 /// owner and mode checks are the Rust half's, as for `post-checkout`. The
@@ -282,7 +298,16 @@ fi
 /// `cvc-lsp` or `cvc-mcp` starting up, or a stale `cvc init` on `PATH`)
 /// finds its block "already present" and adds nothing.
 fn core_block(name: &str, args: &str, legacy: &str) -> String {
+    // Git does not push when `pre-push` fails, so CVC's own pre-push work
+    // (range observation, automatic push) has nothing to do then. The other
+    // hooks run after their Git operation is done, whatever they return.
+    let guard = if name == "pre-push" {
+        "    [ \"$cvc_status\" = 0 ] || cvc_state=failed\n"
+    } else {
+        ""
+    };
     CORE_BLOCK_TEMPLATE
+        .replace("@GUARD@\n", guard)
         .replace("@LEGACY@", legacy)
         .replace("@ABSOLUTE@", ABSOLUTE_PATTERN)
         .replace("@ARGS@", args)
@@ -528,11 +553,15 @@ fn begin_marker_version(line: &str, hook: &str) -> Option<Option<u32>> {
 }
 
 /// Whether `line` is the command line of a legacy one-line block of `hook`
-/// (every form released: with and without `"$@"` and `|| :`, and pre-push's
-/// oldest `cvc push`).
+/// (every form released: with and without `"$@"` and `|| :`, pre-push's
+/// oldest `cvc push` and post-merge's oldest `cvc pull`).
 fn is_legacy_command(line: &str, hook: &str) -> bool {
     let line = bare(line).trim();
     if hook == "pre-push" && (line == "cvc push" || line.starts_with("cvc push ")) {
+        return true;
+    }
+    // v0.2.0 to v0.3.8 pulled from post-merge directly.
+    if hook == "post-merge" && line == "cvc pull" {
         return true;
     }
     let Some(rest) = line.strip_prefix(&format!("cvc hook {hook}")) else {
@@ -717,8 +746,10 @@ fn install_hook(
         HookAction::Created
     };
 
+    // Only a file CVC created gets a mode: an existing hook keeps its own
+    // (one disabled with `chmod -x` stays disabled).
     #[cfg(unix)]
-    {
+    if action == HookAction::Created {
         let mut perms = fs::metadata(&hook_path)?.permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&hook_path, perms)?;
@@ -761,6 +792,7 @@ mod tests {
             ("pre-push", "# CVC Hook\ncvc hook pre-push \"$@\" || :\n"),
             ("pre-push", "# CVC Hook\ncvc hook pre-push \"$@\"\n"),
             ("pre-push", "# CVC Hook\ncvc push\n"),
+            ("post-merge", "# CVC Hook\ncvc pull\n"),
             (
                 "post-merge",
                 "# CVC Hook\ncvc hook post-merge \"$@\" || :\n",
@@ -830,6 +862,48 @@ mod tests {
             }
             assert!(!installed.contains("# CVC Hook\ncvc push"), "{name}");
             assert!(!installed.contains('`'), "{name}");
+        }
+    }
+
+    /// Security review of #92, M3: the version a block's begin line says
+    /// is the version this build writes, so a fresh install of the current
+    /// block is never taken for a newer one.
+    #[test]
+    fn every_block_says_the_version_this_build_writes() {
+        assert_eq!(
+            POST_CHECKOUT_HOOK
+                .matches(&format!(
+                    "# CVC Hook: post-checkout begin (v{POST_CHECKOUT_VERSION})\n"
+                ))
+                .count(),
+            1
+        );
+        let installed = format!("#!/bin/sh\n{POST_CHECKOUT_HOOK}");
+        assert_eq!(
+            plan_hook(
+                &installed,
+                "post-checkout",
+                POST_CHECKOUT_HOOK,
+                POST_CHECKOUT_VERSION,
+                None
+            )
+            .unwrap(),
+            Plan::Unchanged
+        );
+        for (name, ..) in CORE_HOOKS {
+            let current = block(name);
+            assert!(
+                current.contains(&format!(
+                    "# CVC Hook: {name} begin (v{CORE_BLOCK_VERSION})\n"
+                )),
+                "{name}"
+            );
+            assert!(current.contains(&format!("{HOOK_BLOCK_ENV}={CORE_BLOCK_VERSION} ")));
+            assert_eq!(
+                plan(&format!("#!/bin/sh\n{current}"), name),
+                Plan::Unchanged,
+                "{name}"
+            );
         }
     }
 

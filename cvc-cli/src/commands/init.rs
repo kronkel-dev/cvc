@@ -5,7 +5,7 @@ use cvc_core::repository::{RepositoryLayout, RepositoryLayoutError};
 use std::env;
 use std::fs;
 
-pub async fn run() -> Result<()> {
+pub async fn run(force: bool) -> Result<()> {
     let current_dir = env::current_dir().context("Failed to get current directory")?;
     let layout = match RepositoryLayout::discover(&current_dir) {
         Ok(layout) => layout,
@@ -66,7 +66,7 @@ pub async fn run() -> Result<()> {
     // The hooks run this binary, never whichever `cvc` is first on `PATH`.
     match super::harness::default_hook_binary() {
         Ok(binary) => {
-            super::harness::pin_git_hooks(&layout, &binary, &outcomes);
+            super::harness::pin_git_hooks(&layout, &binary, &outcomes, force);
         }
         Err(error) => eprintln!(
             "  warning: {error:#}, so the Git hooks skip with a note until \"cvc init\" can record it"

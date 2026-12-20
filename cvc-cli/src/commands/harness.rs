@@ -380,6 +380,7 @@ pub(crate) fn pin_git_hooks(
     layout: &RepositoryLayout,
     binary: &Path,
     outcomes: &[hooks::HookInstallOutcome],
+    force: bool,
 ) -> bool {
     let newer: Vec<_> = outcomes
         .iter()
@@ -394,6 +395,12 @@ pub(crate) fn pin_git_hooks(
         );
         return false;
     }
+    if !force {
+        if let Some(note) = newer_recorded_binary(layout, binary) {
+            eprintln!("  warning: {note}");
+            return false;
+        }
+    }
     match hooks::write_binary_record(layout, binary) {
         Ok(()) => {
             println!("Git hooks run {}", binary.display());
@@ -406,6 +413,49 @@ pub(crate) fn pin_git_hooks(
             );
             false
         }
+    }
+}
+
+/// Why the recorded binary of the Git hooks is kept instead of `binary`:
+/// it reports a newer version than `binary` (this cvc's own version when
+/// `binary` is this executable). `None` when there is no usable record, it
+/// names `binary`, or it reports no version or one no newer; it is then
+/// replaced. A recorded version that is known while `binary`'s is not keeps
+/// the record too: replacing it could put an older cvc in charge.
+fn newer_recorded_binary(layout: &RepositoryLayout, binary: &Path) -> Option<String> {
+    let recorded = hooks::read_binary_record(layout).ok().flatten()?;
+    if is_same_file(&recorded, binary) || !recorded.is_file() {
+        return None;
+    }
+    let reported = probe_version(&recorded)?;
+    let own = env!("CARGO_PKG_VERSION");
+    // A record no newer than this cvc is replaced without starting `binary`
+    // (a `--binary` the person named) just to ask it.
+    if !keeps_recorded(&reported, Some(own)) {
+        return None;
+    }
+    let new = match env::current_exe() {
+        Ok(running) if is_same_file(&running, binary) => Some(own.to_owned()),
+        _ => probe_version(binary),
+    };
+    keeps_recorded(&reported, new.as_deref()).then(|| {
+        format!(
+            "kept {} as the cvc the Git hooks run: it reports {reported}, newer than this cvc {}; pass --force to replace it",
+            printable_path(&recorded),
+            new.as_deref().unwrap_or("(whose version is unknown)")
+        )
+    })
+}
+
+/// Whether a recorded binary reporting `recorded` stays rather than be
+/// replaced by one reporting `new`.
+fn keeps_recorded(recorded: &str, new: Option<&str>) -> bool {
+    let Some(recorded) = Version::parse(recorded) else {
+        return false;
+    };
+    match new.and_then(Version::parse) {
+        Some(new) => recorded > new,
+        None => true,
     }
 }
 
@@ -423,13 +473,23 @@ pub async fn install(
     harness: HarnessId,
     binary: Option<PathBuf>,
     scope: Option<InstallScope>,
+    force: bool,
 ) -> Result<()> {
-    with_adapter(harness, Install { binary, scope }).unwrap_or_else(|| Err(not_available(harness)))
+    with_adapter(
+        harness,
+        Install {
+            binary,
+            scope,
+            force,
+        },
+    )
+    .unwrap_or_else(|| Err(not_available(harness)))
 }
 
 struct Install {
     binary: Option<PathBuf>,
     scope: Option<InstallScope>,
+    force: bool,
 }
 
 /// `scope`, if `adapter` installs there, else its first scope.
@@ -510,7 +570,7 @@ impl AdapterVisitor for Install {
         // The Git hooks run the same binary: bring the blocks already there
         // up to date (creating none the user removed) and record it.
         if installed.is_ok() {
-            refresh_git_hooks(&layout, &binary);
+            refresh_git_hooks(&layout, &binary, self.force);
         }
         installed
     }
@@ -518,7 +578,7 @@ impl AdapterVisitor for Install {
 
 /// Upgrades the managed core Git hooks that are installed and points them
 /// at `binary`. Advisory: a failure here is a warning, never the install's.
-fn refresh_git_hooks(layout: &RepositoryLayout, binary: &Path) {
+fn refresh_git_hooks(layout: &RepositoryLayout, binary: &Path, force: bool) {
     match hooks::upgrade_core(layout) {
         Ok(outcomes) => {
             for outcome in &outcomes {
@@ -530,7 +590,7 @@ fn refresh_git_hooks(layout: &RepositoryLayout, binary: &Path) {
                     );
                 }
             }
-            pin_git_hooks(layout, binary, &outcomes);
+            pin_git_hooks(layout, binary, &outcomes, force);
         }
         Err(error) => eprintln!(
             "  warning: could not update the CVC Git hooks: {}",
@@ -1236,6 +1296,19 @@ fn not_covering(agent: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security review F2: a recorded cvc that reports a newer version than
+    /// the one about to be recorded stays; an older one, or one that reports
+    /// nothing usable, is replaced.
+    #[test]
+    fn a_newer_recorded_binary_is_kept() {
+        assert!(keeps_recorded("0.9.0", Some("0.8.0")));
+        assert!(keeps_recorded("0.8.0", Some("0.8.0-rc.1")));
+        assert!(!keeps_recorded("0.8.0", Some("0.8.0")));
+        assert!(!keeps_recorded("0.7.2", Some("0.8.0")));
+        assert!(!keeps_recorded("not a version", Some("0.8.0")));
+        assert!(keeps_recorded("0.8.0", None));
+    }
     use tempfile::TempDir;
 
     /// The version of "this binary" in the resolver tests.
