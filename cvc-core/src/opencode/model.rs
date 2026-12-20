@@ -49,6 +49,9 @@ pub struct Session {
     /// The message a pending revert starts at: it and everything after it
     /// are undone and hidden, and deleted when the person prompts again.
     pub revert_from: Option<String>,
+    /// A 2.x fork's history copied from its source ends at this `seq`
+    /// (from `fork_boundary`): those messages are not the fork's own.
+    pub inherited_through_seq: Option<u64>,
 }
 
 /// Where a message is in its session.

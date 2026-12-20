@@ -90,15 +90,33 @@ impl Fixture {
         }
         connection.execute_batch(sql).unwrap();
         let marker = credential_marker();
-        connection
-            .execute_batch(&format!(
-                "INSERT INTO account(id, email, url, access_token, refresh_token, time_created, time_updated)
-                   VALUES ('acc', 'someone@example.invalid', 'https://example.invalid', '{marker}', '{marker}', 0, 0);
-                 INSERT INTO credential(id, label, value, time_created, time_updated) VALUES ('cred', 'l', '{marker}', 0, 0);
-                 INSERT INTO session_share(session_id, id, secret, url, time_created, time_updated)
-                   VALUES ('ses_fixture0000000000000001', 'sh', '{marker}', 'https://example.invalid/s', 0, 0);"
-            ))
-            .unwrap();
+        for (table, row) in [
+            (
+                "account",
+                format!("INSERT INTO account(id, email, url, access_token, refresh_token, time_created, time_updated)
+                   VALUES ('acc', 'someone@example.invalid', 'https://example.invalid', '{marker}', '{marker}', 0, 0)"),
+            ),
+            (
+                "credential",
+                format!("INSERT INTO credential(id, label, value, time_created, time_updated) VALUES ('cred', 'l', '{marker}', 0, 0)"),
+            ),
+            (
+                "session_share",
+                format!("INSERT INTO session_share(session_id, id, secret, url, time_created, time_updated)
+                   VALUES ('ses_fixture0000000000000001', 'sh', '{marker}', 'https://example.invalid/s', 0, 0)"),
+            ),
+        ] {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if exists {
+                connection.execute_batch(&row).unwrap();
+            }
+        }
         // Closed: the log is checkpointed, as when OpenCode exits.
         drop(connection);
         Self {
@@ -181,7 +199,7 @@ fn conversation(session: &str) -> String {
 }
 
 fn plan(window: &MessageWindow, from: &MessageCursor, finality: Finality) -> Plan<MessageCursor> {
-    plan_as(window, from, finality, ConversationRole::Root)
+    plan_full(window, from, finality, ConversationRole::Root, true)
 }
 
 fn plan_as(
@@ -189,6 +207,27 @@ fn plan_as(
     from: &MessageCursor,
     finality: Finality,
     role: ConversationRole,
+) -> Plan<MessageCursor> {
+    plan_full(window, from, finality, role, true)
+}
+
+/// The plan of a run that `went_idle` (the session's own idle started it) or
+/// not.
+fn plan_with(
+    window: &MessageWindow,
+    from: &MessageCursor,
+    finality: Finality,
+    went_idle: bool,
+) -> Plan<MessageCursor> {
+    plan_full(window, from, finality, ConversationRole::Root, went_idle)
+}
+
+fn plan_full(
+    window: &MessageWindow,
+    from: &MessageCursor,
+    finality: Finality,
+    role: ConversationRole,
+    went_idle: bool,
 ) -> Plan<MessageCursor> {
     let conversation_id = conversation(&window.session.id);
     opencode::plan(
@@ -202,6 +241,7 @@ fn plan_as(
             role,
             own_history_start: None,
         },
+        went_idle,
     )
 }
 
@@ -251,7 +291,6 @@ fn a_1x_session_is_read_in_time_order_and_planned() {
     let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
     let store = fixture.store();
     assert_eq!(store.layouts(), [Layout::V1]);
-    assert_eq!(store.migration_done(), None);
     let window = read(&store, ROOT_SESSION, &MessageCursor::start());
     assert!(!window.limited && !window.reverted);
     // In time order, although the ids wrapped: `msg_0…` was created after
@@ -454,7 +493,6 @@ fn a_2x_session_is_read_by_seq_with_its_parts_in_both_places() {
     let fixture = Fixture::new("v2.2.6", &["multi-step.json"]);
     let store = fixture.store();
     assert_eq!(store.layouts(), [Layout::V2, Layout::V1]);
-    assert_eq!(store.migration_done(), Some(true));
     let window = read(&store, V2_SESSION, &MessageCursor::start());
     let plan = plan(&window, &MessageCursor::start(), Finality::Incremental);
     assert_clean(&plan, &window);
@@ -524,21 +562,21 @@ fn a_2x_session_is_read_by_seq_with_its_parts_in_both_places() {
 fn an_upgraded_database_reads_each_session_once() {
     let fixture = Fixture::new("v2.2.6", &["upgraded.json"]);
     let store = fixture.store();
-    assert_eq!(store.migration_done(), Some(false));
     let copied = store.session(COPIED).unwrap().unwrap();
     assert_eq!(copied.layout, Layout::V2);
     assert_eq!(
         store.session(NOT_COPIED).unwrap().unwrap().layout,
         Layout::V1
     );
-    let listed = store.sessions_updated_since(0).unwrap();
-    assert_eq!(
-        listed
-            .iter()
-            .map(|(id, _, _)| id.as_str())
-            .collect::<Vec<_>>(),
-        [NOT_COPIED, COPIED]
-    );
+    let mut listed: Vec<String> = store
+        .session_directories()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    listed.sort();
+    listed.dedup();
+    assert_eq!(listed, [COPIED, NOT_COPIED]);
 
     let v2 = plan(
         &read(&store, COPIED, &MessageCursor::start()),
@@ -615,11 +653,12 @@ fn the_allow_list_holds_no_credential_table() {
         "metadata",
         "summary_diffs",
         "model",
+        "project_id",
     ] {
         assert!(!ALLOW.allows_column("session", column), "{column}");
         assert!(!ALLOW.allows_column("session_v2", column), "{column}");
     }
-    assert!(!ALLOW.allows_column("kv", "time_created"));
+    assert!(!ALLOW.allows_column("kv", ""));
 }
 
 /// Reading creates and changes nothing in OpenCode's data directory: no
@@ -652,8 +691,7 @@ fn reading_writes_nothing_in_opencodes_data_directory() {
             .live_message_ids(&store.session(session).unwrap().unwrap())
             .unwrap();
     }
-    let _ = store.sessions_updated_since(0).unwrap();
-    let _ = store.migration_done();
+    let _ = store.session_directories().unwrap();
     drop(store);
     assert_eq!(state(fixture.dir()), before);
     assert_eq!(before.len(), 1, "the database alone: {before:?}");
@@ -818,8 +856,11 @@ fn a_child_not_yet_copied_is_still_in_its_family() {
     let fixture = Fixture::with_sql(
         "v2.2.6",
         &["upgraded.json"],
-        "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
-           VALUES ('ses_fixture0000000000000033', 'prj_fixture', 'ses_fixture0000000000000031', 's', '/w', 't', '1.19.6', 5, 5);",
+        &format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('ses_fixture0000000000000033', 'prj_fixture', 'ses_fixture0000000000000031', 's', '{}', 't', '1.19.6', 1786000007000, 1786000007000);",
+            root()
+        ),
     );
     let store = fixture.store();
     let parent = store.session(COPIED).unwrap().unwrap();
@@ -827,4 +868,261 @@ fn a_child_not_yet_copied_is_still_in_its_family() {
     let members = store.family(&parent).unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].session.layout, Layout::V1);
+}
+
+// ---- review fixes ----------------------------------------------------------------------
+
+/// A session row in both layouts is read from the one updated last: a 1.x
+/// row OpenCode wrote after copying it is not missed.
+#[test]
+fn a_session_is_read_from_the_layout_updated_last() {
+    let fixture = Fixture::with_sql(
+        "v2.2.6",
+        &["upgraded.json"],
+        &format!(
+            "UPDATE session SET time_updated = {} WHERE id = '{COPIED}';",
+            T + 99_000
+        ),
+    );
+    let store = fixture.store();
+    assert_eq!(store.session(COPIED).unwrap().unwrap().layout, Layout::V1);
+    let tie = Fixture::new("v2.2.6", &["upgraded.json"]);
+    assert_eq!(
+        tie.store().session(COPIED).unwrap().unwrap().layout,
+        Layout::V2
+    );
+}
+
+/// A 2.x fork's history up to its boundary is its source's, even when the
+/// copies' times would not tell.
+#[test]
+fn a_2x_forks_copied_history_ends_at_its_boundary() {
+    let fork = "ses_fixture0000000000000025";
+    let user = |text: &str| format!("{{\"text\":\"{text}\",\"time\":{{\"created\":0}}}}");
+    let step = |text: &str, at: i64| {
+        format!("{{\"agent\":\"build\",\"model\":{{\"id\":\"m\",\"providerID\":\"p\"}},\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}],\"time\":{{\"created\":{at},\"completed\":{}}}}}", at + 1)
+    };
+    let at = T + 100_000;
+    let fixture = Fixture::with_sql(
+        "v2.2.6",
+        &["multi-step.json"],
+        &format!(
+            "INSERT INTO session_v2(id, project_id, fork_session_id, fork_boundary, slug, directory, version, time_created, time_updated)
+               VALUES ('{fork}', 'prj_fixture', '{V2_SESSION}', '{{\"type\":\"through\",\"messageID\":\"msg_v2000000000004\"}}', 's', '/w', '2.2.6', {T}, {at});
+             INSERT INTO session_message VALUES ('msg_evt_2', '{fork}', 'user', 2, {at}, {at}, '{u0}');
+             INSERT INTO session_message VALUES ('msg_evt_3', '{fork}', 'assistant', 3, {a1}, {a1}, '{s0}');
+             INSERT INTO session_message VALUES ('msg_own_4', '{fork}', 'user', 4, {a2}, {a2}, '{u1}');
+             INSERT INTO session_message VALUES ('msg_own_5', '{fork}', 'assistant', 5, {a3}, {a3}, '{s1}');",
+            u0 = user("copied question"),
+            s0 = step("copied answer", at + 1),
+            u1 = user("own question"),
+            s1 = step("own answer", at + 3),
+            a1 = at + 1,
+            a2 = at + 2,
+            a3 = at + 3,
+        ),
+    );
+    let store = fixture.store();
+    let session = store.session(fork).unwrap().unwrap();
+    assert_eq!(session.inherited_through_seq, Some(3));
+    let plan = plan(
+        &read(&store, fork, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    assert_eq!(keys(&plan), ["msg:msg_own_5"]);
+    assert_eq!(
+        kinds(&plan.candidates[0]),
+        [(PartKind::Prompt, "own question")]
+    );
+}
+
+/// A database from an early 1.x, whose session table lacks the columns
+/// added later (`agent`), is read with those as absent.
+#[test]
+fn an_early_1x_schema_is_read_without_its_later_columns() {
+    let session = "ses_fixture0000000000000061";
+    let fixture = Fixture::with_sql(
+        "v1.2.0",
+        &[],
+        &format!(
+            "INSERT INTO project(id, worktree, time_created, time_updated, sandboxes) VALUES ('prj_fixture', '/w', 0, 0, '[]');
+             INSERT INTO session(id, project_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('{session}', 'prj_fixture', 's', '/w', 'Early', '1.2.0', {T}, {T});
+             INSERT INTO message VALUES ('msg_e1', '{session}', {a}, {a}, '{{\"role\":\"user\",\"time\":{{\"created\":{a}}},\"agent\":\"build\",\"model\":{{\"providerID\":\"p\",\"modelID\":\"m\"}}}}');
+             INSERT INTO part VALUES ('prt_e1', 'msg_e1', '{session}', {a}, {a}, '{{\"type\":\"text\",\"text\":\"An early question.\"}}');
+             INSERT INTO message VALUES ('msg_e2', '{session}', {b}, {b}, '{{\"role\":\"assistant\",\"parentID\":\"msg_e1\",\"modelID\":\"m\",\"providerID\":\"p\",\"mode\":\"build\",\"path\":{{\"cwd\":\"/w\",\"root\":\"/w\"}},\"cost\":0,\"tokens\":{{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}},\"time\":{{\"created\":{b},\"completed\":{c}}}}}');
+             INSERT INTO part VALUES ('prt_e2', 'msg_e2', '{session}', {b}, {b}, '{{\"type\":\"text\",\"text\":\"An early answer.\"}}');",
+            a = T + 1_000,
+            b = T + 2_000,
+            c = T + 3_000,
+        ),
+    );
+    let store = fixture.store();
+    let row = store.session(session).unwrap().unwrap();
+    assert_eq!(row.agent, None);
+    let plan = plan(
+        &read(&store, session, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    assert_eq!(keys(&plan), ["msg:msg_e2"]);
+}
+
+/// A window over large rows takes whole messages up to its limit and reads
+/// no content past it.
+#[test]
+fn a_window_over_large_rows_stops_at_its_limit() {
+    let session = ROOT_SESSION;
+    let mut sql = String::new();
+    for n in 0..10 {
+        let at = T + 200_000 + n * 10;
+        sql.push_str(&format!(
+            "INSERT INTO message VALUES ('msg_big{n:02}', '{session}', {at}, {at}, '{{\"role\":\"user\",\"time\":{{\"created\":{at}}},\"agent\":\"build\",\"model\":{{\"providerID\":\"p\",\"modelID\":\"m\"}}}}');
+             INSERT INTO part VALUES ('prt_big{n:02}', 'msg_big{n:02}', '{session}', {at}, {at}, '{{\"type\":\"text\",\"text\":\"' || hex(zeroblob(524288)) || '\"}}');"
+        ));
+    }
+    let fixture = Fixture::with_sql("v1.19.6", &["multi-step.json"], &sql);
+    let store = fixture.store();
+    let row = store.session(session).unwrap().unwrap();
+    let from = MessageCursor::after(T + 41_000, "msg_0000000000clStep", None);
+    let limit = 5 * 1024 * 1024 / 2;
+    let window = store.read_messages(&row, &from, Some(limit)).unwrap();
+    assert!(window.limited);
+    assert!(window.bytes <= limit, "{}", window.bytes);
+    // The cursor's message and two of the large ones fit; a third would not.
+    assert_eq!(window.messages.len(), 3);
+}
+
+/// A revert to a point at or before the cursor leaves an empty window: the
+/// cursor stays, and nothing the revert hides is read.
+#[test]
+fn a_revert_at_or_before_the_cursor_holds_the_cursor() {
+    let fixture = Fixture::new("v1.19.6", &["revert-and-fork.json"]);
+    let store = fixture.store();
+    let after_reverted = MessageCursor::after(T + 5_000, "msg_r00000000004Step", None);
+    let window = read(&store, REVERTED, &after_reverted);
+    assert!(window.reverted);
+    assert!(window.messages.is_empty());
+    let plan = plan(&window, &after_reverted, Finality::Final);
+    assert!(plan.candidates.is_empty());
+    assert_eq!(plan.resume, after_reverted);
+    let at_revert = MessageCursor::after(T + 4_000, "msg_r00000000003User", None);
+    assert!(read(&store, REVERTED, &at_revert).messages.is_empty());
+}
+
+/// A final read closes a running step only for the session whose idle
+/// started the run, and only when a later assistant step follows it: a
+/// queued prompt alone leaves it open.
+#[test]
+fn a_running_step_with_only_a_queued_prompt_stays_pending() {
+    let queued = format!(
+        "INSERT INTO message VALUES ('msg_0000000000dmUser', '{ROOT_SESSION}', {at}, {at}, '{{\"role\":\"user\",\"time\":{{\"created\":{at}}},\"agent\":\"build\",\"model\":{{\"providerID\":\"p\",\"modelID\":\"m\"}}}}');",
+        at = T + 50_000
+    );
+    let fixture = Fixture::with_sql("v1.19.6", &["multi-step.json"], &queued);
+    let store = fixture.store();
+    let from = MessageCursor::after(T + 34_000, "msg_0000000000ajStep", None);
+    let window = read(&store, ROOT_SESSION, &from);
+    let plan = plan(&window, &from, Finality::Final);
+    assert!(plan.candidates.is_empty());
+    assert_eq!(plan.pending, 1);
+
+    let later = format!(
+        "{queued} INSERT INTO message VALUES ('msg_0000000000enStep', '{ROOT_SESSION}', {at}, {at}, '{{\"role\":\"assistant\",\"parentID\":\"msg_0000000000dmUser\",\"modelID\":\"m\",\"providerID\":\"p\",\"mode\":\"build\",\"path\":{{\"cwd\":\"/w\",\"root\":\"/w\"}},\"cost\":0,\"tokens\":{{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}},\"time\":{{\"created\":{at}}}}}');",
+        at = T + 51_000
+    );
+    let fixture = Fixture::with_sql("v1.19.6", &["multi-step.json"], &later);
+    let store = fixture.store();
+    let window = read(&store, ROOT_SESSION, &from);
+    let idle = plan_with(&window, &from, Finality::Final, true);
+    assert_eq!(keys(&idle), ["msg:msg_0000000000clStep"]);
+    let other = plan_with(&window, &from, Finality::Final, false);
+    assert!(other.candidates.is_empty());
+}
+
+/// A child's row is taken as its parent's child only when the two rows
+/// agree: created no earlier than its parent, in the same directory, and
+/// with no loop in the rows.
+#[test]
+fn a_family_holds_only_children_whose_rows_agree_with_their_parent() {
+    let row = |id: &str, parent: &str, directory: &str, created: i64| {
+        format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('{id}', 'prj_fixture', '{parent}', 's', '{directory}', 't', '1.19.6', {created}, {created});"
+        )
+    };
+    let sql = [
+        row("ses_fixture0000000000000071", FAMILY_ROOT, root(), T - 1),
+        row(
+            "ses_fixture0000000000000072",
+            FAMILY_ROOT,
+            "/elsewhere",
+            T + 3_000,
+        ),
+        row(
+            "ses_fixture0000000000000073",
+            "ses_fixture0000000000000074",
+            root(),
+            T,
+        ),
+        row(
+            "ses_fixture0000000000000074",
+            "ses_fixture0000000000000073",
+            root(),
+            T,
+        ),
+    ]
+    .concat();
+    let fixture = Fixture::with_sql("v1.19.6", &["children.json"], &sql);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    let members: Vec<String> = store
+        .family(&root_session)
+        .unwrap()
+        .into_iter()
+        .map(|member| member.session.id)
+        .collect();
+    for id in ["ses_fixture0000000000000071", "ses_fixture0000000000000072"] {
+        assert!(!members.contains(&id.to_owned()), "{id}");
+        let session = store.session(id).unwrap().unwrap();
+        assert_eq!(parent_relation(&store, &session).unwrap(), None, "{id}");
+        assert_eq!(store.family_root(session).unwrap().id, id);
+    }
+    let looped = store
+        .session("ses_fixture0000000000000073")
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent_relation(&store, &looped).unwrap(), None);
+    assert_eq!(
+        store.family_root(looped).unwrap().id,
+        "ses_fixture0000000000000073"
+    );
+    // The children that agree are all still there.
+    assert_eq!(members.len(), 4);
+}
+
+/// The children read of one session are capped.
+#[test]
+fn the_children_of_one_session_are_capped() {
+    let mut sql = String::new();
+    for n in 0..(cvc_core::opencode::family::MAX_MEMBERS + 5) {
+        sql.push_str(&format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('ses_cap{n:05}', 'prj_fixture', '{FAMILY_ROOT}', 's', '{}', 't', '1.19.6', {at}, {at});",
+            root(),
+            at = T + 10_000 + n as i64
+        ));
+    }
+    let fixture = Fixture::with_sql("v1.19.6", &["children.json"], &sql);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    assert_eq!(
+        store.children(&root_session).unwrap().len(),
+        cvc_core::opencode::family::MAX_MEMBERS
+    );
+    assert_eq!(
+        store.family(&root_session).unwrap().len(),
+        cvc_core::opencode::family::MAX_MEMBERS
+    );
 }

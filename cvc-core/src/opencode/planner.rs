@@ -7,9 +7,10 @@
 //! text, its reasoning and its tool calls with their results. A step is
 //! closed once OpenCode set `time.completed`, which it also does on abort
 //! and error; a tool call still `pending` or `running` under a closed step
-//! was interrupted and is recorded as failed. A read that is final (the
-//! session went idle, or an operator asked) also closes a step that a later
-//! message follows: OpenCode moved on from it. The key is
+//! was interrupted and is recorded as failed. A final read of the session
+//! whose own idle started the run also closes a step that a later assistant
+//! step follows: OpenCode moved on from it. A step followed only by a queued
+//! prompt stays open. The key is
 //! `msg:<message id>`, the same under both layouts.
 //!
 //! # Stimulus
@@ -64,19 +65,24 @@ fn placeholders() -> crate::harness::drift::PlaceholderStyle {
     super::DRIFT.placeholders
 }
 
-/// The plan for `window`, read from `from`.
+/// The plan for `window`, read from `from`. `went_idle`: this session's own
+/// idle started the run, so a final read may close a step that a later
+/// assistant step follows (OpenCode moved on from it); a step followed only
+/// by a queued prompt, or in any other session of the run, stays open.
 pub fn plan(
     window: &MessageWindow,
     from: &MessageCursor,
     input: &PlanInput<'_>,
+    went_idle: bool,
 ) -> Plan<MessageCursor> {
-    Planning::new(window, from, input).run()
+    Planning::new(window, from, input, went_idle).run()
 }
 
 struct Planning<'a> {
     window: &'a MessageWindow,
     from: &'a MessageCursor,
     input: &'a PlanInput<'a>,
+    went_idle: bool,
     drift: Drift,
     /// Each user message's stimulus parts and placeholders, as first met.
     users: HashMap<&'a str, (Vec<StimulusPart>, Vec<String>)>,
@@ -98,11 +104,17 @@ struct Carried<'a> {
 }
 
 impl<'a> Planning<'a> {
-    fn new(window: &'a MessageWindow, from: &'a MessageCursor, input: &'a PlanInput<'a>) -> Self {
+    fn new(
+        window: &'a MessageWindow,
+        from: &'a MessageCursor,
+        input: &'a PlanInput<'a>,
+        went_idle: bool,
+    ) -> Self {
         Self {
             window,
             from,
             input,
+            went_idle,
             drift: Drift::default(),
             users: HashMap::new(),
         }
@@ -134,7 +146,11 @@ impl<'a> Planning<'a> {
         let mut keys = HashSet::new();
         let messages = &self.window.messages;
         for (index, message) in messages.iter().enumerate() {
-            if message.time_created < self.session().time_created {
+            let copied = matches!(
+                (message.seq, self.session().inherited_through_seq),
+                (Some(seq), Some(through)) if seq <= through
+            );
+            if copied || message.time_created < self.session().time_created {
                 self.drift.skip("inherited");
                 continue;
             }
@@ -181,11 +197,11 @@ impl<'a> Planning<'a> {
                     carried.elsewhere.push(placeholders().name(kind));
                 }
                 Body::Assistant(step) => {
+                    let superseded = messages[index + 1..]
+                        .iter()
+                        .any(|later| matches!(later.body, Body::Assistant(_)));
                     let closed = step.completed.is_some()
-                        || (self.input.finality == Finality::Final
-                            && messages[index + 1..]
-                                .iter()
-                                .any(|later| later.time_created >= self.session().time_created));
+                        || (self.input.finality == Finality::Final && self.went_idle && superseded);
                     if !closed {
                         if context {
                             continue;

@@ -5,27 +5,29 @@
 //! file. A database upgraded to 2.x keeps its 1.x tables, and OpenCode copies
 //! each 1.x session into the 2.x tables once, in one transaction, under the
 //! same session id and with its messages' ids and creation times. So each
-//! session is read from exactly one layout: from its `session_v2` row when
-//! there is one, else from its 1.x row, never both, and a session recorded
+//! session is read from exactly one layout, the one whose session row was
+//! updated last (the 2.x copy on a tie), never both, and a session recorded
 //! under 1.x is not recorded again once OpenCode has copied it.
 //!
 //! # What is read
 //!
 //! Only the tables and columns in [`ALLOW`], enforced by SQLite's authorizer
 //! ([`crate::harness::foreign_sqlite::open_allowing`]): the session tables'
-//! ids, parent, fork source, directory, title, version, agent, revert point
-//! and times; the message and part tables' ids, order, times and JSON; and
-//! `kv` for the one key that says whether OpenCode's 1.x-to-2.x copy is done
-//! (only that key is ever selected). Accounts, credentials, shares (which
-//! hold a share secret), permissions, project settings, blobs and every
-//! other table and column are never read.
+//! id, parent, fork source and boundary, directory, title, version, agent,
+//! revert point and times; the message and part tables' ids, order, times
+//! and JSON; and `sqlite_master`'s table names. Accounts, credentials,
+//! shares (which hold a share secret), permissions, projects, key-value
+//! state, blobs and every other table and column are never read. Columns a
+//! database from an early 1.x lacks (`agent`, `revert`) are read as absent.
 //!
 //! # Bounds
 //!
 //! Every read is bounded: at most [`MAX_MESSAGES`] messages and
 //! [`MAX_PARTS`] parts per message, rows of at most [`MAX_ROW_BYTES`] (a
-//! larger one is counted, never read; SQLite gives a row's size without
-//! reading its content), and a window ends at the caller's byte limit.
+//! larger one is counted, never read: SQLite gives a row's size without
+//! reading its content), and a window ends at the caller's byte limit. A
+//! message's size and its parts' are taken before any of its content is
+//! read, so a window reads no content past its limit.
 //!
 //! # Order
 //!
@@ -39,7 +41,8 @@
 //! A pending revert hides a message and everything after it until the
 //! person prompts again, when OpenCode deletes them. The reader treats a
 //! session with a pending revert as ending before its revert point: what is
-//! hidden is not read, and a cursor never passes it.
+//! hidden is not read, and a cursor never passes it. A revert point at or
+//! before the cursor gives an empty window, so the cursor stays where it is.
 //!
 //! Errors name tables, layouts and limits, never a value from a row.
 use super::cursor::MessageCursor;
@@ -59,7 +62,6 @@ pub static ALLOW: AllowList = AllowList {
             "session",
             &[
                 "id",
-                "project_id",
                 "parent_id",
                 "directory",
                 "title",
@@ -74,9 +76,9 @@ pub static ALLOW: AllowList = AllowList {
             "session_v2",
             &[
                 "id",
-                "project_id",
                 "parent_id",
                 "fork_session_id",
+                "fork_boundary",
                 "directory",
                 "title",
                 "version",
@@ -93,9 +95,8 @@ pub static ALLOW: AllowList = AllowList {
             &["id", "session_id", "type", "seq", "time_created", "data"],
         ),
         ("session_part", &["message_id", "ordinal", "data"]),
-        ("kv", &["key", "value"]),
     ],
-    functions: &["octet_length", "count", "max", "min"],
+    functions: &["octet_length", "count", "sum", "coalesce", "min"],
 };
 
 /// The largest row the reader reads.
@@ -106,8 +107,9 @@ pub const MAX_MESSAGES: usize = 5_000;
 pub const MAX_PARTS: usize = 10_000;
 /// The most sessions one listing returns.
 pub const MAX_SESSIONS: usize = 100_000;
-/// The `kv` key under which OpenCode 2.x records its copy of 1.x sessions.
-const MIGRATION_KEY: &str = "migration.v1-v2";
+/// The most children of one session that are read (a family's members are
+/// capped the same, [`super::family::MAX_MEMBERS`]).
+pub const MAX_CHILDREN: usize = super::family::MAX_MEMBERS;
 
 /// Why OpenCode's database could not be read. Never quotes a row.
 #[derive(Debug, Error)]
@@ -147,10 +149,20 @@ impl StoreError {
     }
 }
 
+/// The optional columns of a session table that this database has.
+#[derive(Debug, Clone, Copy, Default)]
+struct Columns {
+    agent: bool,
+    revert: bool,
+    fork: bool,
+}
+
 /// An open database.
 pub struct Store {
     connection: Connection,
     tables: BTreeSet<String>,
+    v1: Columns,
+    v2: Columns,
 }
 
 /// What one read of a session took.
@@ -167,14 +179,26 @@ pub struct MessageWindow {
     pub reverted: bool,
 }
 
-/// A row's id, order and content, or its size when it is too large to read.
+/// A message row's id, order and size: no content.
 struct Row {
     id: String,
     kind: Option<String>,
     seq: Option<u64>,
     time_created: i64,
     size: u64,
-    data: Option<String>,
+}
+
+fn size(value: Option<i64>) -> u64 {
+    value.unwrap_or(0).max(0) as u64
+}
+
+/// The bytes of a row that the reader reads: none for one too large.
+fn readable(size: u64) -> u64 {
+    if size <= MAX_ROW_BYTES {
+        size
+    } else {
+        0
+    }
 }
 
 impl Store {
@@ -197,7 +221,31 @@ impl Store {
                 .collect::<BTreeSet<_>>();
             names
         };
-        let store = Self { connection, tables };
+        // Whether a column exists, asked by preparing a statement that
+        // names it and reads no row.
+        let has_column = |table: &str, column: &str| {
+            tables.contains(table)
+                && connection
+                    .prepare(&format!("SELECT {column} FROM {table} LIMIT 0"))
+                    .is_ok()
+        };
+        let v1 = Columns {
+            agent: has_column("session", "agent"),
+            revert: has_column("session", "revert"),
+            fork: false,
+        };
+        let v2 = Columns {
+            agent: has_column("session_v2", "agent"),
+            revert: has_column("session_v2", "revert"),
+            fork: has_column("session_v2", "fork_session_id")
+                && has_column("session_v2", "fork_boundary"),
+        };
+        let store = Self {
+            connection,
+            tables,
+            v1,
+            v2,
+        };
         if !store.has_v1() && !store.has_v2() {
             return Err(StoreError::UnknownLayout);
         }
@@ -228,75 +276,99 @@ impl Store {
         layouts
     }
 
-    /// Whether OpenCode 2.x has finished copying the 1.x sessions (`None`:
-    /// the database has no 2.x tables, or OpenCode records nothing yet).
-    pub fn migration_done(&self) -> Option<bool> {
-        if !self.has_v2() {
-            return None;
-        }
-        if !self.has_v1() {
-            return Some(true);
-        }
-        if !self.has("kv") {
-            return Some(false);
-        }
-        let value: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT value FROM kv WHERE key = ?1",
-                params![MIGRATION_KEY],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        let phase = value
-            .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-            .and_then(|value| {
-                value
-                    .get("phase")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-        Some(phase.as_deref() == Some("completed"))
-    }
-
-    /// `id`'s session: its 2.x row when OpenCode has one, else its 1.x row.
+    /// `id`'s session, from the layout whose row was updated last (the 2.x
+    /// copy on a tie).
     pub fn session(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        if self.has_v2() {
-            if let Some(session) = self.session_in(Layout::V2, id)? {
-                return Ok(Some(session));
-            }
-        }
-        if self.has_v1() {
-            return self.session_in(Layout::V1, id);
-        }
-        Ok(None)
+        let v2 = if self.has_v2() {
+            self.session_in(Layout::V2, id)?
+        } else {
+            None
+        };
+        let v1 = if self.has_v1() {
+            self.session_in(Layout::V1, id)?
+        } else {
+            None
+        };
+        Ok(match (v2, v1) {
+            (Some(v2), Some(v1)) if v1.time_updated > v2.time_updated => Some(v1),
+            (Some(v2), _) => Some(v2),
+            (None, v1) => v1,
+        })
     }
 
     fn session_in(&self, layout: Layout, id: &str) -> Result<Option<Session>, StoreError> {
-        let sql = match layout {
-            Layout::V1 => "SELECT id, parent_id, NULL, directory, title, version, agent, revert, time_created, time_updated FROM session WHERE id = ?1",
-            Layout::V2 => "SELECT id, parent_id, fork_session_id, directory, title, version, agent, revert, time_created, time_updated FROM session_v2 WHERE id = ?1",
+        let (table, columns) = match layout {
+            Layout::V1 => ("session", self.v1),
+            Layout::V2 => ("session_v2", self.v2),
         };
-        self.connection
-            .query_row(sql, params![id], |row| {
-                Ok(Session {
-                    id: row.get(0)?,
-                    layout,
-                    parent_id: row.get(1)?,
-                    fork_of: row.get(2)?,
-                    directory: row.get(3)?,
-                    title: row.get(4)?,
-                    version: row.get(5)?,
-                    agent: row.get(6)?,
-                    revert_from: model::revert_from(row.get::<_, Option<String>>(7)?.as_deref()),
-                    time_created: row.get(8)?,
-                    time_updated: row.get(9)?,
-                })
+        let optional = |present: bool, column: &'static str| if present { column } else { "NULL" };
+        let sql = format!(
+            "SELECT id, parent_id, {fork}, directory, title, version, {agent}, {revert}, time_created, time_updated, {boundary} FROM {table} WHERE id = ?1",
+            fork = optional(columns.fork, "fork_session_id"),
+            agent = optional(columns.agent, "agent"),
+            revert = optional(columns.revert, "revert"),
+            boundary = optional(columns.fork, "fork_boundary"),
+        );
+        let found = self
+            .connection
+            .query_row(&sql, params![id], |row| {
+                Ok((
+                    Session {
+                        id: row.get(0)?,
+                        layout,
+                        parent_id: row.get(1)?,
+                        fork_of: row.get(2)?,
+                        directory: row.get(3)?,
+                        title: row.get(4)?,
+                        version: row.get(5)?,
+                        agent: row.get(6)?,
+                        revert_from: model::revert_from(
+                            row.get::<_, Option<String>>(7)?.as_deref(),
+                        ),
+                        time_created: row.get(8)?,
+                        time_updated: row.get(9)?,
+                        inherited_through_seq: None,
+                    },
+                    row.get::<_, Option<String>>(10)?,
+                ))
             })
             .optional()
-            .map_err(|error| StoreError::query(layout, error))
+            .map_err(|error| StoreError::query(layout, error))?;
+        let Some((mut session, boundary)) = found else {
+            return Ok(None);
+        };
+        if let (Some(source), Some(boundary)) = (&session.fork_of, boundary) {
+            session.inherited_through_seq = self.fork_boundary(source, &boundary)?;
+        }
+        Ok(Some(session))
+    }
+
+    /// The last `seq` of a 2.x fork's history that it copied from `source`:
+    /// its boundary message's (`through`), or the one before it (`before`).
+    fn fork_boundary(&self, source: &str, boundary: &str) -> Result<Option<u64>, StoreError> {
+        let Ok(boundary) = serde_json::from_str::<Value>(boundary) else {
+            return Ok(None);
+        };
+        let (Some(kind), Some(message)) = (
+            boundary.get("type").and_then(Value::as_str),
+            boundary.get("messageID").and_then(Value::as_str),
+        ) else {
+            return Ok(None);
+        };
+        let seq: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
+                params![source, message],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::query(Layout::V2, error))?;
+        Ok(match (kind, seq) {
+            ("through", Some(seq)) if seq >= 0 => Some(seq as u64),
+            ("before", Some(seq)) if seq >= 1 => Some(seq as u64 - 1),
+            _ => None,
+        })
     }
 
     /// The sessions whose row names `parent` as their parent, oldest first,
@@ -314,7 +386,7 @@ impl Store {
                 .prepare(sql)
                 .map_err(|error| StoreError::query(layout, error))?;
             let rows = statement
-                .query_map(params![parent.id, MAX_SESSIONS as i64], |row| {
+                .query_map(params![parent.id, MAX_CHILDREN as i64], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
                 })
                 .map_err(|error| StoreError::query(layout, error))?;
@@ -328,50 +400,39 @@ impl Store {
         Ok(children
             .into_iter()
             .map(|(id, _)| id)
-            .take(MAX_SESSIONS)
+            .take(MAX_CHILDREN)
             .collect())
     }
 
-    /// Every session's id, directory and last update, of both layouts, each
-    /// once (its 2.x row when it has one), updated at or after
-    /// `updated_since` (milliseconds), most recently updated last.
-    pub fn sessions_updated_since(
-        &self,
-        updated_since: i64,
-    ) -> Result<Vec<(String, String, i64)>, StoreError> {
-        let mut found: std::collections::BTreeMap<String, (String, i64)> = Default::default();
+    /// Every session row's id and start directory, of every layout, least
+    /// recently updated first within each layout: what a scan needs to tell
+    /// which sessions started where, and nothing else of them.
+    pub fn session_directories(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let mut found = Vec::new();
         for layout in self.layouts() {
             let sql = match layout {
-                Layout::V1 => "SELECT id, directory, time_updated FROM session WHERE time_updated >= ?1 ORDER BY time_updated DESC, id LIMIT ?2",
-                Layout::V2 => "SELECT id, directory, time_updated FROM session_v2 WHERE time_updated >= ?1 ORDER BY time_updated DESC, id LIMIT ?2",
+                Layout::V1 => {
+                    "SELECT id, directory FROM session ORDER BY time_updated, id LIMIT ?1"
+                }
+                Layout::V2 => {
+                    "SELECT id, directory FROM session_v2 ORDER BY time_updated, id LIMIT ?1"
+                }
             };
             let mut statement = self
                 .connection
                 .prepare(sql)
                 .map_err(|error| StoreError::query(layout, error))?;
             let rows = statement
-                .query_map(params![updated_since, MAX_SESSIONS as i64], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
+                .query_map(params![MAX_SESSIONS as i64], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(|error| StoreError::query(layout, error))?;
             for row in rows {
-                let (id, directory, updated) =
-                    row.map_err(|error| StoreError::query(layout, error))?;
-                // The 2.x row comes first and wins.
-                found.entry(id).or_insert((directory, updated));
+                found.push(row.map_err(|error| StoreError::query(layout, error))?);
             }
         }
-        let mut sessions: Vec<_> = found
-            .into_iter()
-            .map(|(id, (directory, updated))| (id, directory, updated))
-            .collect();
-        sessions.sort_by(|a, b| (a.2, &a.0).cmp(&(b.2, &b.0)));
-        sessions.truncate(MAX_SESSIONS);
-        Ok(sessions)
+        found.truncate(2 * MAX_SESSIONS);
+        Ok(found)
     }
 
     /// The ids of `session`'s messages that are still there and not under
@@ -414,10 +475,25 @@ impl Store {
         Ok(Some(ids.into_iter().collect()))
     }
 
+    /// Where message `id` of `session` is, when it is there.
+    fn place_of(&self, session: &Session, id: &str) -> Result<Option<i64>, StoreError> {
+        let sql = match session.layout {
+            Layout::V1 => "SELECT time_created FROM message WHERE session_id = ?1 AND id = ?2",
+            Layout::V2 => {
+                "SELECT time_created FROM session_message WHERE session_id = ?1 AND id = ?2"
+            }
+        };
+        self.connection
+            .query_row(sql, params![session.id, id], |row| row.get(0))
+            .optional()
+            .map_err(|error| StoreError::query(session.layout, error))
+    }
+
     /// The messages of `session` from `from`'s message (kept as context) on,
-    /// taking whole messages until `limit_bytes` (`None`: no limit). A first
-    /// message larger than the limit is not taken: the window is then empty
-    /// and limited, and the caller reads again with a larger limit.
+    /// taking whole messages, with their parts, until `limit_bytes` (`None`:
+    /// no limit). A first message larger than the limit is not taken: the
+    /// window is then empty and limited, and the caller reads again with a
+    /// larger limit. No content past the limit is read.
     pub fn read_messages(
         &self,
         session: &Session,
@@ -429,11 +505,6 @@ impl Store {
             return Err(StoreError::UnsupportedVersion);
         }
         let layout = session.layout;
-        let rows = match layout {
-            Layout::V1 => self.message_rows_v1(session, from)?,
-            Layout::V2 => self.message_rows_v2(session, from)?,
-        };
-        let more_rows = rows.len() > MAX_MESSAGES;
         let mut window = MessageWindow {
             session: session.clone(),
             messages: Vec::new(),
@@ -441,150 +512,165 @@ impl Store {
             bytes: 0,
             reverted: false,
         };
-        for row in rows.into_iter().take(MAX_MESSAGES) {
+        // A revert point at or before the cursor: nothing after the cursor
+        // is the session's for now, and the cursor stays where it is.
+        if let (Some(revert), Some((time, id))) = (&session.revert_from, from.place()) {
+            if let Some(at) = self.place_of(session, revert)? {
+                if (at, revert.as_str()) <= (time, id) {
+                    window.reverted = true;
+                    return Ok(window);
+                }
+            }
+        }
+        let budget = limit_bytes.unwrap_or(u64::MAX);
+        let (sql, start) = match layout {
+            Layout::V1 => (
+                "SELECT id, NULL, NULL, time_created, octet_length(data) FROM message
+                 WHERE session_id = ?1 AND (time_created > ?2 OR (time_created = ?2 AND id >= ?3))
+                 ORDER BY time_created, id LIMIT ?4",
+                None,
+            ),
+            Layout::V2 => (
+                "SELECT id, type, seq, time_created, octet_length(data) FROM session_message
+                 WHERE session_id = ?1 AND seq >= ?2
+                 ORDER BY seq LIMIT ?3",
+                Some(self.start_seq(session, from)?),
+            ),
+        };
+        let (time, id) = from.place().unwrap_or((i64::MIN, ""));
+        let mut statement = self
+            .connection
+            .prepare(sql)
+            .map_err(|error| StoreError::query(layout, error))?;
+        let limit = (MAX_MESSAGES + 1) as i64;
+        let mut rows = match start {
+            None => statement.query(params![session.id, time, id, limit]),
+            Some(start) => statement.query(params![session.id, start, limit]),
+        }
+        .map_err(|error| StoreError::query(layout, error))?;
+        let mut taken = 0usize;
+        // Rows are taken one at a time, sized before their content is read.
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| StoreError::query(layout, error))?
+        {
+            let row = Row {
+                id: row
+                    .get(0)
+                    .map_err(|error| StoreError::query(layout, error))?,
+                kind: row
+                    .get(1)
+                    .map_err(|error| StoreError::query(layout, error))?,
+                seq: row
+                    .get::<_, Option<i64>>(2)
+                    .map_err(|error| StoreError::query(layout, error))?
+                    .map(|seq| seq.max(0) as u64),
+                time_created: row
+                    .get(3)
+                    .map_err(|error| StoreError::query(layout, error))?,
+                size: size(
+                    row.get(4)
+                        .map_err(|error| StoreError::query(layout, error))?,
+                ),
+            };
+            if taken == MAX_MESSAGES {
+                window.limited = true;
+                break;
+            }
             if session.revert_from.as_deref() == Some(row.id.as_str()) {
                 window.reverted = true;
                 break;
             }
-            let (message, bytes) = self.decode(layout, row)?;
-            if let Some(limit) = limit_bytes {
-                if window.bytes + bytes > limit {
-                    window.limited = true;
-                    break;
-                }
+            let wants_parts = match layout {
+                Layout::V1 => true,
+                Layout::V2 => row.kind.as_deref() == Some("assistant"),
+            };
+            let part_bytes = if wants_parts {
+                self.parts_size(layout, &row.id)?
+            } else {
+                0
+            };
+            let bytes = readable(row.size) + part_bytes;
+            if window.bytes + bytes > budget {
+                window.limited = true;
+                break;
             }
             window.bytes += bytes;
-            window.messages.push(message);
-        }
-        if more_rows && !window.reverted {
-            window.limited = true;
+            window.messages.push(self.decode(layout, row, wants_parts)?);
+            taken += 1;
         }
         Ok(window)
     }
 
-    /// 1.x: from the cursor's place on, by `(time_created, id)`.
-    fn message_rows_v1(
-        &self,
-        session: &Session,
-        from: &MessageCursor,
-    ) -> Result<Vec<Row>, StoreError> {
-        let (time, id) = from.place().unwrap_or((i64::MIN, ""));
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, time_created, octet_length(data),
-                        CASE WHEN octet_length(data) <= ?4 THEN data END
-                 FROM message
-                 WHERE session_id = ?1 AND (time_created > ?2 OR (time_created = ?2 AND id >= ?3))
-                 ORDER BY time_created, id LIMIT ?5",
-            )
-            .map_err(|error| StoreError::query(Layout::V1, error))?;
-        let rows = statement
-            .query_map(
-                params![
-                    session.id,
-                    time,
-                    id,
-                    MAX_ROW_BYTES as i64,
-                    (MAX_MESSAGES + 1) as i64
-                ],
-                |row| {
-                    Ok(Row {
-                        id: row.get(0)?,
-                        kind: None,
-                        seq: None,
-                        time_created: row.get(1)?,
-                        size: row.get::<_, Option<i64>>(2)?.unwrap_or(0).max(0) as u64,
-                        data: row.get(3)?,
-                    })
-                },
-            )
-            .map_err(|error| StoreError::query(Layout::V1, error))?;
-        rows.collect::<Result<_, _>>()
-            .map_err(|error| StoreError::query(Layout::V1, error))
-    }
-
-    /// 2.x: from the cursor's message's `seq` on; when that message is gone,
-    /// from the first message after its place.
-    fn message_rows_v2(
-        &self,
-        session: &Session,
-        from: &MessageCursor,
-    ) -> Result<Vec<Row>, StoreError> {
-        let start: i64 = match from.place() {
-            None => 0,
-            Some((time, id)) => {
-                let at: Option<i64> = self
-                    .connection
-                    .query_row(
-                        "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
-                        params![session.id, id],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| StoreError::query(Layout::V2, error))?;
-                match at {
-                    Some(seq) => seq,
-                    None => self
-                        .connection
-                        .query_row(
-                            "SELECT min(seq) FROM session_message
-                             WHERE session_id = ?1 AND (time_created > ?2 OR (time_created = ?2 AND id > ?3))",
-                            params![session.id, time, id],
-                            |row| row.get::<_, Option<i64>>(0),
-                        )
-                        .map_err(|error| StoreError::query(Layout::V2, error))?
-                        .unwrap_or(i64::MAX),
-                }
-            }
+    /// The first `seq` a 2.x read takes: the cursor's message's, or, when
+    /// that message is gone, the first after its place.
+    fn start_seq(&self, session: &Session, from: &MessageCursor) -> Result<i64, StoreError> {
+        let Some((time, id)) = from.place() else {
+            return Ok(0);
         };
-        let mut statement = self
+        let at: Option<i64> = self
             .connection
-            .prepare(
-                "SELECT id, type, seq, time_created, octet_length(data),
-                        CASE WHEN octet_length(data) <= ?3 THEN data END
-                 FROM session_message
-                 WHERE session_id = ?1 AND seq >= ?2
-                 ORDER BY seq LIMIT ?4",
+            .query_row(
+                "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
+                params![session.id, id],
+                |row| row.get(0),
             )
+            .optional()
             .map_err(|error| StoreError::query(Layout::V2, error))?;
-        let rows = statement
-            .query_map(
-                params![
-                    session.id,
-                    start,
-                    MAX_ROW_BYTES as i64,
-                    (MAX_MESSAGES + 1) as i64
-                ],
-                |row| {
-                    Ok(Row {
-                        id: row.get(0)?,
-                        kind: Some(row.get(1)?),
-                        seq: row.get::<_, Option<i64>>(2)?.map(|seq| seq.max(0) as u64),
-                        time_created: row.get(3)?,
-                        size: row.get::<_, Option<i64>>(4)?.unwrap_or(0).max(0) as u64,
-                        data: row.get(5)?,
-                    })
-                },
-            )
-            .map_err(|error| StoreError::query(Layout::V2, error))?;
-        rows.collect::<Result<_, _>>()
-            .map_err(|error| StoreError::query(Layout::V2, error))
+        Ok(match at {
+            Some(seq) => seq,
+            None => self
+                .connection
+                .query_row(
+                    "SELECT min(seq) FROM session_message
+                     WHERE session_id = ?1 AND (time_created > ?2 OR (time_created = ?2 AND id > ?3))",
+                    params![session.id, time, id],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .map_err(|error| StoreError::query(Layout::V2, error))?
+                .unwrap_or(i64::MAX),
+        })
     }
 
-    /// A message's parts, in OpenCode's order, with their bytes: each part's
-    /// JSON, or `Value::Null` for one too large to read.
-    fn parts(&self, layout: Layout, message_id: &str) -> Result<(Vec<Value>, u64), StoreError> {
+    /// The bytes the reader would read of a message's parts, from their
+    /// sizes alone.
+    fn parts_size(&self, layout: Layout, message_id: &str) -> Result<u64, StoreError> {
         let sql = match layout {
             Layout::V1 => {
-                "SELECT octet_length(data), CASE WHEN octet_length(data) <= ?2 THEN data END
+                "SELECT coalesce(sum(CASE WHEN octet_length(data) <= ?2 THEN octet_length(data) ELSE 0 END), 0)
+                 FROM (SELECT data FROM part WHERE message_id = ?1 ORDER BY id LIMIT ?3)"
+            }
+            Layout::V2 => {
+                if !self.has("session_part") {
+                    return Ok(0);
+                }
+                "SELECT coalesce(sum(CASE WHEN octet_length(data) <= ?2 THEN octet_length(data) ELSE 0 END), 0)
+                 FROM (SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal LIMIT ?3)"
+            }
+        };
+        self.connection
+            .query_row(
+                sql,
+                params![message_id, MAX_ROW_BYTES as i64, MAX_PARTS as i64],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .map(size)
+            .map_err(|error| StoreError::query(layout, error))
+    }
+
+    /// A message's parts, in OpenCode's order: each part's JSON, or
+    /// `Value::Null` for one too large to read.
+    fn parts(&self, layout: Layout, message_id: &str) -> Result<Vec<Value>, StoreError> {
+        let sql = match layout {
+            Layout::V1 => {
+                "SELECT CASE WHEN octet_length(data) <= ?2 THEN data END
                  FROM part WHERE message_id = ?1 ORDER BY id LIMIT ?3"
             }
             Layout::V2 => {
                 if !self.has("session_part") {
-                    return Ok((Vec::new(), 0));
+                    return Ok(Vec::new());
                 }
-                "SELECT octet_length(data), CASE WHEN octet_length(data) <= ?2 THEN data END
+                "SELECT CASE WHEN octet_length(data) <= ?2 THEN data END
                  FROM session_part WHERE message_id = ?1 ORDER BY ordinal LIMIT ?3"
             }
         };
@@ -595,63 +681,63 @@ impl Store {
         let rows = statement
             .query_map(
                 params![message_id, MAX_ROW_BYTES as i64, MAX_PARTS as i64],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<i64>>(0)?.unwrap_or(0).max(0) as u64,
-                        row.get::<_, Option<String>>(1)?,
-                    ))
-                },
+                |row| row.get::<_, Option<String>>(0),
             )
             .map_err(|error| StoreError::query(layout, error))?;
         let mut parts = Vec::new();
-        let mut bytes = 0;
         for row in rows {
-            let (size, data) = row.map_err(|error| StoreError::query(layout, error))?;
-            bytes += size;
+            let data = row.map_err(|error| StoreError::query(layout, error))?;
             parts.push(
                 data.and_then(|data| serde_json::from_str::<Value>(&data).ok())
                     .unwrap_or(Value::Null),
             );
         }
-        Ok((parts, bytes))
+        Ok(parts)
     }
 
-    fn decode(&self, layout: Layout, row: Row) -> Result<(Message, u64), StoreError> {
-        let data = row
-            .data
-            .as_deref()
-            .and_then(|data| serde_json::from_str::<Value>(data).ok());
-        let mut bytes = row.size;
-        let body = match data {
-            None if row.size > MAX_ROW_BYTES => Body::Unreadable("oversize-message"),
-            Some(Value::Object(data)) => {
-                let wants_parts = match layout {
-                    Layout::V1 => true,
-                    Layout::V2 => row.kind.as_deref() == Some("assistant"),
-                };
-                let (parts, part_bytes) = if wants_parts {
-                    self.parts(layout, &row.id)?
-                } else {
-                    (Vec::new(), 0)
-                };
-                bytes += part_bytes;
-                match layout {
-                    Layout::V1 => model::message_v1(&data, &parts),
-                    Layout::V2 => {
-                        model::message_v2(row.kind.as_deref().unwrap_or_default(), &data, &parts)
+    /// A message's content, once it is known to fit.
+    fn content(&self, layout: Layout, id: &str) -> Result<Option<String>, StoreError> {
+        let sql = match layout {
+            Layout::V1 => "SELECT data FROM message WHERE id = ?1",
+            Layout::V2 => "SELECT data FROM session_message WHERE id = ?1",
+        };
+        self.connection
+            .query_row(sql, params![id], |row| row.get(0))
+            .optional()
+            .map_err(|error| StoreError::query(layout, error))
+    }
+
+    fn decode(&self, layout: Layout, row: Row, wants_parts: bool) -> Result<Message, StoreError> {
+        let body = if row.size > MAX_ROW_BYTES {
+            Body::Unreadable("oversize-message")
+        } else {
+            let data = self
+                .content(layout, &row.id)?
+                .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+            match data {
+                Some(Value::Object(data)) => {
+                    let parts = if wants_parts {
+                        self.parts(layout, &row.id)?
+                    } else {
+                        Vec::new()
+                    };
+                    match layout {
+                        Layout::V1 => model::message_v1(&data, &parts),
+                        Layout::V2 => model::message_v2(
+                            row.kind.as_deref().unwrap_or_default(),
+                            &data,
+                            &parts,
+                        ),
                     }
                 }
+                _ => Body::Unreadable("message"),
             }
-            _ => Body::Unreadable("message"),
         };
-        Ok((
-            Message {
-                id: row.id,
-                time_created: row.time_created,
-                seq: row.seq,
-                body,
-            },
-            bytes,
-        ))
+        Ok(Message {
+            id: row.id,
+            time_created: row.time_created,
+            seq: row.seq,
+            body,
+        })
     }
 }
