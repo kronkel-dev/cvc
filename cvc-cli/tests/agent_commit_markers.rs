@@ -12,11 +12,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Every marker this build recognises, with a value that sets it.
-const MARKERS: [(&str, &str); 4] = [
+const MARKERS: [(&str, &str); 5] = [
     ("CLAUDECODE", "1"),
     ("CODEX_THREAD_ID", "019a0000-0000-7000-8000-00000000c0de"),
     ("OPENCODE_SESSION_ID", "ses_0000000000000000000000000a"),
     ("CURSOR_AGENT", "1"),
+    ("ANTIGRAVITY_AGENT", "1"),
 ];
 
 fn bin_dir(fixture: &Fixture) -> PathBuf {
@@ -156,8 +157,10 @@ fn empty_unknown_and_unconfirmed_markers_name_nothing() {
         vec![("OPENCODE", "1"), ("AGENT", "1")],
         // Codex's root-session id alone is not its marker.
         vec![("CODEX_SESSION_ID", "019a0000-0000-7000-8000-000000000001")],
-        // Antigravity's marker is unconfirmed until #203.
-        vec![("ANTIGRAVITY_AGENT", "1")],
+        // Antigravity's flag set to anything but 1, and its ids alone
+        // (a hook process has its conversation id and no flag).
+        vec![("ANTIGRAVITY_AGENT", "0")],
+        vec![("ANTIGRAVITY_CONVERSATION_ID", "c")],
     ] {
         let output = quiet_commit(&fixture, &fixture.repo, "unmarked", &env);
         assert!(!output.contains(" to commit "), "{env:?}: {output}");

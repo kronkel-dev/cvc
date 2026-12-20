@@ -92,8 +92,8 @@ harnesses! {
     ClaudeCode => crate::claude_code::Adapter,
     Codex => crate::codex::Adapter,
     OpenCode => crate::opencode::Adapter,
+    Antigravity => crate::antigravity::Adapter,
     // Cursor => crate::cursor::Adapter,           (#198)
-    // Antigravity => crate::antigravity::Adapter, (#202)
 }
 
 /// Whether `A` is the adapter registered for its harness, the only adapter

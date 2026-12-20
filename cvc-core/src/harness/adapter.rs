@@ -235,6 +235,15 @@ pub trait HookCaller {
     fn start_from_first_entry(&self, _first_line: &[u8]) -> StartLocation {
         StartLocation::Unknown
     }
+    /// For an agent that waits for each hook to finish (Antigravity): the
+    /// payload a detached run of the same hook is started with, so that the
+    /// hook itself only decides and returns. It holds only what that run
+    /// needs, in the agent's own shape, and never a key this adapter's
+    /// [`Self::request`] would not read. `None`, the default: the hook's own
+    /// run ingests.
+    fn detached_payload(&self, _request: &HookRequest) -> Option<Map<String, Value>> {
+        None
+    }
 }
 
 // ---- the record ---------------------------------------------------------------------

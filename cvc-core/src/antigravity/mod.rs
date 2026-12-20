@@ -37,10 +37,15 @@
 //! local time, settings changes) and earlier-conversation history it injects
 //! are counted, never recorded. Environment values of credential-named
 //! variables are not recorded ([`redact`]).
+pub mod adapter;
+pub mod home;
+pub mod hooks;
 pub mod planner;
 pub mod redact;
+pub mod summaries;
 pub mod transcript;
 
+pub use adapter::Adapter;
 pub use planner::{plan, spawns, Spawn};
 pub use transcript::{AntigravityError, Step, TranscriptWindow};
 

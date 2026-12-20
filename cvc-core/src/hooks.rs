@@ -42,33 +42,37 @@ pub struct HookInstallOutcome {
 /// The managed `post-checkout` hook, appended to (or written as) the hook file.
 ///
 /// It exists to propagate the harnesses whose hooks live in each checkout
-/// (Claude Code, Codex's project hooks and OpenCode's project plugin) into
-/// a new worktree, so it
+/// (Claude Code, Codex's and Antigravity's project hooks and OpenCode's
+/// project plugin) into a new worktree, so it
 /// stays out of the way of every other checkout: Git runs `post-checkout` as
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
 /// is relevant. The `case` filters on exactly that without starting `cvc`, so
 /// file checkouts, and `git checkout`/`git switch` in a checkout without a
-/// `.codex/hooks.json` or `.opencode/plugins/cvc-capture.js`, pay for a
-/// shell pattern match and two file tests, and nothing else. The
+/// `.codex/hooks.json`, `.opencode/plugins/cvc-capture.js` or
+/// `.agents/hooks.json`, pay for a shell pattern match and three file tests,
+/// and nothing else. The
 /// binary it runs narrows this further: it acts only inside a linked
 /// worktree.
 ///
 /// The one other case is a branch switch (a real previous ref, flag 1) in a
-/// checkout that has a `.codex/hooks.json` or an OpenCode plugin: the branch
+/// checkout that has a `.codex/hooks.json`, an `.agents/hooks.json` or an
+/// OpenCode plugin: the branch
 /// now checked out may have a `.gitignore` that un-ignores it, and CVC's
 /// entries in it, or CVC's plugin, hold the machine-specific path of `cvc`.
 /// The block then runs only the binary of the record of each harness whose
 /// file is there, which removes CVC's entries or plugin if Git no longer
 /// ignores the file ([`crate::codex::hooks::recheck_after_checkout`],
-/// [`crate::opencode::plugin::recheck_after_checkout`]); a record or binary
+/// [`crate::opencode::plugin::recheck_after_checkout`],
+/// [`crate::antigravity::hooks::recheck_after_checkout`]); a record or binary
 /// it cannot use there is reported on one line.
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
-/// [`crate::claude_code::harness_record`]), in `codex.path` and in
-/// `opencode.path`, each record on its own, so that a record naming an
-/// older cvc, which knows no Codex or OpenCode, does not keep the others
+/// [`crate::claude_code::harness_record`]), in `codex.path`, in
+/// `opencode.path` and in `antigravity.path`, each record on its own, so
+/// that a record naming an older cvc, which knows none of those agents, does
+/// not keep the others
 /// from running; a binary several name runs once. Each
 /// binary installs every harness it knows whose record is there, and
 /// creates only what is not there yet. Nothing else runs:
@@ -111,12 +115,13 @@ macro_rules! post_checkout_block {
     ($absolute:literal) => {
         concat!(
             r#"
-# CVC Hook: post-checkout begin (v4)
+# CVC Hook: post-checkout begin (v5)
 cvc_status=$?
 cvc_mode=
 case "${3:-}:${1:-}" in
 1:*[!0]*)
-    if [ -f .codex/hooks.json ] || [ -f .opencode/plugins/cvc-capture.js ]; then
+    if [ -f .codex/hooks.json ] || [ -f .opencode/plugins/cvc-capture.js ] ||
+        [ -f .agents/hooks.json ]; then
         cvc_mode=switch
     fi
     ;;
@@ -128,7 +133,7 @@ if [ -n "$cvc_mode" ]; then
     cvc_dir="$cvc_common/cvc/harness"
     cvc_stop=
     cvc_ran=
-    for cvc_harness in claude-code codex opencode; do
+    for cvc_harness in claude-code codex opencode antigravity; do
         [ -z "$cvc_stop" ] || break
         case "$cvc_harness" in
         claude-code)
@@ -141,10 +146,15 @@ if [ -n "$cvc_mode" ]; then
             cvc_what='Codex hooks'
             cvc_file=.codex/hooks.json
             ;;
-        *)
+        opencode)
             cvc_agent=OpenCode
             cvc_what='OpenCode plugin'
             cvc_file=.opencode/plugins/cvc-capture.js
+            ;;
+        *)
+            cvc_agent=Antigravity
+            cvc_what='Antigravity hook'
+            cvc_file=.agents/hooks.json
             ;;
         esac
         # After a branch switch only the files that hold the path of cvc
@@ -229,7 +239,7 @@ fi
 
 /// The version of the managed `post-checkout` block this build writes, which
 /// [`POST_CHECKOUT_HOOK`]'s begin line says (tied by a test).
-pub const POST_CHECKOUT_VERSION: u32 = 4;
+pub const POST_CHECKOUT_VERSION: u32 = 5;
 
 #[cfg(windows)]
 pub const POST_CHECKOUT_HOOK: &str = post_checkout_block!(r"/*|[A-Za-z]:/*|[A-Za-z]:\\*");
