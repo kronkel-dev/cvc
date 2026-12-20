@@ -1,0 +1,41 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "de75e6e0-998c-8de0-9c04-921f6fe61c69",
+      "key": "resp:resp_review_np",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "Two findings.",
+      "start": "Ordinal(2)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Review the current changes against the base branch."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:02+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 790,
+    "carry_extra": null,
+    "last_ordinal": 1
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "788cc386-5605-8da4-a774-f9d71290d33e",
+      "key": "resp:resp_unans_1",
+      "model": "gpt-fixture-2",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(4)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Run the slow check."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:04+00:00",
+      "tools": [
+        {
+          "arguments": "{\"cmd\":\"make check\"}",
+          "name": "exec_command",
+          "protocol": "native",
+          "status": "Failure",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "29276730-2dd3-8814-bc28-ee67db5f96f8",
+      "key": "resp:resp_unans_2",
+      "model": "gpt-fixture-2",
+      "parent": "788cc386-5605-8da4-a774-f9d71290d33e",
+      "reasoning": null,
+      "response": "The check did not report back.",
+      "start": "Ordinal(6)",
+      "stimulus": [],
+      "timestamp": "2026-01-01T00:00:06+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "6964529c-346c-893f-b14d-d418190f300e",
+      "key": "resp:resp_unans_3",
+      "model": "gpt-fixture-2",
+      "parent": "29276730-2dd3-8814-bc28-ee67db5f96f8",
+      "reasoning": null,
+      "response": "Understood.",
+      "start": "Ordinal(11)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Try again later."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:11+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": "Run the slow check.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 3615,
+    "carry_extra": {
+      "turn_context": 551
+    },
+    "last_ordinal": 10
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "424b2c62-0701-8c48-8488-42054981d3d1",
+      "key": "resp:resp_fork_1",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "Tried another name.",
+      "start": "Ordinal(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Now try another name instead."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:05+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": "Now try another name instead.",
+  "parent": {
+    "agent_id": "00000000-0000-7000-8000-00000000c002",
+    "evidence": "ChildRecord",
+    "kind": "Fork"
+  },
+  "pending": 0,
+  "resume": {
+    "byte_offset": 2138,
+    "carry_extra": null,
+    "last_ordinal": 4
+  }
+}

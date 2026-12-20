@@ -1,0 +1,10 @@
+{"timestamp":"2026-01-01T00:00:00.000Z","type":"session_meta","payload":{"session_id":"00000000-0000-7000-8000-00000000c061","id":"00000000-0000-7000-8000-00000000c061","timestamp":"2026-01-01T00:00:00.000Z","cwd":"__WORKTREE__","originator":"codex_cli_rs","cli_version":"0.120.0","source":"cli","model_provider":"openai","base_instructions":{"text":"Fixture base instructions."}}}
+{"timestamp":"2026-01-01T00:00:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}
+{"timestamp":"2026-01-01T00:00:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<skills_instructions>\nFixture skills that must stay out.\n</skills_instructions>"}]}}
+{"timestamp":"2026-01-01T00:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<collaboration_mode mode=\"plan\">Fixture mode that must stay out.</collaboration_mode>"}]}}
+{"timestamp":"2026-01-01T00:00:04.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md\n\nFixture instructions that must stay out."}]}}
+{"timestamp":"2026-01-01T00:00:05.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Summarise the log."}]}}
+{"timestamp":"2026-01-01T00:00:06.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reading it now."}]}}
+{"timestamp":"2026-01-01T00:00:07.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_not_in_this_rollout","output":"Exit code: 0\nOutput:\nlog line"}}
+{"timestamp":"2026-01-01T00:00:08.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The log is clean."}]}}
+{"timestamp":"2026-01-01T00:00:09.000Z","type":"event_msg","payload":{"type":"task_complete"}}

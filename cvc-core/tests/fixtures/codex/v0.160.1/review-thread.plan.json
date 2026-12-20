@@ -1,0 +1,45 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "b55c668a-4f2e-87c1-b753-e6f4f40067e2",
+      "key": "resp:resp_review_1",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "No issues found.",
+      "start": "Ordinal(2)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Review the current changes."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:02+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "parent": {
+    "agent_id": "00000000-0000-7000-8000-00000000c010",
+    "evidence": "ChildRecord",
+    "kind": "Subagent"
+  },
+  "pending": 0,
+  "resume": {
+    "byte_offset": 824,
+    "carry_extra": null,
+    "last_ordinal": 1
+  }
+}

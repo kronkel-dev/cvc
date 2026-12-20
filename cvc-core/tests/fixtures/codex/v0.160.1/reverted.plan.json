@@ -1,0 +1,41 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "76b413fc-d26e-8eb9-b7c8-fdb3af0c8bec",
+      "key": "resp:resp_rev_1",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "Undone; here is why.",
+      "start": "Ordinal(11)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Undo that and explain instead."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:11+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": "Undo that and explain instead.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 873,
+    "carry_extra": null,
+    "last_ordinal": 10
+  }
+}

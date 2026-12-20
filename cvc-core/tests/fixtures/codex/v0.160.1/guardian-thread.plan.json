@@ -1,0 +1,17 @@
+{
+  "candidates": [],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 1759,
+    "carry_extra": null,
+    "last_ordinal": 3
+  }
+}

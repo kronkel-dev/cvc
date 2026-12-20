@@ -1,0 +1,66 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "a4fc60f8-4251-8b17-bfad-c3399d06c501",
+      "key": "off:1345",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "Reading it now.",
+      "start": "Byte(1345)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Summarise the log."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:06+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "5e8ed3ed-fb11-8dd4-b447-993dafd41c5f",
+      "key": "off:1703",
+      "model": null,
+      "parent": "a4fc60f8-4251-8b17-bfad-c3399d06c501",
+      "reasoning": null,
+      "response": "The log is clean.",
+      "start": "Byte(1703)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": null,
+          "text": "Exit code: 0\nOutput:\nlog line"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:08+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 3
+    }
+  },
+  "first_prompt": "Summarise the log.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 1703,
+    "carry_extra": null,
+    "last_ordinal": null
+  }
+}

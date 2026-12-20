@@ -1330,6 +1330,14 @@ fn commit_candidates_from_tool(tool_name: &str, input: &Value, result: &str) -> 
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return Vec::new();
     };
+    commit_candidates_from_command(command, result)
+}
+
+/// The commit candidates in `result`, the output of the shell command
+/// `command`, by the rules of [`commit_candidates_from_tool`]; nothing unless
+/// the command can create a commit. Shared with the other harnesses' shell
+/// tools (Codex).
+pub(crate) fn commit_candidates_from_command(command: &str, result: &str) -> Vec<String> {
     if !creates_commit(command) {
         return Vec::new();
     }
@@ -1459,7 +1467,7 @@ fn read_range(input: &Value) -> (Option<i32>, Option<i32>) {
     }
 }
 
-fn worktree_relative(
+pub(crate) fn worktree_relative(
     raw: &str,
     worktree_root: &Path,
     path_aliases: &[(PathBuf, PathBuf)],
