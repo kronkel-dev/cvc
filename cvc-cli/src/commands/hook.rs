@@ -103,7 +103,71 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
             warning_text(&format!("{error:#}"))
         ),
     }
+    let outcome = env::current_dir()
+        .context("Failed to get current directory")
+        .and_then(|cwd| propagate_codex_harness(&cwd));
+    match outcome {
+        Ok(Propagation::Nothing) => {}
+        Ok(Propagation::Installed) => println!(
+            "CVC: installed the Codex capture hooks in this worktree ({}); Codex runs them once you approve them in /hooks",
+            cvc_core::codex::hooks::PROJECT_HOOKS_RELATIVE_PATH
+        ),
+        Ok(Propagation::Declined(reason)) => eprintln!(
+            "CVC: Codex hooks not installed in this worktree: {}",
+            warning_text(&reason)
+        ),
+        Err(error) => eprintln!(
+            "CVC: post-checkout: {}",
+            warning_text(&format!("{error:#}"))
+        ),
+    }
     Ok(())
+}
+
+/// Installs CVC's Codex project hooks into the new linked worktree at
+/// `cwd` when the repository's Codex record asks for them (a project
+/// install): Codex reads a worktree's own `.codex/hooks.json`. The same
+/// rules as for Claude Code: the record's checks, the acknowledgement
+/// covering Codex, and create-only, where Git is known to ignore the file.
+fn propagate_codex_harness(cwd: &Path) -> Result<Propagation> {
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(Propagation::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    if matches!(
+        layout.worktree_root(),
+        Err(RepositoryLayoutError::BareRepository)
+    ) || !layout.cvc_dir().is_dir()
+        || !layout.is_linked_worktree()
+    {
+        return Ok(Propagation::Nothing);
+    }
+    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::Codex) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => return Ok(Propagation::Nothing),
+        Err(error) => return Ok(Propagation::Declined(format!("{error:#}"))),
+    };
+    let command = match cvc_core::codex::hooks::hook_command(&binary) {
+        Ok(command) => command,
+        Err(error) => {
+            return Ok(Propagation::Declined(format!(
+                "{error:#}; run `cvc harness install codex` here"
+            )))
+        }
+    };
+    if !privacy::capture_covers(layout.repository(), HarnessId::Codex.channel())? {
+        return Ok(Propagation::Declined(
+            "local capture is not acknowledged for Codex in this repository".into(),
+        ));
+    }
+    match cvc_core::codex::hooks::create_in_worktree(&layout, &command) {
+        Ok(()) => Ok(Propagation::Installed),
+        Err(error) if error.is::<cvc_core::codex::hooks::CreateRefused>() => {
+            Ok(Propagation::Declined(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Installs the Claude Code hook entries into the worktree at `cwd` when the

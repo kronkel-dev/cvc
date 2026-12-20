@@ -1,6 +1,7 @@
 //! Installing CVC's Codex hooks, the way Codex documents them: entries in a
-//! `hooks.json` file, for the project (`.codex/hooks.json` in the main
-//! checkout, which Codex also uses for the repository's linked worktrees) or
+//! `hooks.json` file, for the project (`.codex/hooks.json` in every checkout
+//! of the repository: Codex 0.177.4 reads a linked worktree's project hooks
+//! from the worktree's own `.codex/hooks.json`, not the main checkout's) or
 //! for the user (`$CODEX_HOME/hooks.json`).
 //!
 //! Only `hooks.json` is ever written. Codex runs a hook only once the person
@@ -35,7 +36,8 @@ pub const HOOK_TIMEOUT_SECS: u64 = 30;
 pub const SESSION_END_TIMEOUT_SECS: u64 = 3;
 /// The events CVC's hooks run on: `(event, matcher, timeout)`.
 pub const HOOK_EVENTS: [(&str, Option<&str>, u64); 4] = [
-    // Near-real-time, so that a commit's own linker sees what led to it.
+    // Near-real-time, so that a commit the session's command made is linked
+    // from the session's record soon after it is made.
     ("PostToolUse", Some("Bash"), HOOK_TIMEOUT_SECS),
     ("Stop", None, HOOK_TIMEOUT_SECS),
     ("SubagentStop", None, HOOK_TIMEOUT_SECS),
@@ -93,8 +95,7 @@ pub fn is_cvc_command(command: &str) -> bool {
     path.is_some_and(|path| Path::new(&path).is_absolute())
 }
 
-/// The main checkout's root: Codex reads a repository's project hooks from
-/// there, for its linked worktrees too.
+/// The main checkout's root.
 pub fn main_checkout_root(layout: &RepositoryLayout) -> Result<PathBuf> {
     let repository = git2::Repository::open(layout.common_git_dir())
         .context("failed to open the repository's main checkout")?;
@@ -104,13 +105,49 @@ pub fn main_checkout_root(layout: &RepositoryLayout) -> Result<PathBuf> {
     Ok(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
 }
 
-/// The project hooks file of `layout`'s repository.
+/// The project hooks file of the main checkout of `layout`'s repository.
 pub fn project_file(layout: &RepositoryLayout) -> Result<HooksFile> {
-    let root = main_checkout_root(layout)?;
-    Ok(HooksFile {
+    Ok(checkout_file(&main_checkout_root(layout)?))
+}
+
+/// The project hooks file of the checkout at `root`.
+pub fn checkout_file(root: &Path) -> HooksFile {
+    HooksFile {
         dir: root.join(".codex"),
         path: root.join(PROJECT_HOOKS_RELATIVE_PATH),
-    })
+    }
+}
+
+/// The root of every checkout of `layout`'s repository that exists: the main
+/// checkout first, then the linked worktrees by path. Codex reads each one's
+/// own project hooks file. A worktree whose directory is gone (not yet
+/// pruned) is left out.
+pub fn checkout_roots(layout: &RepositoryLayout) -> Result<Vec<PathBuf>> {
+    let mut roots = vec![main_checkout_root(layout)?];
+    let repository =
+        git2::Repository::open(layout.common_git_dir()).context("failed to open the repository")?;
+    let mut linked: Vec<PathBuf> = Vec::new();
+    for name in repository.worktrees()?.iter().flatten() {
+        let Ok(worktree) = repository.find_worktree(name) else {
+            continue;
+        };
+        if let Ok(root) = fs::canonicalize(worktree.path()) {
+            if root.is_dir() && !linked.contains(&root) && !roots.contains(&root) {
+                linked.push(root);
+            }
+        }
+    }
+    linked.sort();
+    roots.extend(linked);
+    Ok(roots)
+}
+
+/// The project hooks file of every checkout ([`checkout_roots`]).
+pub fn project_files(layout: &RepositoryLayout) -> Result<Vec<HooksFile>> {
+    Ok(checkout_roots(layout)?
+        .iter()
+        .map(|root| checkout_file(root))
+        .collect())
 }
 
 /// The user's hooks file.
@@ -134,33 +171,96 @@ fn check_dir(dir: &Path) -> Result<bool> {
     }
 }
 
-/// Prepares the project scope: refuses a hooks file Git tracks in the main
-/// checkout, adds it to `info/exclude`, and says whether Git ignores it
-/// (`false`: a `.gitignore` rule overrides the entry).
-pub fn prepare_project(layout: &RepositoryLayout) -> Result<bool> {
-    let root = main_checkout_root(layout)?;
-    let repository = git2::Repository::open(&root).context("failed to open the main checkout")?;
+/// Whether Git tracks the hooks file in the checkout at `root`, whose own
+/// index is read.
+fn tracked_in(root: &Path) -> Result<bool> {
+    let repository = git2::Repository::open(root)
+        .with_context(|| format!("failed to open the checkout at {}", root.display()))?;
     let index = repository.index().context("failed to read the Git index")?;
-    if index
+    Ok(index
         .get_path(Path::new(PROJECT_HOOKS_RELATIVE_PATH), 0)
-        .is_some()
-    {
-        bail!(
-            "refusing to install: Git tracks {PROJECT_HOOKS_RELATIVE_PATH}, and CVC's hooks hold a machine-specific path that must not be committed; use `--scope user`"
-        );
+        .is_some())
+}
+
+/// Prepares the project scope for the checkouts at `roots`: refuses a hooks
+/// file Git tracks in any of them, adds it to the shared `info/exclude`, and
+/// returns the roots where Git still does not ignore it (a `.gitignore` rule
+/// overrides the entry).
+pub fn prepare_project(layout: &RepositoryLayout, roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    for root in roots {
+        if tracked_in(root)? {
+            bail!(
+                "refusing to install: Git tracks {PROJECT_HOOKS_RELATIVE_PATH} in {}, and CVC's hooks hold a machine-specific path that must not be committed; use `--scope user`",
+                root.display()
+            );
+        }
     }
-    drop(index);
-    drop(repository);
     ensure_exclude_entry(
         layout,
         EXCLUDE_LINE,
         "# CVC: machine-specific Codex hook path, never committed",
     )?;
-    // Opened again, so that the entry just added is read.
-    let repository = git2::Repository::open(&root).context("failed to open the main checkout")?;
-    Ok(repository
-        .is_path_ignored(PROJECT_HOOKS_RELATIVE_PATH)
-        .unwrap_or(false))
+    let mut not_ignored = Vec::new();
+    for root in roots {
+        // Opened again, so that the entry just added is read.
+        let repository = git2::Repository::open(root)
+            .with_context(|| format!("failed to open the checkout at {}", root.display()))?;
+        if !repository
+            .is_path_ignored(PROJECT_HOOKS_RELATIVE_PATH)
+            .unwrap_or(false)
+        {
+            not_ignored.push(root.clone());
+        }
+    }
+    Ok(not_ignored)
+}
+
+/// Why [`create_in_worktree`] wrote nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateRefused {
+    #[error("Git tracks {PROJECT_HOOKS_RELATIVE_PATH} in this worktree")]
+    Tracked,
+    #[error("{PROJECT_HOOKS_RELATIVE_PATH} already exists in this worktree")]
+    Exists,
+    #[error("Git does not ignore {PROJECT_HOOKS_RELATIVE_PATH} in this worktree (a .gitignore rule overrides CVC's info/exclude entry)")]
+    NotIgnored,
+    #[error("Git could not say whether it ignores {PROJECT_HOOKS_RELATIVE_PATH} in this worktree")]
+    IgnoreUnknown,
+}
+
+/// Writes CVC's entries into the project hooks file of the new worktree
+/// `layout` is in, for Git's `post-checkout` hook. It only ever creates the
+/// file: one that is there already, whatever it is, is the branch's or the
+/// person's ([`CreateRefused::Exists`]). It runs unattended, so it also
+/// creates nothing unless Git, asked once after the `info/exclude` entry is
+/// in, says it ignores the file; a tracked file, or a `.codex` that is not a
+/// real directory, is refused too.
+pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()> {
+    let root = layout.worktree_root()?;
+    let file = checkout_file(root);
+    check_dir(&file.dir)?;
+    match fs::symlink_metadata(&file.path) {
+        Ok(_) => return Err(CreateRefused::Exists.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {}", file.path.display()))
+        }
+    }
+    if tracked_in(root)? {
+        return Err(CreateRefused::Tracked.into());
+    }
+    ensure_exclude_entry(
+        layout,
+        EXCLUDE_LINE,
+        "# CVC: machine-specific Codex hook path, never committed",
+    )?;
+    match crate::claude_code::settings::git_ignores(root, PROJECT_HOOKS_RELATIVE_PATH) {
+        Some(true) => {}
+        Some(false) => return Err(CreateRefused::NotIgnored.into()),
+        None => return Err(CreateRefused::IgnoreUnknown.into()),
+    }
+    install(&file, command)?;
+    Ok(())
 }
 
 /// Writes CVC's entries into `file`, keeping everything else in it. An

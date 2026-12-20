@@ -347,24 +347,106 @@ fn linked_worktree(fixture: &Fixture, name: &str) -> PathBuf {
     fs::canonicalize(path).unwrap()
 }
 
-/// From a linked worktree, the project install writes the main checkout's
-/// hooks file, which Codex reads for linked worktrees too, and the shared
-/// `info/exclude`; nothing goes into the linked worktree.
+/// What Git tracks in the checkout at `root`, and every tracked file's
+/// content.
+fn tracked_state_of(fixture: &Fixture, root: &Path) -> (String, Vec<(String, Vec<u8>)>) {
+    let git = |args: &[&str]| {
+        fixture
+            .command("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+    let listed = git(&["ls-files"]);
+    let files = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(|name| (name.to_owned(), fs::read(root.join(name)).unwrap()))
+        .collect();
+    (String::from_utf8_lossy(&status.stdout).into_owned(), files)
+}
+
+/// Codex 0.177.4 reads a linked worktree's project hooks from the
+/// worktree's own `.codex/hooks.json`, not the main checkout's. A project
+/// install, from any checkout, writes the main checkout's file and every
+/// linked worktree's, all kept out of Git by the shared `info/exclude`; a
+/// worktree created afterwards gets the file from Git's `post-checkout`
+/// hook; status reports every checkout; uninstall removes them all, and a
+/// worktree created after it gets none. Nothing Git tracks changes.
 #[test]
-fn a_project_install_from_a_linked_worktree_writes_the_main_checkouts_file() {
+fn a_project_install_covers_every_worktree_and_uninstall_removes_them_all() {
     let fixture = acknowledged();
-    let worktree = linked_worktree(&fixture, "wt");
+    let existing = linked_worktree(&fixture, "wt");
+    let before_main = tracked_state_of(&fixture, &fixture.repo);
+    let before_linked = tracked_state_of(&fixture, &existing);
     let binary = env!("CARGO_BIN_EXE_cvc");
     let output = fixture
         .cvc_command(&["harness", "install", "codex", "--binary", binary])
-        .current_dir(&worktree)
+        .current_dir(&existing)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(fixture.repo.join(".codex/hooks.json").is_file());
-    assert!(!worktree.join(".codex").exists());
-    let exclude = fs::read_to_string(fixture.repo.join(".git/info/exclude")).unwrap();
-    assert!(exclude.lines().any(|line| line == "/.codex/hooks.json"));
+    let printed = String::from_utf8_lossy(&output.stdout);
+    for root in [&fixture.repo, &existing] {
+        let file = root.join(".codex/hooks.json");
+        assert!(file.is_file(), "{}: {printed}", file.display());
+        let hooks: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+            format!("'{binary}' ingest codex --hook")
+        );
+    }
+    assert!(
+        printed.contains(&existing.join(".codex/hooks.json").display().to_string()),
+        "{printed}"
+    );
+    assert_eq!(tracked_state_of(&fixture, &fixture.repo), before_main);
+    assert_eq!(tracked_state_of(&fixture, &existing), before_linked);
+
+    // A worktree created now gets the hooks from Git's post-checkout hook.
+    let created = linked_worktree(&fixture, "wt-new");
+    assert!(created.join(".codex/hooks.json").is_file());
+    assert_eq!(
+        tracked_state_of(&fixture, &created),
+        tracked_state_of(&fixture, &fixture.repo)
+    );
+
+    let status = fixture.cvc_ok(&["harness", "status", "codex"]);
+    assert!(
+        status.contains("project_hooks_installed: yes\n"),
+        "{status}"
+    );
+    for root in [&fixture.repo, &existing, &created] {
+        assert!(
+            status.contains(&format!(
+                "note: project hooks installed in {}",
+                root.join(".codex/hooks.json").display()
+            )),
+            "{status}"
+        );
+    }
+    // A worktree that lost its file is reported, and the project is not
+    // called installed.
+    fs::remove_file(existing.join(".codex/hooks.json")).unwrap();
+    let status = fixture.cvc_ok(&["harness", "status", "codex"]);
+    assert!(status.contains("project_hooks_installed: no\n"), "{status}");
+    assert!(
+        status.contains(&format!(
+            "problem: no CVC hooks in {}",
+            existing.join(".codex/hooks.json").display()
+        )),
+        "{status}"
+    );
+
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "codex"]);
+    for root in [&fixture.repo, &created] {
+        assert!(!root.join(".codex").exists(), "{removed}");
+    }
+    let later = linked_worktree(&fixture, "wt-later");
+    assert!(!later.join(".codex").exists());
+    assert_eq!(tracked_state_of(&fixture, &fixture.repo), before_main);
 }
 
 /// A session started in the main checkout whose hook runs in a linked

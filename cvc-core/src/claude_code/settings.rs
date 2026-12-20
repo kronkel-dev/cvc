@@ -754,7 +754,13 @@ pub(crate) fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Val
 /// fetching are removed from the environment, so the answer is about this
 /// checkout.
 fn ask_git_if_ignored(layout: &RepositoryLayout) -> Option<bool> {
-    let root = layout.worktree_root().ok()?;
+    git_ignores(layout.worktree_root().ok()?, SETTINGS_RELATIVE_PATH)
+}
+
+/// [`ask_git_if_ignored`] for the path `relative` (a constant with no glob
+/// characters) of the checkout at `root`, which another harness's
+/// installer asks about its own file (Codex's `.codex/hooks.json`).
+pub(crate) fn git_ignores(root: &Path, relative: &str) -> Option<bool> {
     // `fs::canonicalize` gives a Windows path the `\\?\` prefix; `git -C` is
     // handed the plain spelling (`C:\x`, `\\server\share\x`).
     let root = match root.to_str() {
@@ -770,7 +776,7 @@ fn ask_git_if_ignored(layout: &RepositoryLayout) -> Option<bool> {
     command
         .arg("-C")
         .arg(root)
-        .args(["check-ignore", "--quiet", "--", SETTINGS_RELATIVE_PATH]);
+        .args(["check-ignore", "--quiet", "--", relative]);
     // These name a repository, a work tree or an index for a Git command; the
     // ones of a surrounding command would make the answer about that
     // repository, not this checkout.

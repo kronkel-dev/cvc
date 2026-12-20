@@ -605,6 +605,9 @@ pub struct UninstallOutcome {
     pub location: PathBuf,
     pub removed: usize,
     pub deleted_file: bool,
+    /// What else the uninstall did or left, one sentence each (Codex: the
+    /// entries it removed from the repository's other checkouts).
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

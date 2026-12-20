@@ -37,7 +37,8 @@ pub struct HookInstallOutcome {
 
 /// The managed `post-checkout` hook, appended to (or written as) the hook file.
 ///
-/// It exists to propagate the Claude Code harness into a new worktree, so it
+/// It exists to propagate the harnesses whose hooks live in each checkout
+/// (Claude Code, and Codex's project hooks) into a new worktree, so it
 /// stays out of the way of every other checkout: Git runs `post-checkout` as
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
@@ -48,7 +49,9 @@ pub struct HookInstallOutcome {
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
-/// [`crate::claude_code::harness_record`]) and nothing else: no `PATH` lookup,
+/// [`crate::claude_code::harness_record`], else `codex.path`), once, and
+/// nothing else; that binary installs every harness whose record is there:
+/// no `PATH` lookup,
 /// which can find a stale `cvc` or a launcher that downloads on every run, and
 /// no `$HOME`, which a GUI-started Git may not have. A record that exists but
 /// cannot be used (a symlink or a symlinked directory, unreadable, empty, not
@@ -78,45 +81,57 @@ pub struct HookInstallOutcome {
 /// later change to the block upgrades it where it stands, with the user's
 /// content above and below untouched. Bump the version when the block changes.
 pub const POST_CHECKOUT_HOOK: &str = r#"
-# CVC Hook: post-checkout begin (v1)
+# CVC Hook: post-checkout begin (v2)
 cvc_status=$?
 case "${3:-}:${1:-}" in
 1:*[!0]*|1:) ;;
 1:*)
     cvc_common=$(git rev-parse --git-common-dir 2>/dev/null) || cvc_common=
     cvc_dir="$cvc_common/cvc/harness"
-    cvc_record="$cvc_dir/claude-code.path"
-    cvc_bin=
-    cvc_state=none
-    if [ -n "$cvc_common" ]; then
-        if [ -L "$cvc_dir" ] || [ -L "$cvc_record" ]; then
-            cvc_state=bad
-        elif [ -e "$cvc_dir" ] && [ ! -d "$cvc_dir" ]; then
-            cvc_state=bad
-        elif [ -e "$cvc_record" ]; then
-            cvc_state=bad
-            if [ -f "$cvc_record" ] && [ -r "$cvc_record" ]; then
-                IFS= read -r cvc_bin 2>/dev/null < "$cvc_record" || :
-                case "$cvc_bin" in
-                /*|[A-Za-z]:/*|[A-Za-z]:\\*) cvc_state=run ;;
-                esac
+    cvc_ran=
+    for cvc_harness in claude-code codex; do
+        [ -z "$cvc_ran" ] || break
+        case "$cvc_harness" in
+        claude-code) cvc_agent='Claude Code' ;;
+        *) cvc_agent=Codex ;;
+        esac
+        cvc_record="$cvc_dir/$cvc_harness.path"
+        cvc_bin=
+        cvc_state=none
+        if [ -n "$cvc_common" ]; then
+            # A directory of records that cannot be used is reported once,
+            # for the first harness, and ends the search.
+            if [ -L "$cvc_dir" ] || { [ -e "$cvc_dir" ] && [ ! -d "$cvc_dir" ]; }; then
+                cvc_state=bad
+                cvc_ran=1
+            elif [ -L "$cvc_record" ]; then
+                cvc_state=bad
+            elif [ -e "$cvc_record" ]; then
+                cvc_state=bad
+                if [ -f "$cvc_record" ] && [ -r "$cvc_record" ]; then
+                    IFS= read -r cvc_bin 2>/dev/null < "$cvc_record" || :
+                    case "$cvc_bin" in
+                    /*|[A-Za-z]:/*|[A-Za-z]:\\*) cvc_state=run ;;
+                    esac
+                fi
             fi
         fi
-    fi
-    case "$cvc_state" in
-    bad)
-        printf 'CVC: Claude Code hooks not installed in this worktree: the harness record %.200s is unusable; run `cvc harness install claude-code` here\n' "$cvc_record" >&2 || :
-        ;;
-    run)
-        if [ ! -e "$cvc_bin" ]; then
-            printf 'CVC: Claude Code hooks not installed in this worktree: %.200s does not exist; run `cvc harness install claude-code` here\n' "$cvc_bin" >&2 || :
-        elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
-            "$cvc_bin" hook post-checkout "$@" || :
-        else
-            printf 'CVC: Claude Code hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install claude-code` here\n' "$cvc_bin" >&2 || :
-        fi
-        ;;
-    esac
+        case "$cvc_state" in
+        bad)
+            printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_record" "$cvc_harness" >&2 || :
+            ;;
+        run)
+            if [ ! -e "$cvc_bin" ]; then
+                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+            elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
+                "$cvc_bin" hook post-checkout "$@" || :
+                cvc_ran=1
+            else
+                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+            fi
+            ;;
+        esac
+    done
     ;;
 esac
 (exit "$cvc_status")
