@@ -290,7 +290,7 @@ impl Body {
         &mut self,
         from: u64,
         max_line: usize,
-        visit: &mut dyn FnMut(u64, u64, Option<&[u8]>) -> bool,
+        visit: &mut LineVisit<'_>,
     ) -> Result<(), ReadError> {
         let len = self.len();
         match self {
@@ -340,6 +340,10 @@ impl Body {
         Ok(())
     }
 }
+
+/// What [`Body::lines_from`] calls with each line: its offset, its length
+/// and its bytes (none for a line over the bound); `false` stops the walk.
+type LineVisit<'a> = dyn FnMut(u64, u64, Option<&[u8]>) -> bool + 'a;
 
 /// What one read of a rollout found.
 pub struct RolloutRead {
