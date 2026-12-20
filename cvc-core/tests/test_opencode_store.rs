@@ -970,11 +970,19 @@ fn an_early_1x_schema_is_read_without_its_later_columns() {
 }
 
 /// A window over large rows takes whole messages up to its limit and reads
-/// no content past it.
+/// no content past it: the rows after the limit hold content that cannot
+/// be read at all (not UTF-8), so a read that fetched any of it would fail.
 #[test]
 fn a_window_over_large_rows_stops_at_its_limit() {
     let session = ROOT_SESSION;
     let mut sql = String::new();
+    for n in 10..13 {
+        let at = T + 200_000 + n * 10;
+        sql.push_str(&format!(
+            "INSERT INTO message VALUES ('msg_big{n:02}', '{session}', {at}, {at}, CAST(x'ff' AS TEXT) || hex(zeroblob(1024)));
+             INSERT INTO part VALUES ('prt_big{n:02}', 'msg_big{n:02}', '{session}', {at}, {at}, CAST(x'ff' AS TEXT) || hex(zeroblob(524288)));"
+        ));
+    }
     for n in 0..10 {
         let at = T + 200_000 + n * 10;
         sql.push_str(&format!(
