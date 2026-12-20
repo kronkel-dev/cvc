@@ -86,8 +86,7 @@ impl CodexHome {
         self.root.join(HOOKS_FILE)
     }
 
-    /// The directories session records live in, where they exist as Codex's
-    /// own: real directories of the resolved home, never links.
+    /// The directories session records live in, where they exist.
     fn record_dirs(&self) -> Vec<PathBuf> {
         let Ok(home) = fs::canonicalize(&self.root) else {
             return Vec::new();
