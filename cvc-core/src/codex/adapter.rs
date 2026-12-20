@@ -89,8 +89,8 @@ pub enum CodexIngestError {
     ThreadChanged(PathBuf),
     #[error("no rollout of Codex thread {0} was found")]
     NotFound(String),
-    #[error("{0:?} is not a Codex thread id")]
-    InvalidThread(String),
+    #[error("a Codex thread id is not one cvc can record")]
+    InvalidThread,
     #[error("--session does not name the thread whose rollout this is")]
     SessionMismatch,
     #[error("{0} is not supported for Codex")]
@@ -148,7 +148,7 @@ fn home() -> Result<CodexHome, CodexIngestError> {
 fn conversation(thread: &str) -> Result<String, CodexIngestError> {
     HarnessId::Codex
         .conversation_id(thread)
-        .map_err(|_| CodexIngestError::InvalidThread(thread.to_owned()))
+        .map_err(|_| CodexIngestError::InvalidThread)
 }
 
 /// The thread a Codex conversation id names.
@@ -313,6 +313,15 @@ fn in_repository(directory: Option<&Path>, layout: &RepositoryLayout) -> bool {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     RepositoryLayout::discover(directory)
         .is_ok_and(|found| canonical(found.common_git_dir()) == canonical(layout.common_git_dir()))
+}
+
+#[cfg(test)]
+#[test]
+fn an_invalid_thread_id_is_not_quoted() {
+    let error = conversation("a:agent-secret-marker")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("secret-marker"), "{error}");
 }
 
 impl Adapter {
@@ -567,7 +576,7 @@ impl RecordSource for Adapter {
     ) -> Result<Located<Source>, CodexIngestError> {
         let thread = thread_of(id).unwrap_or(id);
         if !is_safe_identifier(thread) {
-            return Err(CodexIngestError::InvalidThread(id.to_owned()));
+            return Err(CodexIngestError::InvalidThread);
         }
         let home = home()?;
         let index = Index::open(&home);
