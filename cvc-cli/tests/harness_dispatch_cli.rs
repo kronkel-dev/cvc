@@ -16,8 +16,7 @@ use std::process::Stdio;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Each harness without an adapter in this build, and what its hooks must
 /// print on stdout.
-const UNAVAILABLE: [(&str, &str, &str); 4] = [
-    ("codex", "Codex", ""),
+const UNAVAILABLE: [(&str, &str, &str); 3] = [
     ("opencode", "OpenCode", ""),
     ("cursor", "Cursor", "{}"),
     ("antigravity", "Antigravity", "{}"),
@@ -138,8 +137,8 @@ note: hooks from the cvc Claude Code plugin or from other Claude Code settings f
 capture_covered: false
 note: capture is not acknowledged in this repository; run `cvc privacy acknowledge-capture`
 capture_covers: none
-capture_not_covered: VS Code, Claude Code
-capture_unavailable_in_this_cvc: Codex, OpenCode, Cursor, Antigravity
+capture_not_covered: VS Code, Claude Code, Codex
+capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
 ";
 
 const ACKNOWLEDGED_STATUS: &str = "harness: Claude Code
@@ -147,7 +146,17 @@ checkout_hooks_installed: no
 note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
 capture_covered: true
 capture_covers: VS Code, Claude Code
-capture_unavailable_in_this_cvc: Codex, OpenCode, Cursor, Antigravity
+capture_not_covered: Codex
+capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
+";
+
+/// The status once `cvc privacy acknowledge-capture` of this build has run.
+const FULLY_ACKNOWLEDGED_STATUS: &str = "harness: Claude Code
+checkout_hooks_installed: no
+note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
+capture_covered: true
+capture_covers: VS Code, Claude Code, Codex
+capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
 ";
 
 const NO_LIST_NOTE: &str = "note: this acknowledgement was recorded without a list of what it covers (by cvc 0.7.2 or earlier, or rewritten by such a cvc since), so it covers VS Code and Claude Code only. An agent added by a later cvc needs `cvc privacy acknowledge-capture` run with that cvc.\n";
@@ -258,7 +267,7 @@ fn privacy_status_lists_the_channels_covered_once_acknowledged() {
     assert!(head.contains("\ndestination_fingerprint: "), "{head}");
     assert_eq!(
         coverage,
-        "VS Code, Claude Code\ncapture_unavailable_in_this_cvc: Codex, OpenCode, Cursor, Antigravity\n"
+        "VS Code, Claude Code\ncapture_not_covered: Codex\ncapture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity\n"
     );
 
     drop_the_channel_list(&fixture);
@@ -283,9 +292,10 @@ fn the_capture_acknowledgement_shows_what_it_covers_and_records_exactly_that() {
         "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):",
         cvc_core::harness::PassiveChannel::Vscode.notice().unwrap(),
         cvc_core::harness::HarnessId::ClaudeCode.channel().notice().unwrap(),
-        "This acknowledgement covers VS Code and Claude Code, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.",
+        cvc_core::harness::HarnessId::Codex.channel().notice().unwrap(),
+        "This acknowledgement covers VS Code, Claude Code and Codex, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.",
         "Text is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.",
-        "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, and Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event.",
+        "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, and so do Codex hooks already in place and approved in Codex (`cvc harness install codex`).",
     ] {
         assert!(shown.contains(expected), "{expected:?} in {shown}");
     }
@@ -302,10 +312,10 @@ fn the_capture_acknowledgement_shows_what_it_covers_and_records_exactly_that() {
     .unwrap();
     assert_eq!(
         state["capture_acknowledged_channels"],
-        serde_json::json!(["vscode", "claude-code"])
+        serde_json::json!(["vscode", "claude-code", "codex"])
     );
     assert_eq!(
         fixture.cvc_ok(&["harness", "status", "claude-code"]),
-        ACKNOWLEDGED_STATUS
+        FULLY_ACKNOWLEDGED_STATUS
     );
 }

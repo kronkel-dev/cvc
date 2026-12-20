@@ -864,7 +864,7 @@ mod tests {
         let read = read_backlog(&store);
         assert!(read.sessions.is_empty());
         let harnesses: Vec<HarnessId> = read.unreadable.iter().map(|(h, _)| *h).collect();
-        assert_eq!(harnesses, vec![HarnessId::ClaudeCode]);
+        assert_eq!(harnesses, vec![HarnessId::ClaudeCode, HarnessId::Codex]);
         let words = backlog_unreadable_words(HarnessId::ClaudeCode, "bad\u{1b}[2J\nsecond line");
         assert_eq!(
             words,

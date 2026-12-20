@@ -16,4 +16,4 @@ Their **shapes** come from two sources:
 
 `<scenario>.plan.json` beside each scenario is the golden of what the planner makes of it (`test_codex_rollout.rs`). Regenerate the goldens with `CVC_UPDATE_GOLDENS=1 cargo test -p cvc-core --test test_codex_rollout` and review the diff.
 
-The torn final line, the corrupt line in the middle of a file, the oversized line and the cursor checks are made by the tests from these files. A `.jsonl.zst` rollout is the reader's to decode (public issue 190); it has no fixture yet.
+The torn final line, the corrupt line in the middle of a file, the oversized line and the cursor checks are made by the tests from these files. The reader's tests (public issue 190, `cvc-core/src/codex/reader.rs` and `cvc-core/src/codex/adapter/tests.rs`) place these files in a temporary Codex home under the file names Codex gives them, compress them into `.jsonl.zst` at run time, move them to `archived_sessions/`, rewrite their first line for a reverted or migrated rollout, and write a synthetic `state_5.sqlite` holding only the columns the adapter reads. No real Codex home or index is read.

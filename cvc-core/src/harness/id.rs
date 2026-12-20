@@ -446,8 +446,11 @@ impl PassiveChannel {
             PassiveChannel::Harness(HarnessId::ClaudeCode) => Some(
                 "Claude Code: CVC's hooks, and `cvc ingest claude-code`, read the transcript of each Claude Code session started in this repository, with its subagents' transcripts and their .meta.json descriptions, and record each response: prompts, the tool output Claude read (file contents, command output), responses, the reasoning the transcript exposes, tool calls with their arguments, the paths they touched and the session's title. A session is recorded whole, including its work in other folders and repositories.",
             ),
+            PassiveChannel::Harness(HarnessId::Codex) => Some(
+                "Codex: CVC's hooks, and `cvc ingest codex`, read Codex's own session records: the rollout of each Codex session started in this repository, with its subagents' rollouts (and Codex's thread index, for where each rollout is and which thread spawned which), and record each response: prompts, subagents' tasks, the tool output Codex read (file contents, command output), responses, Codex's summaries of the model's reasoning, tool calls with their arguments and the paths they touched. Codex's instructions and the context it adds (AGENTS.md files, environment details) and encrypted reasoning are not stored, and Codex's configuration, credential and log files are never opened. A session is recorded whole, including its work in other folders and repositories.",
+            ),
             PassiveChannel::Harness(
-                HarnessId::Codex | HarnessId::OpenCode | HarnessId::Cursor | HarnessId::Antigravity,
+                HarnessId::OpenCode | HarnessId::Cursor | HarnessId::Antigravity,
             ) => None,
         }
     }
@@ -739,7 +742,14 @@ mod tests {
             .into_iter()
             .filter(|c| c.notice().is_some())
             .collect();
-        assert_eq!(noticed, PassiveChannel::LEGACY_COVERED);
+        assert_eq!(
+            noticed,
+            [
+                PassiveChannel::Vscode,
+                PassiveChannel::Harness(HarnessId::ClaudeCode),
+                PassiveChannel::Harness(HarnessId::Codex),
+            ]
+        );
         for channel in noticed {
             let notice = channel.notice().unwrap();
             assert!(notice.starts_with(channel.display()), "{notice}");

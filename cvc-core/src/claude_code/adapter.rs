@@ -682,6 +682,7 @@ impl Installer for Adapter {
                 settings::InstallAction::AlreadyPresent => InstallAction::AlreadyPresent,
             },
             warnings,
+            notes: Vec::new(),
         })
     }
 

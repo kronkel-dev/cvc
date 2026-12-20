@@ -534,6 +534,17 @@ pub trait RecordSource {
         })
     }
 
+    /// Times in which the agent undid responses of `family`'s conversations
+    /// (Codex: a revert). Undone responses are never linked: the family's
+    /// rescue claims none made in one. The default has none.
+    fn undone(
+        &self,
+        _store: &CvcStore,
+        _family: &Family,
+    ) -> Result<Vec<crate::harness::family::UndoneSpan>, Self::Error> {
+        Ok(Vec::new())
+    }
+
     /// Claude Code only: the 0.7.x row `cursor` stands for.
     fn legacy_cursor(&self, _cursor: &Self::Cursor) -> Option<LegacyCursor> {
         None
@@ -583,6 +594,9 @@ pub struct InstallOutcome {
     pub action: InstallAction,
     /// What the person who installed should be told, one sentence each.
     pub warnings: Vec<String>,
+    /// What the person must still do before the hooks run (Codex: approve
+    /// them in `/hooks`), one sentence each.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,6 +614,9 @@ pub struct HarnessStatus {
     pub binary: Option<PathBuf>,
     /// What is wrong with the installation, one sentence each.
     pub problems: Vec<String>,
+    /// What the person should know about it that cvc cannot check, one
+    /// sentence each.
+    pub notes: Vec<String>,
 }
 
 /// Installing a harness's hooks is a separate, explicit act: it starts
@@ -619,6 +636,14 @@ pub trait Installer {
         scope: InstallScope,
     ) -> anyhow::Result<UninstallOutcome>;
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus>;
+    /// Uninstalls from `scope` where that needs no repository (Codex's
+    /// user-scope hooks file), or `None` where it does. The default needs one.
+    fn uninstall_without_repository(
+        &self,
+        _scope: InstallScope,
+    ) -> Option<anyhow::Result<UninstallOutcome>> {
+        None
+    }
 }
 
 /// A complete adapter: the registry dispatches to these.

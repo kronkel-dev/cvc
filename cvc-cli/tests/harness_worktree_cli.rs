@@ -2896,7 +2896,8 @@ fn help_text_says_what_the_commands_do_to_new_worktrees() {
     // `--help` of the subcommand itself.
     let harness = flat(&fixture.cvc_ok(&fixture.repo, &["harness", "--help"]).stdout);
     assert!(
-        harness.contains("Install Claude Code capture hooks here and in new worktrees"),
+        harness
+            .contains("Install an agent's capture hooks (Claude Code: here and in new worktrees)"),
         "{harness}"
     );
     assert!(

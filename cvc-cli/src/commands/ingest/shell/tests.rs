@@ -943,8 +943,7 @@ fn a_panic_is_reported_by_cvcs_source_location_only() {
 fn a_harness_without_an_adapter_gets_its_contract_and_its_payload_drained() {
     let length = 8 * 1024 * 1024;
     for (harness, expected) in [
-        (HarnessId::Codex, &b""[..]),
-        (HarnessId::OpenCode, b""),
+        (HarnessId::OpenCode, &b""[..]),
         (HarnessId::Cursor, b"{}"),
         (HarnessId::Antigravity, b"{}"),
     ] {
@@ -1107,4 +1106,63 @@ fn a_panic_location_names_no_local_path() {
             assert!(!source_file(path).contains("someone"), "{path}");
         }
     }
+}
+
+/// What the real Codex adapter's run does past the consent check: panic.
+struct PanicsForCodex;
+
+impl Capture<cvc_core::codex::Adapter> for PanicsForCodex {
+    fn capture(
+        &self,
+        _caller: &cvc_core::codex::Adapter,
+        _run: CaptureRun<'_>,
+    ) -> Result<Captured> {
+        panic!("captured text: {MARKER}");
+    }
+}
+
+/// The real Codex adapter's hook path, stopped by a panic after its own
+/// decisions: exit status 1, nothing on stdout, and no panic text.
+#[test]
+fn a_panic_in_the_codex_hook_path_exits_1_with_empty_stdout() {
+    let repo = TempDir::new().unwrap();
+    git2::Repository::init(repo.path()).unwrap();
+    fs::create_dir(repo.path().join(".git").join("cvc")).unwrap();
+    cvc_core::privacy::acknowledge_capture_channels(
+        &git2::Repository::open(repo.path()).unwrap(),
+        &[HarnessId::Codex.channel()],
+    )
+    .unwrap();
+    let codex = TempDir::new().unwrap();
+    let day = codex.path().join("sessions/2026/01/01");
+    fs::create_dir_all(&day).unwrap();
+    let rollout = day.join("rollout-2026-01-01T00-00-00-t1.jsonl");
+    let first = serde_json::json!({"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+        "payload": {"id": "t1", "cwd": repo.path(), "cli_version": "0.160.1", "source": "cli"}});
+    fs::write(&rollout, format!("{first}\n")).unwrap();
+    let payload = serde_json::json!({"session_id": "t1", "transcript_path": rollout,
+        "cwd": repo.path(), "hook_event_name": "Stop"})
+    .to_string();
+    let environment = env(&[("CODEX_HOME", codex.path().to_str().unwrap())]);
+    let mut stdin = payload.as_bytes();
+    let mut stdout = Vec::new();
+    let result = run_hook_with(
+        &cvc_core::codex::Adapter,
+        HarnessId::Codex,
+        &PanicsForCodex,
+        HookIo {
+            stdin: &mut stdin,
+            stdout: &mut stdout,
+        },
+        &environment,
+        Instant::now(),
+    );
+    assert!(stdout.is_empty());
+    assert_eq!(exit_status(&result), 1);
+    let printed = format!("{:#}", result.unwrap_err());
+    assert!(
+        printed.starts_with("cvc stopped on an internal error at "),
+        "{printed}"
+    );
+    assert!(!printed.contains(MARKER), "{printed}");
 }

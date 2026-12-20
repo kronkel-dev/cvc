@@ -170,6 +170,7 @@ impl ValueEnum for HarnessArg {
     fn to_possible_value(&self) -> Option<PossibleValue> {
         let help = match self.0 {
             HarnessId::ClaudeCode => "Claude Code (Anthropic's CLI agent)".to_owned(),
+            HarnessId::Codex => "Codex (OpenAI's coding agent)".to_owned(),
             harness if harness.available() => harness.display().to_owned(),
             harness => format!("{} (not available in this build)", harness.display()),
         };
@@ -177,15 +178,44 @@ impl ValueEnum for HarnessArg {
     }
 }
 
+/// Where an agent's hooks are installed, on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum ScopeArg {
+    /// One checkout's own settings (Claude Code)
+    Checkout,
+    /// The repository's project settings, shared by its worktrees (Codex)
+    Project,
+    /// The user's settings: every repository the agent opens (Codex)
+    User,
+}
+
+impl ScopeArg {
+    fn scope(self) -> cvc_core::harness::adapter::InstallScope {
+        use cvc_core::harness::adapter::InstallScope;
+        match self {
+            ScopeArg::Checkout => InstallScope::Checkout,
+            ScopeArg::Project => InstallScope::Project,
+            ScopeArg::User => InstallScope::User,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum HarnessCommands {
-    /// Install Claude Code capture hooks here and in new worktrees
+    /// Install an agent's capture hooks (Claude Code: here and in new worktrees)
     ///
-    /// Writes the lifecycle hook entries into this checkout's local harness
-    /// settings. Worktrees created afterwards (git worktree add) get them too,
-    /// while this repository's capture acknowledgement stands; existing
-    /// worktrees do not. Refuses, and changes nothing, in a checkout whose
-    /// .claude/settings.local.json Git tracks or whose .claude is a symlink.
+    /// Claude Code: writes the lifecycle hook entries into this checkout's
+    /// local harness settings. Worktrees created afterwards (git worktree
+    /// add) get them too, while this repository's capture acknowledgement
+    /// stands; existing worktrees do not. Refuses, and changes nothing, in a
+    /// checkout whose .claude/settings.local.json Git tracks or whose .claude
+    /// is a symlink.
+    ///
+    /// Codex: writes the hook entries into the repository's .codex/hooks.json
+    /// (kept out of Git through info/exclude), or with --scope user into
+    /// $CODEX_HOME/hooks.json. Codex runs them only once you approve them in
+    /// Codex's /hooks; cvc never changes Codex's sandbox, approval or trust
+    /// settings.
     ///
     /// Requires the capture acknowledgement to cover the agent. A harness this
     /// build cannot capture yet is refused.
@@ -194,12 +224,22 @@ enum HarnessCommands {
         /// Absolute path of the cvc binary the hooks run (default: this executable, or ~/.cvc/bin/cvc when this is the npm launcher's versioned cache copy and that file is at least as new)
         #[arg(long)]
         binary: Option<PathBuf>,
+        /// Where the hooks go, for an agent that offers more than one place (Codex: `project`, the default, or `user`, which runs them in every repository you open with Codex)
+        #[arg(long, value_enum)]
+        scope: Option<ScopeArg>,
     },
     /// Remove this checkout's hooks and stop new worktrees from getting them
     ///
     /// Other worktrees keep theirs and keep capturing (they are listed; run
-    /// this in each), and the capture acknowledgement is not withdrawn.
-    Uninstall { harness: HarnessArg },
+    /// this in each), and the capture acknowledgement is not withdrawn. For
+    /// Codex, removes CVC's entries from the project's hooks file, or with
+    /// --scope user from the user's (which needs no repository).
+    Uninstall {
+        harness: HarnessArg,
+        /// Remove the hooks from this place only
+        #[arg(long, value_enum)]
+        scope: Option<ScopeArg>,
+    },
     /// Show where an agent's hooks are installed and whether capture covers it here
     Status { harness: HarnessArg },
 }
@@ -305,11 +345,13 @@ async fn dispatch(cli: Cli) -> Result<()> {
             commands::sync::pull().await?;
         }
         Commands::Harness { command } => match command {
-            HarnessCommands::Install { harness, binary } => {
-                commands::harness::install(harness.0, binary).await?
-            }
-            HarnessCommands::Uninstall { harness } => {
-                commands::harness::uninstall(harness.0).await?
+            HarnessCommands::Install {
+                harness,
+                binary,
+                scope,
+            } => commands::harness::install(harness.0, binary, scope.map(ScopeArg::scope)).await?,
+            HarnessCommands::Uninstall { harness, scope } => {
+                commands::harness::uninstall(harness.0, scope.map(ScopeArg::scope)).await?
             }
             HarnessCommands::Status { harness } => commands::harness::status(harness.0).await?,
         },
@@ -576,7 +618,9 @@ mod hook_cli_tests {
                                 HarnessCommands::Install {
                                     harness: parsed, ..
                                 }
-                                | HarnessCommands::Uninstall { harness: parsed }
+                                | HarnessCommands::Uninstall {
+                                    harness: parsed, ..
+                                }
                                 | HarnessCommands::Status { harness: parsed },
                         } => assert_eq!(parsed.0, harness, "{args:?}"),
                         _ => panic!("{args:?}"),

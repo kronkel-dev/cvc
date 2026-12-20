@@ -952,7 +952,14 @@ impl Builder<'_> {
         let mut keys = HashSet::new();
         let mut previous = None;
         for response in &self.responses[..closed] {
-            let key = response_key(response, &mut keys);
+            let key = response_key(
+                response,
+                &mut keys,
+                self.meta
+                    .history_base
+                    .as_ref()
+                    .map(|_| &self.meta.file_id.sha256[..16]),
+            );
             let id = derived_interaction_id(self.input.harness, self.input.conversation_id, &key);
             for child in &response.children {
                 children.push(ChildRef {
@@ -1084,7 +1091,18 @@ impl Builder<'_> {
 
 /// `resp:<response_id>`, else `ord:<first ordinal>`, else `off:<first byte>`;
 /// a key already taken in this window falls back the same way.
-fn response_key(response: &Response, taken: &mut HashSet<String>) -> String {
+/// The key of `response`: its `response_id`, else its first ordinal, else
+/// its first byte. A reverted thread's rollout numbers its own records from
+/// where the kept prefix ends, so the responses it undid had the same
+/// ordinals and offsets: there the two positional keys are qualified by
+/// `rollout` (the reverted rollout's own identity), so that a new response is
+/// never taken for an undone one. Every other key is as it always was.
+fn response_key(response: &Response, taken: &mut HashSet<String>, rollout: Option<&str>) -> String {
+    let qualified = |unit: &str, position: u64| match rollout {
+        Some(rollout) => format!("{unit}:{rollout}:{position}"),
+        None => format!("{unit}:{position}"),
+    };
+    let fallback = qualified("off", response.start);
     let candidates = [
         response
             .response_id
@@ -1093,14 +1111,14 @@ fn response_key(response: &Response, taken: &mut HashSet<String>) -> String {
             .filter(|key| is_safe_identifier(key)),
         response
             .start_ordinal
-            .map(|ordinal| format!("ord:{ordinal}")),
-        Some(format!("off:{}", response.start)),
+            .map(|ordinal| qualified("ord", ordinal)),
+        Some(fallback.clone()),
     ];
     let key = candidates
         .into_iter()
         .flatten()
         .find(|key| !taken.contains(key))
-        .unwrap_or_else(|| format!("off:{}", response.start));
+        .unwrap_or(fallback);
     taken.insert(key.clone());
     key
 }

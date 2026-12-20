@@ -621,7 +621,7 @@ pub fn other_worktrees(layout: &RepositoryLayout) -> Result<WorktreeSurvey> {
     })
 }
 
-fn read_settings(path: &Path) -> Result<Map<String, Value>> {
+pub(crate) fn read_settings(path: &Path) -> Result<Map<String, Value>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -699,7 +699,7 @@ fn create_temporary(path: &Path) -> std::io::Result<fs::File> {
 /// `dir`. The temporary file has a random name and is created exclusively, so
 /// nothing a branch committed can be written through; a settings file that
 /// already existed keeps its permissions, a new one is private.
-fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Value>) -> Result<()> {
+pub(crate) fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Value>) -> Result<()> {
     let mut rendered = serde_json::to_string_pretty(&Value::Object(settings.clone()))?;
     rendered.push('\n');
     let existing_permissions = fs::symlink_metadata(path)
@@ -708,10 +708,11 @@ fn write_settings(dir: &Path, path: &Path, settings: &Map<String, Value>) -> Res
         .map(|metadata| metadata.permissions());
     // Write-then-rename so a crash never leaves Claude Code a half-written
     // settings file to reject.
-    let temporary = dir.join(format!(
-        ".settings.local.json.{}.cvc-tmp",
-        uuid::Uuid::new_v4()
-    ));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings.local.json");
+    let temporary = dir.join(format!(".{name}.{}.cvc-tmp", uuid::Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
         let mut file = create_temporary(&temporary)?;
         file.write_all(rendered.as_bytes())?;
@@ -866,6 +867,20 @@ fn without_verbatim_prefix(path: &str) -> Cow<'_, str> {
 /// `.gitignore` rule in the checkout takes precedence over `info/exclude` --
 /// so the caller asks Git afterwards ([`ask_git_if_ignored`]), once.
 fn ensure_excluded(layout: &RepositoryLayout) -> Result<ExcludeAction> {
+    ensure_exclude_entry(
+        layout,
+        EXCLUDE_LINE,
+        "# CVC: machine-specific Claude Code hook path, never committed",
+    )
+}
+
+/// Appends `line`, after `comment`, to the repository's `info/exclude`
+/// unless that exact line is there (see [`ensure_excluded`]).
+pub(crate) fn ensure_exclude_entry(
+    layout: &RepositoryLayout,
+    line: &str,
+    comment: &str,
+) -> Result<ExcludeAction> {
     let info_dir = layout.common_git_dir().join("info");
     fs::create_dir_all(&info_dir)?;
     let exclude_path = info_dir.join("exclude");
@@ -880,7 +895,7 @@ fn ensure_excluded(layout: &RepositoryLayout) -> Result<ExcludeAction> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error.into()),
     };
-    if existing.lines().any(|line| line.trim() == EXCLUDE_LINE) {
+    if existing.lines().any(|existing| existing.trim() == line) {
         return Ok(ExcludeAction::AlreadyIgnored);
     }
     let mut file = fs::OpenOptions::new()
@@ -890,10 +905,7 @@ fn ensure_excluded(layout: &RepositoryLayout) -> Result<ExcludeAction> {
     if !existing.is_empty() && !existing.ends_with('\n') {
         file.write_all(b"\n")?;
     }
-    file.write_all(
-        format!("# CVC: machine-specific Claude Code hook path, never committed\n{EXCLUDE_LINE}\n")
-            .as_bytes(),
-    )?;
+    file.write_all(format!("{comment}\n{line}\n").as_bytes())?;
     Ok(ExcludeAction::AddedToInfoExclude)
 }
 

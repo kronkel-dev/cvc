@@ -359,18 +359,58 @@ pub(crate) fn resolve_hook_binary(
 }
 
 /// `cvc harness install <harness>`.
-pub async fn install(harness: HarnessId, binary: Option<PathBuf>) -> Result<()> {
-    with_adapter(harness, Install { binary }).unwrap_or_else(|| Err(not_available(harness)))
+pub async fn install(
+    harness: HarnessId,
+    binary: Option<PathBuf>,
+    scope: Option<InstallScope>,
+) -> Result<()> {
+    with_adapter(harness, Install { binary, scope }).unwrap_or_else(|| Err(not_available(harness)))
 }
 
 struct Install {
     binary: Option<PathBuf>,
+    scope: Option<InstallScope>,
+}
+
+/// `scope`, if `adapter` installs there, else its first scope.
+fn chosen_scope<A: HarnessAdapter>(
+    adapter: &A,
+    scope: Option<InstallScope>,
+) -> Result<InstallScope> {
+    let offered = adapter.scopes();
+    match scope {
+        Some(scope) if offered.contains(&scope) => Ok(scope),
+        Some(scope) => {
+            let names: Vec<&str> = offered.iter().map(|scope| scope_arg(*scope)).collect();
+            bail!(
+                "{}'s hooks cannot be installed for {}; use --scope {}",
+                A::ID.display(),
+                scope_name(scope),
+                names.join(" or --scope ")
+            )
+        }
+        None => offered
+            .first()
+            .copied()
+            .context("this harness has no scope its hooks can be installed in"),
+    }
+}
+
+/// A scope as `--scope` names it.
+fn scope_arg(scope: InstallScope) -> &'static str {
+    match scope {
+        InstallScope::Checkout => "checkout",
+        InstallScope::Project => "project",
+        InstallScope::User => "user",
+    }
 }
 
 impl AdapterVisitor for Install {
     type Output = Result<()>;
 
     fn visit<A: HarnessAdapter>(self, adapter: &A) -> Result<()> {
+        // A scope the harness has no place for is refused before anything.
+        let scope = chosen_scope(adapter, self.scope)?;
         let layout = discover_initialized()?;
         // Hook-driven ingestion is background observation of an agent
         // session, so it needs the same repository-local acknowledgement as
@@ -405,7 +445,7 @@ impl AdapterVisitor for Install {
         if A::ID == HarnessId::ClaudeCode {
             return install_claude_code(&layout, binary, choice);
         }
-        install_generic(adapter, &layout, &binary)
+        install_generic(adapter, &layout, &binary, scope)
     }
 }
 
@@ -414,11 +454,8 @@ fn install_generic<A: HarnessAdapter>(
     adapter: &A,
     layout: &RepositoryLayout,
     binary: &Path,
+    scope: InstallScope,
 ) -> Result<()> {
-    let scope = *adapter
-        .scopes()
-        .first()
-        .context("this harness has no scope its hooks can be installed in")?;
     let outcome = adapter.install(&InstallContext { layout }, scope, binary)?;
     let action = match outcome.action {
         AdapterInstallAction::Created => "installed",
@@ -442,6 +479,9 @@ fn install_generic<A: HarnessAdapter>(
     }
     for warning in &outcome.warnings {
         eprintln!("  warning: {}", printable(warning));
+    }
+    for note in &outcome.notes {
+        println!("  {}", printable(note));
     }
     Ok(())
 }
@@ -681,32 +721,63 @@ fn enable_worktree_propagation(layout: &RepositoryLayout, binary: &Path) -> bool
 }
 
 /// `cvc harness uninstall <harness>`.
-pub async fn uninstall(harness: HarnessId) -> Result<()> {
-    with_adapter(harness, Uninstall).unwrap_or_else(|| Err(not_available(harness)))
+pub async fn uninstall(harness: HarnessId, scope: Option<InstallScope>) -> Result<()> {
+    with_adapter(harness, Uninstall { scope }).unwrap_or_else(|| Err(not_available(harness)))
 }
 
-struct Uninstall;
+struct Uninstall {
+    scope: Option<InstallScope>,
+}
 
 impl AdapterVisitor for Uninstall {
     type Output = Result<()>;
 
     fn visit<A: HarnessAdapter>(self, adapter: &A) -> Result<()> {
+        // Without `--scope`, the harness's first scope: never the user's
+        // hooks, which run in every repository.
+        let scope = chosen_scope(adapter, self.scope)?;
         if A::ID == HarnessId::ClaudeCode {
             return uninstall_claude_code();
         }
-        let layout = discover_initialized()?;
-        let context = InstallContext { layout: &layout };
-        let installed = adapter.status(&context)?.installed;
-        if installed.is_empty() {
-            println!("No CVC {} hooks are installed here", A::ID.display());
-        }
-        for scope in installed {
-            let outcome = adapter.uninstall(&context, scope)?;
+        let removed = |outcome: &cvc_core::harness::adapter::UninstallOutcome| {
             println!(
                 "Removed {} CVC hook entr{} from {}",
                 outcome.removed,
                 if outcome.removed == 1 { "y" } else { "ies" },
                 printable_path(&outcome.location)
+            );
+        };
+        if let Some(outcome) = adapter.uninstall_without_repository(scope) {
+            let outcome = outcome?;
+            if outcome.removed == 0 {
+                println!(
+                    "No CVC {} hooks are installed for {}",
+                    A::ID.display(),
+                    scope_name(scope)
+                );
+            } else {
+                removed(&outcome);
+            }
+            return Ok(());
+        }
+        let layout = discover_initialized()?;
+        let context = InstallContext { layout: &layout };
+        let installed = adapter.status(&context)?.installed;
+        if installed.contains(&scope) {
+            removed(&adapter.uninstall(&context, scope)?);
+        } else {
+            println!(
+                "No CVC {} hooks are installed for {}",
+                A::ID.display(),
+                scope_name(scope)
+            );
+        }
+        for other in installed.into_iter().filter(|other| *other != scope) {
+            println!(
+                "  the hooks installed for {} stay; `cvc harness uninstall {} --scope {}` removes them",
+                scope_name(other),
+                A::ID.name(),
+                scope_arg(other)
             );
         }
         Ok(())
@@ -826,6 +897,9 @@ fn status_lines(
     }
     for problem in &installed.problems {
         lines.push(format!("problem: {}", printable(problem)));
+    }
+    for note in &installed.notes {
+        lines.push(format!("note: {}", printable(note)));
     }
     let own = coverage
         .channels
