@@ -39,6 +39,7 @@ use super::cursor::MessageCursor;
 use super::model::{Assistant, Body, Message, Part, Session, Tool, ToolState, User};
 use super::store::MessageWindow;
 use crate::claude_code::transcript::{commit_candidates_from_command, worktree_relative};
+use crate::codex::planner::{without_opaque, without_tokens};
 use crate::db::{RelationEvidence, RelationKind};
 use crate::harness::candidate::{
     CaptureCandidate, ChildRef, ConversationRole, Finality, Plan, PlanInput, Reasoning,
@@ -490,12 +491,12 @@ fn tool_results(step: &Assistant) -> Vec<StimulusPart> {
                     ToolState::Completed => Some(StimulusPart::tool_result(
                         name,
                         false,
-                        tool.output.clone().unwrap_or_default(),
+                        without_tokens(tool.output.as_deref().unwrap_or_default()).into_owned(),
                     )),
                     ToolState::Error => Some(StimulusPart::tool_result(
                         name,
                         true,
-                        tool.output.clone().unwrap_or_default(),
+                        without_tokens(tool.output.as_deref().unwrap_or_default()).into_owned(),
                     )),
                     ToolState::Pending | ToolState::Running => None,
                 }
@@ -509,7 +510,9 @@ fn tool_record(tool: &Tool) -> ToolCallRecord {
     ToolCallRecord {
         protocol: ToolProtocol::Native,
         name: tool.name.clone(),
-        arguments: serde_json::to_string(&tool.input).unwrap_or_else(|_| "{}".to_owned()),
+        // Encrypted and opaque values are not recorded (the shared rule).
+        arguments: serde_json::to_string(&without_opaque(tool.input.clone()))
+            .unwrap_or_else(|_| "{}".to_owned()),
         status: match tool.state {
             ToolState::Completed => ToolStatus::Success,
             // Failed, or interrupted under a closed step.
