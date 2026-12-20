@@ -205,6 +205,7 @@ cargo check --workspace --all-targets
 node .github/scripts/generate-third-party-notices.mjs --check
 node .github/scripts/check-claude-plugin.mjs --self-test
 node .github/scripts/check-claude-plugin.mjs
+node .github/scripts/check-agent-skill.mjs
 node .github/scripts/check-release-version.mjs vX.Y.Z
 ```
 
@@ -215,6 +216,7 @@ contract. They require the plugin version to equal the `cvc-cli` version, and th
 marketplace `ref` to be `v` plus that version. CI does not install Claude Code, so a
 maintainer who has it should also run `claude plugin validate .` and
 `claude plugin validate plugins/claude-code` before opening the release PR.
+`check-agent-skill.mjs` checks that the Agent Skill in `skills/cvc` and the copy the plugin bundles in `plugins/claude-code/skills/cvc` are identical.
 
 CI's `npm-wrapper` job also fails if npm would rewrite the manifest of either published
 package while publishing: `npm/cvc-mcp/package.json` itself, or the `@volute_cvc/cvc`
