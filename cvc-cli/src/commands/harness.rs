@@ -893,7 +893,13 @@ impl AdapterVisitor for Uninstall {
             return uninstall_claude_code();
         }
         let removed = |outcome: &cvc_core::harness::adapter::UninstallOutcome| {
-            if outcome.removed > 0 {
+            // OpenCode's plugin is a file of CVC's own, not entries in one.
+            if outcome.removed > 0 && A::ID == HarnessId::OpenCode && outcome.deleted_file {
+                println!(
+                    "Removed the plugin file {}",
+                    printable_path(&outcome.location)
+                );
+            } else if outcome.removed > 0 {
                 println!(
                     "Removed {} CVC hook entr{} from {}",
                     outcome.removed,

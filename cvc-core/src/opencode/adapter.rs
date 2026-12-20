@@ -672,6 +672,9 @@ impl Planner for Adapter {
 /// What the person must do before the plugin runs.
 pub const RESTART_NOTE: &str =
     "OpenCode loads plugins when it starts: restart OpenCode for the plugin to run.";
+/// What a project install says of the repository's checkouts and of the
+/// worktrees created after it.
+pub const PROJECT_NOTE: &str = "OpenCode loads only the plugin of the checkout it runs in, so every checkout of this repository has its own. Worktrees created from now on (git worktree add) get it too, from Git's post-checkout hook, while capture is acknowledged for OpenCode. `cvc harness uninstall opencode` stops this.";
 
 impl Adapter {
     fn plugin_file(
@@ -687,6 +690,136 @@ impl Adapter {
             }
         }
     }
+
+    /// The project scope: the plugin in every checkout Git ignores it in,
+    /// and the record that gives it to the worktrees created later.
+    fn install_project(
+        &self,
+        context: &InstallContext<'_>,
+        binary: &Path,
+        warnings: &mut Vec<String>,
+        notes: &mut Vec<String>,
+    ) -> anyhow::Result<(PathBuf, plugin::Action)> {
+        let layout = context.layout;
+        let roots = plugin::checkout_roots(layout)?;
+        let here = this_checkout(layout);
+        let skipped = plugin::prepare_project(layout, &roots)?;
+        // What an install would refuse in any checkout is refused before
+        // any file is written.
+        for (root, skip) in roots.iter().zip(&skipped) {
+            if skip.is_none() {
+                plugin::check(&plugin::checkout_file(root))?;
+            }
+        }
+        let mut actions = Vec::new();
+        let mut location = None;
+        let mut first = None;
+        for (root, skip) in roots.iter().zip(skipped) {
+            let this = here.as_ref() == Some(root);
+            if let Some(reason) = skip {
+                let why = skip_reason(&reason);
+                if this {
+                    // Said first: the person ran this here.
+                    warnings.insert(0, format!(
+                        "this checkout ({}) is skipped: {why}; the plugin would hold a machine-specific path a commit could carry, so nothing was written here, and OpenCode sessions started here are not captured (fix the rule, then run `cvc harness install opencode` again)",
+                        root.display()
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "skipped {}: {why}; the plugin would hold a machine-specific path a commit could carry, so nothing was written there (fix the rule, then run `cvc harness install opencode` again)",
+                        root.display()
+                    ));
+                }
+                continue;
+            }
+            let file = plugin::checkout_file(root);
+            let action = plugin::install(&file, binary)?;
+            if this {
+                location = Some(file.path.clone());
+            } else {
+                notes.push(format!(
+                    "{} in {}",
+                    action_words(action),
+                    file.path.display()
+                ));
+            }
+            first.get_or_insert(file.path);
+            actions.push(action);
+        }
+        let Some(location) = location.or(first) else {
+            anyhow::bail!(
+                "nothing installed: Git does not ignore {} in any checkout of this repository; fix the .gitignore rule, or use `--scope user`",
+                plugin::PROJECT_RELATIVE_PATH
+            );
+        };
+        match crate::harness::record::write_record(layout, HarnessId::OpenCode, binary) {
+            Ok(()) => match crate::hooks::install_post_checkout(layout) {
+                Ok(outcome) if outcome.action == crate::hooks::HookAction::SkippedNotShell => {
+                    warnings.push(format!(
+                        "{} is not a shell script, so worktrees created from now on do not get the plugin; run `cvc harness install opencode` again after creating one",
+                        outcome.hook_path.display()
+                    ))
+                }
+                Ok(_) => notes.push(PROJECT_NOTE.to_owned()),
+                Err(error) => warnings.push(format!(
+                    "could not install the post-checkout Git hook, so worktrees created from now on do not get the plugin: {error:#}"
+                )),
+            },
+            Err(error) => warnings.push(format!(
+                "could not record this install for new worktrees: {error:#}"
+            )),
+        }
+        Ok((location, combined(&actions)))
+    }
+}
+
+/// The action of several installs taken together: updated when any file
+/// was, else created when any was, else already present.
+fn combined(actions: &[plugin::Action]) -> plugin::Action {
+    if actions.contains(&plugin::Action::Updated) {
+        plugin::Action::Updated
+    } else if actions.contains(&plugin::Action::Created) {
+        plugin::Action::Created
+    } else {
+        plugin::Action::AlreadyPresent
+    }
+}
+
+fn action_words(action: plugin::Action) -> &'static str {
+    match action {
+        plugin::Action::Created => "installed",
+        plugin::Action::Updated => "updated",
+        plugin::Action::AlreadyPresent => "already present",
+    }
+}
+
+/// Why a checkout is skipped, as the install and status say it.
+fn skip_reason(reason: &plugin::CreateRefused) -> String {
+    match reason {
+        plugin::CreateRefused::IgnoreUnknown => format!(
+            "Git could not say whether it ignores {} there",
+            plugin::PROJECT_RELATIVE_PATH
+        ),
+        _ => format!(
+            "Git does not ignore {} there (a .gitignore rule overrides CVC's info/exclude entry)",
+            plugin::PROJECT_RELATIVE_PATH
+        ),
+    }
+}
+
+/// The checkout `layout` is in, as [`plugin::checkout_roots`] spells it.
+fn this_checkout(layout: &RepositoryLayout) -> Option<PathBuf> {
+    let root = layout.worktree_root().ok()?;
+    Some(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+/// What `status` says of one checkout's plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CheckoutState {
+    Installed,
+    /// Git would not ignore the file there, so an install skips it.
+    Skipped(String),
+    Missing,
 }
 
 impl Installer for Adapter {
@@ -694,30 +827,34 @@ impl Installer for Adapter {
         &[InstallScope::Project, InstallScope::User]
     }
 
+    /// The project scope writes the plugin into every checkout, since
+    /// OpenCode loads only the plugin of the checkout it runs in (even in
+    /// a worktree nested inside another), and records the install so that
+    /// Git's `post-checkout` hook gives a worktree created later its own.
     fn install(
         &self,
         context: &InstallContext<'_>,
         scope: InstallScope,
         binary: &Path,
     ) -> anyhow::Result<InstallOutcome> {
-        let file = self.plugin_file(context, scope)?;
+        // Refused before anything is written.
+        plugin::render(binary)?;
         let mut warnings = Vec::new();
-        if scope == InstallScope::Project && !plugin::prepare_project(context.layout)? {
-            warnings.push(format!(
-                "Git does not ignore {}; it holds a machine-specific path and must not be committed",
-                plugin::PROJECT_RELATIVE_PATH
-            ));
-        }
-        let action = plugin::install(&file, binary)?;
-        let mut notes = vec![RESTART_NOTE.to_owned()];
-        if scope == InstallScope::Project {
-            notes.push(
-                "OpenCode loads this checkout's plugin in this checkout only: install it in each worktree you use OpenCode in, or use `--scope user`.".to_owned(),
-            );
-        }
+        let mut notes = Vec::new();
+        let (location, action) = match scope {
+            InstallScope::Project => {
+                self.install_project(context, binary, &mut warnings, &mut notes)?
+            }
+            _ => {
+                let file = self.plugin_file(context, scope)?;
+                let action = plugin::install(&file, binary)?;
+                (file.path, action)
+            }
+        };
+        notes.push(RESTART_NOTE.to_owned());
         Ok(InstallOutcome {
             scope,
-            location: file.path,
+            location,
             action: match action {
                 plugin::Action::Created => InstallAction::Created,
                 plugin::Action::Updated => InstallAction::Updated,
@@ -746,62 +883,116 @@ impl Installer for Adapter {
         })
     }
 
+    /// The project scope removes CVC's plugin from every checkout and the
+    /// record that gives it to new worktrees.
     fn uninstall(
         &self,
         context: &InstallContext<'_>,
         scope: InstallScope,
     ) -> anyhow::Result<UninstallOutcome> {
         let file = self.plugin_file(context, scope)?;
-        let removed = plugin::uninstall(&file)?;
+        if scope != InstallScope::Project {
+            let removed = plugin::uninstall(&file)?;
+            return Ok(UninstallOutcome {
+                scope,
+                location: file.path,
+                removed: usize::from(removed),
+                deleted_file: removed,
+                notes: Vec::new(),
+            });
+        }
+        let mut notes = Vec::new();
+        let here = plugin::uninstall(&file)?;
+        for root in plugin::checkout_roots(context.layout)? {
+            let other = plugin::checkout_file(&root);
+            if other.path == file.path {
+                continue;
+            }
+            if plugin::uninstall(&other)? {
+                notes.push(format!("removed the plugin file {}", other.path.display()));
+            }
+        }
+        if crate::harness::record::clear_record(context.layout, HarnessId::OpenCode)? {
+            notes.push("New worktrees will no longer get the OpenCode plugin.".to_owned());
+        }
         Ok(UninstallOutcome {
             scope,
             location: file.path,
-            removed: usize::from(removed),
-            deleted_file: removed,
-            notes: Vec::new(),
+            removed: usize::from(here),
+            deleted_file: here,
+            notes,
         })
     }
 
+    /// The project scope counts as installed only when every checkout an
+    /// install writes holds the plugin; each checkout is reported.
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus> {
         let mut status = HarnessStatus::default();
-        for scope in self.scopes() {
-            match self.plugin_file(context, *scope) {
-                Ok(file) => {
-                    if let Some(binary) = plugin::installed(&file) {
-                        if let Some(problem) = crate::claude_code::settings::binary_problem(&binary)
-                        {
-                            status
-                                .problems
-                                .push(format!("the plugin's cvc binary {problem}"));
-                        }
-                        status.binary.get_or_insert(binary);
-                        status.installed.push(*scope);
-                    }
+        let mut binaries = Vec::new();
+        match plugin::checkout_roots(context.layout) {
+            Ok(roots) => {
+                let here = this_checkout(context.layout);
+                let checkouts: Vec<_> = roots
+                    .into_iter()
+                    .map(|root| {
+                        let state = match plugin::installed(&plugin::checkout_file(&root)) {
+                            Some(binary) => {
+                                binaries.push(binary);
+                                CheckoutState::Installed
+                            }
+                            None => match crate::claude_code::settings::git_ignores(
+                                &root,
+                                plugin::PROJECT_RELATIVE_PATH,
+                            ) {
+                                Some(true) => CheckoutState::Missing,
+                                Some(false) => CheckoutState::Skipped(skip_reason(
+                                    &plugin::CreateRefused::NotIgnored,
+                                )),
+                                None => CheckoutState::Skipped(skip_reason(
+                                    &plugin::CreateRefused::IgnoreUnknown,
+                                )),
+                            },
+                        };
+                        let this = here.as_ref() == Some(&root);
+                        (root, state, this)
+                    })
+                    .collect();
+                project_status(&checkouts, &mut status);
+            }
+            Err(error) => status.problems.push(error.to_string()),
+        }
+        match self.plugin_file(context, InstallScope::User) {
+            Ok(file) => {
+                if let Some(binary) = plugin::installed(&file) {
+                    binaries.push(binary);
+                    status.installed.push(InstallScope::User);
                 }
-                Err(error) => status.problems.push(error.to_string()),
+            }
+            Err(error) => status.problems.push(error.to_string()),
+        }
+        binaries.sort();
+        binaries.dedup();
+        for binary in &binaries {
+            if let Some(problem) = crate::claude_code::settings::binary_problem(binary) {
+                status
+                    .problems
+                    .push(format!("the plugin's cvc binary {problem}"));
             }
         }
-        // OpenCode loads a checkout's plugin in that checkout only, so each
-        // worktree is reported.
-        let worktrees = worktree_plugins(context.layout);
-        for (worktree, installed) in &worktrees {
-            // A worktree nested inside another checkout also loads that
-            // checkout's plugin.
-            let nested_in = worktrees
-                .iter()
-                .find(|(other, other_installed)| {
-                    *other_installed && other != worktree && worktree.starts_with(other)
-                })
-                .map(|(other, _)| other);
-            status.notes.push(match (installed, nested_in) {
-                (true, _) => format!("worktree {}: plugin installed", worktree.display()),
-                (false, Some(other)) => format!(
-                    "worktree {}: plugin not installed, but OpenCode also loads the plugin of {}, which it is inside",
-                    worktree.display(),
-                    other.display()
-                ),
-                (false, None) => format!("worktree {}: plugin not installed", worktree.display()),
-            });
+        // The binary a worktree created later gets, from the record.
+        match crate::harness::record::read_record(context.layout, HarnessId::OpenCode) {
+            Ok(binary) => {
+                if let Some(problem) = binary
+                    .as_deref()
+                    .and_then(crate::claude_code::settings::binary_problem)
+                {
+                    status.problems.push(format!(
+                        "the cvc binary recorded for new worktrees {problem}"
+                    ));
+                }
+                status.binary = binary;
+            }
+            Err(error) => status.problems.push(format!("{error:#}")),
         }
         if !status.installed.is_empty() {
             status.notes.push(
@@ -812,39 +1003,42 @@ impl Installer for Adapter {
     }
 }
 
-/// Each checkout of `layout`'s repository (the main one, then the linked
-/// ones by name), with whether CVC's plugin is in it.
-fn worktree_plugins(layout: &RepositoryLayout) -> Vec<(PathBuf, bool)> {
-    let Ok(repository) = git2::Repository::open(layout.common_git_dir()) else {
-        return Vec::new();
-    };
-    let mut roots: Vec<PathBuf> = repository
-        .workdir()
-        .map(Path::to_path_buf)
-        .into_iter()
-        .collect();
-    if let Ok(names) = repository.worktrees() {
-        let mut names: Vec<&str> = names.iter().flatten().collect();
-        names.sort_unstable();
-        for name in names {
-            if let Ok(worktree) = repository.find_worktree(name) {
-                roots.push(worktree.path().to_path_buf());
-            }
+/// The project scope's status from each checkout's state: installed when at
+/// least one checkout holds the plugin and every checkout an install does
+/// not skip does, with one line per checkout (`this` marks the one the
+/// command runs in). A skipped checkout is a note naming its cause, never
+/// advice to reinstall, which would skip it again; a checkout an install
+/// would write is a problem when its plugin is missing.
+fn project_status(checkouts: &[(PathBuf, CheckoutState, bool)], status: &mut HarnessStatus) {
+    if !checkouts
+        .iter()
+        .any(|(_, state, _)| *state == CheckoutState::Installed)
+    {
+        return;
+    }
+    if checkouts
+        .iter()
+        .all(|(_, state, _)| *state != CheckoutState::Missing)
+    {
+        status.installed.push(InstallScope::Project);
+    }
+    for (root, state, this) in checkouts {
+        let file = plugin::checkout_file(root).path;
+        let this = if *this { " (this checkout)" } else { "" };
+        match state {
+            CheckoutState::Installed => status
+                .notes
+                .push(format!("plugin installed in {}{this}", file.display())),
+            CheckoutState::Skipped(why) => status.notes.push(format!(
+                "skipped {}{this}: {why}, so CVC writes no plugin there and OpenCode sessions started there are not captured; once that rule ignores the file, `cvc harness install opencode` adds it",
+                root.display()
+            )),
+            CheckoutState::Missing => status.problems.push(format!(
+                "no CVC plugin in {}{this}; run `cvc harness install opencode` to add it",
+                file.display()
+            )),
         }
     }
-    roots
-        .into_iter()
-        .map(|root| {
-            let root = fs::canonicalize(&root).unwrap_or(root);
-            let file = plugin::PluginFile {
-                base: root.join(".opencode"),
-                dir: root.join(".opencode").join("plugins"),
-                path: root.join(plugin::PROJECT_RELATIVE_PATH),
-            };
-            let installed = plugin::installed(&file).is_some();
-            (root, installed)
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -776,6 +776,13 @@ pub(crate) fn create_settings(
 ) -> Result<()> {
     let mut rendered = serde_json::to_string_pretty(&Value::Object(settings.clone()))?;
     rendered.push('\n');
+    create_file(dir, path, rendered.as_bytes())
+}
+
+/// [`create_settings`] for any content: creates `path` inside the already
+/// verified directory `dir` holding `rendered`, and never replaces anything
+/// (OpenCode's plugin in a new worktree, say).
+pub(crate) fn create_file(dir: &Path, path: &Path, rendered: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -783,7 +790,7 @@ pub(crate) fn create_settings(
     let temporary = dir.join(format!(".{name}.{}.cvc-tmp", uuid::Uuid::new_v4()));
     let staged = (|| -> std::io::Result<()> {
         let mut file = create_temporary(&temporary)?;
-        file.write_all(rendered.as_bytes())?;
+        file.write_all(rendered)?;
         file.sync_all()
     })();
     if let Err(error) = staged {
@@ -801,7 +808,7 @@ pub(crate) fn create_settings(
         Err(_) => {
             let written = (|| -> std::io::Result<()> {
                 let mut file = create_temporary(path)?;
-                file.write_all(rendered.as_bytes())?;
+                file.write_all(rendered)?;
                 file.sync_all()
             })();
             match written {

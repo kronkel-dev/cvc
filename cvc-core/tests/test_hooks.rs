@@ -1256,6 +1256,73 @@ fn a_branch_switch_with_a_codex_hooks_file_runs_only_the_codex_record() -> anyho
     Ok(())
 }
 
+/// Public issue 268: the OpenCode record is tried like the others, for a
+/// new worktree; and a branch switch in a checkout with an OpenCode plugin
+/// starts only the OpenCode record's binary, once even when the Codex
+/// record names the same one, and reports an unusable one on one line.
+#[cfg(unix)]
+#[test]
+fn the_opencode_record_runs_for_new_worktrees_and_plugin_switches() -> anyhow::Result<()> {
+    use cvc_core::harness::{record, HarnessId};
+    let run = HookRun::new()?;
+    let layout = RepositoryLayout::discover(run.tmp.path())?;
+    let opencode = run.stub(&run.path("opencode"), "opencode", 0);
+    record::write_record(&layout, HarnessId::OpenCode, &opencode)?;
+    let output = run.run(&[NULL_OID, NEW_OID, "1"]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {NULL_OID} {NEW_OID} 1\n")
+    );
+
+    fs::remove_file(&run.log)?;
+    let switch = [NEW_OID, "2222222222222222222222222222222222222222", "1"];
+    assert!(run.run(&switch).status.success());
+    assert_eq!(run.calls(), "", "no plugin, no run");
+    fs::create_dir_all(run.path(".opencode/plugins"))?;
+    fs::write(run.path(".opencode/plugins/cvc-capture.js"), "")?;
+    run.record(&run.stub(&run.path("claude"), "claude", 0));
+    let output = run.run(&switch);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {}\n", switch.join(" "))
+    );
+    // Both files there, one binary named by both records: it runs once.
+    fs::remove_file(&run.log)?;
+    fs::create_dir_all(run.path(".codex"))?;
+    fs::write(run.path(".codex/hooks.json"), "{}")?;
+    record::write_record(&layout, HarnessId::Codex, &opencode)?;
+    assert!(run.run(&switch).status.success());
+    assert_eq!(
+        run.calls(),
+        format!("opencode hook post-checkout {}\n", switch.join(" "))
+    );
+
+    // An OpenCode binary that is gone is reported on one line.
+    fs::remove_file(run.path(".codex/hooks.json"))?;
+    record::write_record(&layout, HarnessId::OpenCode, &run.path("gone"))?;
+    let output = run.run(&switch);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "CVC: .opencode/plugins/cvc-capture.js was not checked against this branch: the OpenCode harness record or the cvc it names is unusable; see \"cvc harness status opencode\"\n"
+    );
+    let output = run.run(&[NULL_OID, NEW_OID, "1"]);
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("CVC: OpenCode plugin not installed in this worktree: "),
+        "{stderr}"
+    );
+    Ok(())
+}
+
 // ---- the core hooks run the recorded binary (public issue 92) ----
 
 /// A CVC-initialized repository with the core hooks installed, a logging
