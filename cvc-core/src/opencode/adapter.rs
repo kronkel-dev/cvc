@@ -79,6 +79,8 @@ pub enum OpenCodeIngestError {
     OtherRepository,
     #[error("the OpenCode session started in another worktree of this repository; run this in that worktree")]
     OtherWorktree,
+    #[error("the run's time ran out before it could tell which of the session's responses OpenCode undid; their commits are linked by a later run")]
+    OutOfTime,
     #[error("OpenCode's database changed place since the session was located")]
     DatabaseMoved,
     #[error("{0} is not supported for OpenCode; pass --session <id> or --scan")]
@@ -481,7 +483,7 @@ impl RecordSource for Adapter {
             from.clone()
         };
         let read = store.read_messages(&session, &start, context.limit.bytes)?;
-        let children = store.children(&session)?.into_iter().collect();
+        let children = store.children(&session.id)?.into_iter().collect();
         Ok(Read {
             limited: read.limited,
             window_bytes: Some(read.bytes),
@@ -514,11 +516,13 @@ impl RecordSource for Adapter {
             return Ok(FamilyRead {
                 family,
                 members: Vec::new(),
+                unread: false,
             });
         };
         let worktree = fs::canonicalize(&root_session.directory).ok();
         let mut members = Vec::new();
-        for member in opencode.family_until(&root_session, root.source.deadline)? {
+        let walk = opencode.family_until(&root_session, root.source.deadline)?;
+        for member in walk.members {
             let session = member.session;
             // A child runs in its parent's directory; one that does not is
             // not this family's here.
@@ -545,7 +549,11 @@ impl RecordSource for Adapter {
                 },
             });
         }
-        Ok(FamilyRead { family, members })
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: !walk.complete,
+        })
     }
 
     /// The recorded responses of the family that OpenCode has since undone:
@@ -556,10 +564,14 @@ impl RecordSource for Adapter {
         &self,
         store: &CvcStore,
         family: &Family,
+        deadline: Option<Instant>,
     ) -> Result<Vec<UndoneSpan>, OpenCodeIngestError> {
         let mut spans = Vec::new();
         let mut opencode: Option<Store> = None;
         for conversation_id in std::iter::once(family.root()).chain(family.members()) {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(OpenCodeIngestError::OutOfTime);
+            }
             let Some(id) = session_id(conversation_id) else {
                 continue;
             };

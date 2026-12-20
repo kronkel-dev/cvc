@@ -34,6 +34,14 @@ use std::collections::HashSet;
 /// The most members one family is read with.
 pub const MAX_MEMBERS: usize = 1_000;
 
+/// What a family walk found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyWalk {
+    pub members: Vec<Member>,
+    /// The walk read the whole family.
+    pub complete: bool,
+}
+
 /// A member of a family, below its root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -110,27 +118,34 @@ impl Store {
     /// parent, at most [`MAX_RELATION_DEPTH`] levels down and
     /// [`MAX_MEMBERS`] in all.
     pub fn family(&self, root: &Session) -> Result<Vec<Member>, StoreError> {
-        self.family_until(root, None)
+        Ok(self.family_until(root, None)?.members)
     }
 
     /// [`Self::family`], walking no further once `deadline` has passed: the
-    /// members found by then.
+    /// members found by then, and whether the walk read the whole family
+    /// (not when the deadline or the member limit stopped it first).
     pub fn family_until(
         &self,
         root: &Session,
         deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Member>, StoreError> {
+    ) -> Result<FamilyWalk, StoreError> {
+        let out_of_time = || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
         let mut seen = HashSet::from([root.id.clone()]);
         let mut members = Vec::new();
         let mut level = vec![Link::of(root)];
+        let stopped = |members| FamilyWalk {
+            members,
+            complete: false,
+        };
         for depth in 1..=MAX_RELATION_DEPTH {
             let mut next = Vec::new();
             for parent in &level {
+                if out_of_time() {
+                    return Ok(stopped(members));
+                }
                 for child in self.children(&parent.id)? {
-                    if members.len() >= MAX_MEMBERS
-                        || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-                    {
-                        return Ok(members);
+                    if members.len() >= MAX_MEMBERS || out_of_time() {
+                        return Ok(stopped(members));
                     }
                     if !seen.insert(child.clone()) {
                         continue;
@@ -155,7 +170,10 @@ impl Store {
             }
             level = next;
         }
-        Ok(members)
+        Ok(FamilyWalk {
+            members,
+            complete: true,
+        })
     }
 }
 

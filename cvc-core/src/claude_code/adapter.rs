@@ -585,7 +585,11 @@ impl RecordSource for Adapter {
                 title_seed: subagent.title_seed,
             });
         }
-        Ok(FamilyRead { family, members })
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: false,
+        })
     }
 
     fn legacy_cursor(&self, cursor: &JsonlCursor) -> Option<LegacyCursor> {

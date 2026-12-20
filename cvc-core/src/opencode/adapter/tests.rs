@@ -467,7 +467,7 @@ fn undone_responses_are_never_linked() {
         "UPDATE session SET revert = '{{\"messageID\":\"msg_r00000000003User\"}}' WHERE id = '{REVERTED}'"
     ));
     let family = Family::new(HarnessId::OpenCode, format!("opencode:{REVERTED}"));
-    let undone = Adapter.undone(&fixture.store, &family).unwrap();
+    let undone = Adapter.undone(&fixture.store, &family, None).unwrap();
     assert_eq!(undone.len(), 1);
     assert_eq!(undone[0].from, (T + 5_000) / 1000);
 
@@ -713,4 +713,55 @@ fn the_notice_says_what_is_read_of_other_sessions() {
         "{notice}"
     );
     assert!(!notice.contains("kv"), "{notice}");
+}
+
+/// A family the run could not find whole in time is left unread: the
+/// commit rescue waits for a run that reads it all, and that run links.
+#[test]
+fn a_family_not_found_in_time_leaves_its_rescue_to_a_later_run() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let commit = fixture.commit(11);
+    fixture.build(
+        "v1.19.6",
+        &["multi-step.json"],
+        &[("abc1234def56", &commit[..12])],
+    );
+    let mut located = Adapter
+        .locate_session(ROOT_SESSION, &fixture.layout)
+        .unwrap();
+    located.source.deadline = Some(std::time::Instant::now());
+    let report = fixture.ingest(located, Finality::Final, false).unwrap();
+    assert!(report.cut_short);
+    assert!(report.rescue_skipped);
+    assert!(report.rescue_pending);
+    assert!(fixture
+        .links_of(ROOT_SESSION, "msg_00000000003cStep")
+        .is_empty());
+
+    let located = Adapter
+        .locate_session(ROOT_SESSION, &fixture.layout)
+        .unwrap();
+    let report = fixture.ingest(located, Finality::Final, false).unwrap();
+    assert!(!report.rescue_pending);
+    assert_eq!(
+        fixture.links_of(ROOT_SESSION, "msg_00000000003cStep"),
+        std::slice::from_ref(&commit)
+    );
+}
+
+/// Telling undone responses gets no time past the run's deadline: it fails,
+/// so that the rescue waits.
+#[test]
+fn undone_responses_are_told_only_within_the_deadline() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    fixture.hook(idle(ROOT_SESSION, &fixture.root)).unwrap();
+    let family = Family::new(HarnessId::OpenCode, format!("opencode:{ROOT_SESSION}"));
+    assert!(matches!(
+        Adapter.undone(&fixture.store, &family, Some(std::time::Instant::now())),
+        Err(OpenCodeIngestError::OutOfTime)
+    ));
+    assert!(Adapter
+        .undone(&fixture.store, &family, None)
+        .unwrap()
+        .is_empty());
 }

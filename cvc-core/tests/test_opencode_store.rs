@@ -1141,11 +1141,14 @@ fn a_family_walk_stops_at_its_deadline() {
     let fixture = Fixture::new("v1.19.6", &["children.json"]);
     let store = fixture.store();
     let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
-    assert!(store
+    let stopped = store
         .family_until(&root_session, Some(std::time::Instant::now()))
-        .unwrap()
-        .is_empty());
-    assert_eq!(store.family_until(&root_session, None).unwrap().len(), 4);
+        .unwrap();
+    assert!(stopped.members.is_empty());
+    assert!(!stopped.complete);
+    let whole = store.family_until(&root_session, None).unwrap();
+    assert_eq!(whole.members.len(), 4);
+    assert!(whole.complete);
 }
 
 /// Encrypted and opaque values in a tool call's arguments and in its

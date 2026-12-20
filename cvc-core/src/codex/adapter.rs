@@ -739,6 +739,7 @@ impl RecordSource for Adapter {
         &self,
         store: &CvcStore,
         family: &Family,
+        _deadline: Option<std::time::Instant>,
     ) -> Result<Vec<crate::harness::family::UndoneSpan>, CodexIngestError> {
         Ok(undone_spans(store, family)?)
     }
@@ -753,6 +754,7 @@ impl RecordSource for Adapter {
             return Ok(FamilyRead {
                 family,
                 members: Vec::new(),
+                unread: false,
             });
         };
         let index = Index::open(&home);
@@ -833,7 +835,11 @@ impl RecordSource for Adapter {
             member.role = ConversationRole::Subagent;
             members.push(member);
         }
-        Ok(FamilyRead { family, members })
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: false,
+        })
     }
 }
 

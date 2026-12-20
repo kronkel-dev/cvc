@@ -203,7 +203,11 @@ impl RecordSource for Fake {
                 })
             })
             .collect();
-        Ok(FamilyRead { family, members })
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: false,
+        })
     }
     /// Honours a byte limit by whole lines. A `delay-ms` file beside the
     /// record makes every read take at least that long: a test's slow disk.

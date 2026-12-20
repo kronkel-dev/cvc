@@ -371,6 +371,10 @@ pub struct HookEvent<'a> {
 pub struct FamilyRead<S> {
     pub family: Family,
     pub members: Vec<Located<S>>,
+    /// Members the adapter could not find in time (a hook's deadline came
+    /// first): the family is not read whole, so its commit rescue waits for
+    /// a run that reads it all, as after a run the deadline cut short.
+    pub unread: bool,
 }
 
 /// Claude Code's 0.7.x cursor row, which every Claude Code batch also writes
@@ -538,16 +542,20 @@ pub trait RecordSource {
         Ok(FamilyRead {
             family: Family::from_relations(store, Self::ID, &root.family_root)?,
             members: Vec::new(),
+            unread: false,
         })
     }
 
     /// Times in which the agent undid responses of `family`'s conversations
     /// (Codex: a revert). Undone responses are never linked: the family's
-    /// rescue claims none made in one. The default has none.
+    /// rescue claims none made in one. A run with a `deadline` gives this no
+    /// time past it: an adapter that cannot finish by then fails, and the
+    /// rescue waits for a later run. The default has none.
     fn undone(
         &self,
         _store: &CvcStore,
         _family: &Family,
+        _deadline: Option<std::time::Instant>,
     ) -> Result<Vec<crate::harness::family::UndoneSpan>, Self::Error> {
         Ok(Vec::new())
     }
