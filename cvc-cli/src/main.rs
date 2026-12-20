@@ -232,8 +232,8 @@ enum HarnessCommands {
     ///
     /// Other worktrees keep theirs and keep capturing (they are listed; run
     /// this in each), and the capture acknowledgement is not withdrawn. For
-    /// Codex, removes CVC's entries from every hooks file they are in (the
-    /// project's and the user's), or from the one --scope names.
+    /// Codex, removes CVC's entries from the project's hooks file, or with
+    /// --scope user from the user's (which needs no repository).
     Uninstall {
         harness: HarnessArg,
         /// Remove the hooks from this place only

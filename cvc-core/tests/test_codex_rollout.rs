@@ -443,7 +443,7 @@ fn unsupported_formats_fail_loudly() {
     );
     assert_eq!(
         read(&record("v0.160.1/unknown-history-mode.jsonl")).unwrap_err(),
-        CodexError::UnknownHistoryMode("future".into())
+        CodexError::UnknownHistoryMode
     );
     let future = String::from_utf8(record("v0.160.1/paginated.jsonl"))
         .unwrap()
@@ -454,7 +454,7 @@ fn unsupported_formats_fail_loudly() {
         );
     assert!(matches!(
         read(future.as_bytes()).unwrap_err(),
-        CodexError::Version(_)
+        CodexError::Version
     ));
     let error = read(&record("v0.31.0/pre-envelope.jsonl"))
         .unwrap_err()

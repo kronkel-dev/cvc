@@ -191,10 +191,14 @@ impl Fixture {
 
     fn links_of(&self, thread: &str, key: &str) -> Vec<String> {
         let id = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), key);
+        self.links_of_id(&id.to_string())
+    }
+
+    fn links_of_id(&self, id: &str) -> Vec<String> {
         self.conn()
             .prepare("SELECT git_commit_hash FROM artifact_links WHERE interaction_id=?1")
             .unwrap()
-            .query_map(params![id.as_str()], |row| row.get(0))
+            .query_map(params![id], |row| row.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
@@ -759,4 +763,221 @@ fn the_start_is_the_rollouts_own_start_directory() {
             "{first}"
         );
     }
+}
+
+/// A paginated rollout line at `T0 + seconds`.
+fn record(ordinal: u64, seconds: i64, kind: &str, payload: Value) -> String {
+    let at = chrono::DateTime::from_timestamp(T0 + seconds, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    json!({"timestamp": at, "ordinal": ordinal, "type": kind, "payload": payload}).to_string()
+}
+
+fn item(thread: &str, turn: &str, item: Value) -> Value {
+    json!({"type": "item_completed", "thread_id": thread, "turn_id": turn, "item": item, "completed_at_ms": 0})
+}
+
+fn user(text: &str) -> Value {
+    json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": text, "text_elements": []}]})
+}
+
+fn agent(text: &str) -> Value {
+    json!({"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": text}], "phase": "final_answer"})
+}
+
+/// A thread reverted after its first turn, whose new turn commits, in a
+/// rollout without `token_usage_record`s: the new responses reuse the undone
+/// ones' ordinals, and must not be taken for them.
+#[test]
+fn a_reverted_rollouts_new_responses_are_not_taken_for_the_undone_ones() {
+    let fixture = Fixture::new();
+    let thread = "00000000-0000-7000-8000-00000000c0a1";
+    let worktree = fixture.root.to_str().unwrap().to_owned();
+    let meta = |base: Option<Value>| {
+        let mut payload = json!({"id": thread, "session_id": thread, "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": worktree, "cli_version": "0.160.1", "source": "cli", "history_mode": "paginated"});
+        if let Some(base) = base {
+            payload["history_base"] = base;
+        }
+        record(0, 0, "session_meta", payload)
+    };
+    let kept = vec![
+        record(
+            1,
+            1,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t1"}),
+        ),
+        record(
+            2,
+            1,
+            "turn_context",
+            json!({"turn_id": "t1", "cwd": worktree, "model": "m"}),
+        ),
+        record(3, 2, "event_msg", item(thread, "t1", user("first"))),
+        record(4, 3, "event_msg", item(thread, "t1", agent("one"))),
+        record(
+            5,
+            4,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t1"}),
+        ),
+    ];
+    let mut original = vec![meta(None)];
+    original.extend(kept.iter().cloned());
+    original.extend([
+        record(
+            6,
+            5,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t2"}),
+        ),
+        record(7, 6, "event_msg", item(thread, "t2", user("second"))),
+        record(8, 7, "event_msg", item(thread, "t2", agent("two, undone"))),
+        record(
+            9,
+            8,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t2"}),
+        ),
+    ]);
+    let path = fixture.home.root().join(DAY).join(Fixture::name(thread));
+    fs::write(&path, original.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let before = fixture.rows_of(thread);
+    let undone = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), "ord:8");
+    let stored: i64 = fixture.count(&format!(
+        "SELECT COUNT(*) FROM interactions WHERE id='{undone}'"
+    ));
+    assert_eq!(stored, 1, "the undone response is keyed by its ordinal");
+
+    let commit = fixture.commit(30);
+    let mut reverted = vec![meta(Some(
+        json!({"thread_id": "r0", "end_ordinal_exclusive": 6, "end_byte_offset": 0}),
+    ))];
+    reverted.extend(kept);
+    reverted.extend([
+        record(6, 20, "event_msg", json!({"type": "task_started", "turn_id": "t3"})),
+        record(7, 21, "event_msg", item(thread, "t3", user("again"))),
+        record(8, 25, "response_item", json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "git commit -q -m again"}).to_string(), "call_id": "c1"})),
+        record(9, 31, "response_item", json!({"type": "function_call_output", "call_id": "c1",
+            "output": format!("Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit {commit}.\n")})),
+        record(10, 32, "event_msg", item(thread, "t3", agent("committed"))),
+        record(11, 33, "event_msg", json!({"type": "task_complete", "turn_id": "t3"})),
+    ]);
+    fs::write(&path, reverted.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+    assert!(
+        fixture.rows_of(thread) > before,
+        "the new responses are recorded"
+    );
+    // The committing response is a response of its own, linked to its
+    // commit; the undone one is kept as it was.
+    let digest = ThreadMeta::from_first_line(reverted[0].as_bytes())
+        .unwrap()
+        .file_id
+        .sha256;
+    let committing = derived_interaction_id(
+        HarnessId::Codex,
+        &format!("codex:{thread}"),
+        &format!("ord:{}:8", &digest[..16]),
+    );
+    assert_ne!(committing, undone);
+    assert_eq!(fixture.links_of_id(&committing.to_string()), [commit]);
+    let text: String = fixture
+        .conn()
+        .query_row(
+            "SELECT model_response FROM interactions WHERE id=?1",
+            params![undone.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(text.contains("two, undone"), "{text}");
+}
+
+/// A thread's base rollout and its revert file side by side, with no index:
+/// the revert file is the thread's rollout, and a scan reads it once.
+#[test]
+fn a_revert_file_is_the_threads_rollout_without_an_index() {
+    let fixture = Fixture::new();
+    let reverted = fixture.fixture_text("v0.160.1/reverted.jsonl", "");
+    let (first, _) = super::super::rollout::first_line(reverted.as_bytes()).unwrap();
+    let mut meta: Value = serde_json::from_slice(first).unwrap();
+    let thread = meta["payload"]["id"].as_str().unwrap().to_owned();
+    meta["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_base");
+    let base = reverted.replacen(std::str::from_utf8(first).unwrap(), &meta.to_string(), 1);
+    let day = fixture.home.root().join(DAY);
+    fs::write(day.join(Fixture::name(&thread)), base).unwrap();
+    let revert = day.join(format!(
+        "rollout-2026-01-01T00-00-00-{thread}_00000000-0000-7000-8000-00000000c0ff.jsonl"
+    ));
+    fs::write(&revert, &reverted).unwrap();
+    let found = fixture.home.find_rollout(&thread).unwrap();
+    assert_eq!(found.path, fs::canonicalize(&revert).unwrap());
+    let scanned: Vec<_> = Adapter
+        .scan(&fixture.layout)
+        .unwrap()
+        .into_iter()
+        .filter(|located| located.conversation_id == format!("codex:{thread}"))
+        .collect();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].source.path(), found.path);
+}
+
+/// A legacy rollout migrated to a new first line keeps no position that maps
+/// into the old one: a rescan reads no further back than where its epoch
+/// began, so nothing is recorded again under new keys.
+#[test]
+fn a_rescan_after_a_migration_records_nothing_again() {
+    let fixture = Fixture::new();
+    let legacy = fixture.fixture_text("v0.120.0/legacy.jsonl", "");
+    let (first, _) = super::super::rollout::first_line(legacy.as_bytes()).unwrap();
+    let mut meta: Value = serde_json::from_slice(first).unwrap();
+    let thread = meta["payload"]["id"].as_str().unwrap().to_owned();
+    let path = fixture.home.root().join(DAY).join(Fixture::name(&thread));
+    fs::write(&path, &legacy).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let recorded = fixture.rows_of(&thread);
+    assert!(recorded > 0);
+
+    meta["payload"]["originator"] = json!("migrated-by-a-longer-originator");
+    let migrated = legacy.replacen(std::str::from_utf8(first).unwrap(), &meta.to_string(), 1);
+    fs::write(&path, migrated).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    assert_eq!(fixture.epoch_of(&thread), (1, Some("migrated".to_owned())));
+    assert_eq!(fixture.rows_of(&thread), recorded);
+    fixture.ingest(&path, true).unwrap();
+    assert_eq!(
+        fixture.rows_of(&thread),
+        recorded,
+        "a rescan records nothing again"
+    );
+}
+
+#[test]
+fn a_childs_family_follows_its_parent() {
+    let fixture = Fixture::new();
+    fixture.rollout("v0.160.1/family-root.jsonl", "");
+    let other = "00000000-0000-7000-8000-00000000c0b2";
+    let text = fixture
+        .fixture_text("v0.160.1/family-child.jsonl", "")
+        .replacen(
+            &format!("\"session_id\":\"{ROOT_THREAD}\""),
+            &format!("\"session_id\":\"{other}\""),
+            1,
+        );
+    let child = fixture.home.root().join(DAY).join(Fixture::name(CHILD));
+    fs::write(&child, text).unwrap();
+    write_test_index(&fixture.home, &[], &[(ROOT_THREAD, CHILD)]);
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, located.conversation_id);
+
+    // The same child, of the root's own session: in the root's family.
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, format!("codex:{ROOT_THREAD}"));
 }

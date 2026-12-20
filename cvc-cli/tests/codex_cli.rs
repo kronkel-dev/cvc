@@ -297,3 +297,184 @@ fn user_hooks_touch_only_the_hooks_file() {
     let refused = fixture.cvc(&["harness", "install", "codex", "--scope", "checkout"]);
     assert_eq!(refused.status.code(), Some(1));
 }
+
+/// `uninstall` without `--scope` removes the project's hooks only, and
+/// says that the user's stay; `--scope user` works outside any repository.
+/// A changed entry is said to need Codex's approval again.
+#[test]
+fn uninstall_defaults_to_the_project_and_reaches_the_user_from_anywhere() {
+    let fixture = acknowledged();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    fixture.cvc_ok(&[
+        "harness", "install", "codex", "--scope", "user", "--binary", binary,
+    ]);
+    let other = fixture.temp.path().join("other-cvc");
+    fs::copy(binary, &other).unwrap();
+    let updated = fixture.cvc_ok(&[
+        "harness",
+        "install",
+        "codex",
+        "--binary",
+        other.to_str().unwrap(),
+    ]);
+    assert!(updated.contains("hooks updated"), "{updated}");
+    assert!(
+        updated.contains("approve them again in /hooks"),
+        "{updated}"
+    );
+
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "codex"]);
+    assert!(removed.contains(".codex/hooks.json"), "{removed}");
+    assert!(removed.contains("--scope user"), "{removed}");
+    let user_file = codex_home(&fixture).join("hooks.json");
+    assert!(user_file.exists());
+
+    let outside = fixture.home.join("not-a-repository");
+    fs::create_dir_all(&outside).unwrap();
+    let output = fixture
+        .cvc_command(&["harness", "uninstall", "codex", "--scope", "user"])
+        .current_dir(&outside)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!user_file.exists());
+}
+
+fn linked_worktree(fixture: &Fixture, name: &str) -> PathBuf {
+    let path = fixture.temp.path().join(name);
+    fixture.git(&["worktree", "add", "-q", "-b", name, path.to_str().unwrap()]);
+    fs::canonicalize(path).unwrap()
+}
+
+/// From a linked worktree, the project install writes the main checkout's
+/// hooks file, which Codex reads for linked worktrees too, and the shared
+/// `info/exclude`; nothing goes into the linked worktree.
+#[test]
+fn a_project_install_from_a_linked_worktree_writes_the_main_checkouts_file() {
+    let fixture = acknowledged();
+    let worktree = linked_worktree(&fixture, "wt");
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    let output = fixture
+        .cvc_command(&["harness", "install", "codex", "--binary", binary])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.repo.join(".codex/hooks.json").is_file());
+    assert!(!worktree.join(".codex").exists());
+    let exclude = fs::read_to_string(fixture.repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|line| line == "/.codex/hooks.json"));
+}
+
+/// A session started in the main checkout whose hook runs in a linked
+/// worktree is recorded in the repository and attributed to that worktree.
+#[test]
+fn a_hook_in_a_linked_worktree_is_attributed_to_it() {
+    let fixture = acknowledged();
+    let worktree = linked_worktree(&fixture, "wt");
+    let root = rollout(&fixture, "v0.160.1/paginated.jsonl", PAGINATED);
+    let output = hook(
+        &fixture,
+        serde_json::json!({"session_id": PAGINATED, "transcript_path": root, "cwd": worktree, "hook_event_name": "Stop"}),
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let expected = cvc_core::repository::worktree_origin_fingerprint(&worktree).unwrap();
+    let origins: Vec<Option<String>> = rusqlite::Connection::open(fixture.index_db_path())
+        .unwrap()
+        .prepare("SELECT capture_worktree FROM interactions WHERE capture_source='codex'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!origins.is_empty());
+    assert!(
+        origins
+            .iter()
+            .all(|origin| origin.as_deref() == Some(expected.as_str())),
+        "{origins:?}"
+    );
+}
+
+/// A thread that started in a worktree since removed is passed over by a
+/// scan, which still succeeds.
+#[test]
+fn a_scan_passes_over_a_removed_worktrees_thread() {
+    let fixture = acknowledged();
+    let worktree = linked_worktree(&fixture, "gone");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cvc-core/tests/fixtures/codex/v0.160.1/paginated.jsonl");
+    let text = fs::read_to_string(source)
+        .unwrap()
+        .replace("__WORKTREE__", worktree.to_str().unwrap())
+        .replace("__COMMIT__", "");
+    fs::write(
+        codex_home(&fixture)
+            .join("sessions/2026/01/01")
+            .join(format!("rollout-2026-01-01T00-00-00-{PAGINATED}.jsonl")),
+        text,
+    )
+    .unwrap();
+    fixture.git(&["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+    fixture.cvc_ok(&["ingest", "codex", "--scan"]);
+    assert_eq!(thoughts(&fixture), 0);
+}
+
+/// A repository whose main checkout is bare has no project hooks file: the
+/// install says so, exits 1 and writes nothing.
+#[test]
+fn a_project_install_where_the_main_checkout_is_bare_fails_cleanly() {
+    let fixture = Fixture::new();
+    let bare = fixture.temp.path().join("bare.git");
+    fixture.git(&[
+        "clone",
+        "-q",
+        "--bare",
+        fixture.repo.to_str().unwrap(),
+        bare.to_str().unwrap(),
+    ]);
+    let worktree = fixture.temp.path().join("bare-wt");
+    let output = fixture
+        .command("git")
+        .args([
+            "-C",
+            bare.to_str().unwrap(),
+            "worktree",
+            "add",
+            "-q",
+            worktree.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ok = fixture
+        .cvc_command(&["init"])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+    cvc_core::privacy::acknowledge_capture_channels(
+        &git2::Repository::open(&worktree).unwrap(),
+        &[cvc_core::harness::HarnessId::Codex.channel()],
+    )
+    .unwrap();
+    let output = fixture
+        .cvc_command(&[
+            "harness",
+            "install",
+            "codex",
+            "--binary",
+            env!("CARGO_BIN_EXE_cvc"),
+        ])
+        .current_dir(&worktree)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no main checkout"),
+        "{output:?}"
+    );
+    assert!(!worktree.join(".codex").exists());
+    assert!(!bare.join(".codex").exists());
+}

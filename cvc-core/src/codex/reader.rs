@@ -10,7 +10,9 @@
 //!   back.
 //! * A plain rollout is read in parts: its first line, the `turn_context`
 //!   line the cursor carries the position of, and the window from the
-//!   cursor on. A hook's run never reads a large rollout whole.
+//!   cursor on, so that a hook's run reads it window by window. A
+//!   compressed rollout's first line is decoded alone, as a stream
+//!   ([`first_line`]); placing a cursor walks lines, each bounded.
 //! * Where the cursor was taken on another first line, or no longer lands on
 //!   a line boundary, the rollout was replaced, and the next epoch opens:
 //!   a reverted thread (its new file names the prefix it keeps in
@@ -21,8 +23,8 @@
 //!   (the legacy format) cannot be placed in the new file and resumes at its
 //!   end.
 use super::rollout::{
-    turn_context_offset, CodexError, RolloutWindow, ThreadMeta, WindowParts, MAX_LINE_BYTES,
-    TURN_CONTEXT_CARRY,
+    turn_context_offset, CodexError, Generation, RolloutWindow, ThreadMeta, WindowParts,
+    MAX_LINE_BYTES, TURN_CONTEXT_CARRY,
 };
 use crate::harness::cursor::{EpochReason, JsonlCursor};
 use serde::Deserialize;
@@ -91,31 +93,86 @@ pub fn open_regular(path: &Path) -> Result<fs::File, ReadError> {
 
 /// Every zstd frame of `input`, decoded, up to [`MAX_READ_BYTES`].
 pub fn decode_zstd(input: impl Read) -> Result<Vec<u8>, ReadError> {
+    decode_zstd_within(input, MAX_READ_BYTES)
+}
+
+/// Every zstd frame of `input`, decoded, up to `limit` bytes:
+/// [`ReadError::TooLarge`] beyond it.
+fn decode_zstd_within(input: impl Read, limit: u64) -> Result<Vec<u8>, ReadError> {
     let mut input = io::BufReader::new(input);
     let mut decoded = Vec::new();
     while !input.fill_buf()?.is_empty() {
         let decoder = ruzstd::decoding::StreamingDecoder::new(&mut input)
             .map_err(|_| ReadError::Undecodable)?;
-        let room = MAX_READ_BYTES + 1 - decoded.len() as u64;
+        let room = limit + 1 - decoded.len() as u64;
         decoder
             .take(room)
             .read_to_end(&mut decoded)
             .map_err(|_| ReadError::Undecodable)?;
-        if decoded.len() as u64 > MAX_READ_BYTES {
+        if decoded.len() as u64 > limit {
             return Err(ReadError::TooLarge);
         }
     }
     Ok(decoded)
 }
 
+/// The first line of the rollout at `path`, without its newline, read no
+/// further than it: a compressed rollout is decoded as a stream and only up
+/// to its first newline. A first line longer than [`MAX_LINE_BYTES`], or
+/// not finished, is [`CodexError::Incomplete`].
+pub fn first_line(path: &Path, compressed: bool) -> Result<Vec<u8>, ReadError> {
+    if !compressed {
+        let mut body = Body::open(path, false)?;
+        return Ok(body.line_at(0)?.ok_or(CodexError::Incomplete)?);
+    }
+    let mut input = io::BufReader::new(open_regular(path)?);
+    let mut line = Vec::new();
+    let mut chunk = vec![0u8; CHUNK];
+    while !input.fill_buf()?.is_empty() {
+        let mut decoder = ruzstd::decoding::StreamingDecoder::new(&mut input)
+            .map_err(|_| ReadError::Undecodable)?;
+        loop {
+            let read = decoder
+                .read(&mut chunk)
+                .map_err(|_| ReadError::Undecodable)?;
+            if read == 0 {
+                break;
+            }
+            if let Some(found) = chunk[..read].iter().position(|b| *b == b'\n') {
+                line.extend_from_slice(&chunk[..found]);
+                return if line.len() <= MAX_LINE_BYTES {
+                    Ok(line)
+                } else {
+                    Err(CodexError::Incomplete.into())
+                };
+            }
+            line.extend_from_slice(&chunk[..read]);
+            if line.len() > MAX_LINE_BYTES {
+                return Err(CodexError::Incomplete.into());
+            }
+        }
+    }
+    Err(CodexError::Incomplete.into())
+}
+
 impl Body {
     /// Opens the rollout at `path`.
     pub fn open(path: &Path, compressed: bool) -> Result<Self, ReadError> {
+        Self::open_within(path, compressed, MAX_READ_BYTES)
+    }
+
+    /// Opens the rollout at `path` if it is at most `limit` bytes long
+    /// (decoded): [`ReadError::TooLarge`] otherwise, having decoded no more
+    /// than that.
+    pub fn open_within(path: &Path, compressed: bool, limit: u64) -> Result<Self, ReadError> {
         let file = open_regular(path)?;
         if compressed {
-            return Ok(Body::Memory(decode_zstd(file)?));
+            return Ok(Body::Memory(decode_zstd_within(file, limit)?));
         }
         let len = file.metadata()?.len();
+        if len > limit {
+            return Err(ReadError::TooLarge);
+        }
         Ok(Body::File { file, len })
     }
 
@@ -193,25 +250,56 @@ impl Body {
         Ok(None)
     }
 
+    /// The complete line that ends just before `end` (a line boundary),
+    /// without its newline, when it is within [`MAX_LINE_BYTES`].
+    pub fn line_before(&mut self, end: u64) -> Result<Option<Vec<u8>>, ReadError> {
+        if end == 0 {
+            return Ok(None);
+        }
+        let last = end - 1;
+        let mut start = last;
+        while start > 0 {
+            let from = start.saturating_sub(CHUNK as u64);
+            let chunk = self.range(from, start)?;
+            if let Some(found) = chunk.iter().rposition(|b| *b == b'\n') {
+                start = from + found as u64 + 1;
+                break;
+            }
+            start = from;
+            if last - start > MAX_LINE_BYTES as u64 {
+                return Ok(None);
+            }
+        }
+        if last - start > MAX_LINE_BYTES as u64 {
+            return Ok(None);
+        }
+        Ok(Some(self.range(start, last)?))
+    }
+
     /// The thread's description, from the first line.
     pub fn meta(&mut self) -> Result<(ThreadMeta, Vec<u8>), ReadError> {
         let first = self.line_at(0)?.ok_or(CodexError::Incomplete)?;
         Ok((ThreadMeta::from_first_line(&first)?, first))
     }
 
-    /// Calls `visit` with the offset and bytes of every complete line from
-    /// `from` on, until it returns `false`.
+    /// Calls `visit` with the offset, the length and the bytes of every
+    /// complete line from `from` on, until it returns `false`. A line longer
+    /// than `max_line` is passed without its bytes (`None`), and never held
+    /// whole.
     fn lines_from(
         &mut self,
         from: u64,
-        visit: &mut dyn FnMut(u64, &[u8]) -> bool,
+        max_line: usize,
+        visit: &mut LineVisit<'_>,
     ) -> Result<(), ReadError> {
         let len = self.len();
         match self {
             Body::Memory(bytes) => {
                 let mut at = from as usize;
                 while let Some(found) = bytes[at..].iter().position(|b| *b == b'\n') {
-                    if !visit(at as u64, &bytes[at..at + found]) {
+                    let line = &bytes[at..at + found];
+                    let shown = (line.len() <= max_line).then_some(line);
+                    if !visit(at as u64, found as u64, shown) {
                         break;
                     }
                     at += found + 1;
@@ -222,22 +310,40 @@ impl Body {
                 let mut reader = io::BufReader::new(file.take(len - from.min(len)));
                 let mut at = from;
                 let mut line = Vec::new();
+                let mut length = 0u64;
                 loop {
-                    line.clear();
-                    let read = reader.read_until(b'\n', &mut line)?;
-                    if read == 0 || !line.ends_with(b"\n") {
+                    let buffer = reader.fill_buf()?;
+                    if buffer.is_empty() {
                         break;
                     }
-                    if !visit(at, &line[..line.len() - 1]) {
-                        break;
+                    let (taken, ended) = match buffer.iter().position(|b| *b == b'\n') {
+                        Some(found) => (found, true),
+                        None => (buffer.len(), false),
+                    };
+                    if line.len() + taken <= max_line {
+                        line.extend_from_slice(&buffer[..taken]);
                     }
-                    at += read as u64;
+                    length += taken as u64;
+                    reader.consume(taken + usize::from(ended));
+                    if ended {
+                        let shown = (length as usize <= max_line).then_some(line.as_slice());
+                        if !visit(at, length, shown) {
+                            break;
+                        }
+                        at += length + 1;
+                        line.clear();
+                        length = 0;
+                    }
                 }
             }
         }
         Ok(())
     }
 }
+
+/// What [`Body::lines_from`] calls with each line: its offset, its length
+/// and its bytes (none for a line over the bound); `false` stops the walk.
+type LineVisit<'a> = dyn FnMut(u64, u64, Option<&[u8]>) -> bool + 'a;
 
 /// What one read of a rollout found.
 pub struct RolloutRead {
@@ -262,10 +368,7 @@ pub fn read_window(
     let len = body.len();
     let (resolved, replaced) = resolve(body, &meta, path, from)?;
     let start_cursor = if rescan {
-        let mut start = resolved.at(0);
-        start.last_ordinal = None;
-        start.carry.extra = without_turn_context(start.carry.extra.take());
-        start
+        rescan_start(&resolved)
     } else {
         resolved.clone()
     };
@@ -304,6 +407,37 @@ pub fn read_window(
     })
 }
 
+/// Where a rescan of the rollout `resolved` is in starts: its start, or,
+/// in an epoch opened by placing the cursor by ordinal (a migrated or
+/// rewritten rollout), where that epoch began, since what lies before it
+/// was recorded from the replaced rollout under keys that need not match.
+fn rescan_start(resolved: &JsonlCursor) -> JsonlCursor {
+    let extra = resolved.carry.extra.as_ref();
+    let floor = extra
+        .and_then(|extra| extra.get(EPOCH_FLOOR_CARRY))
+        .and_then(Value::as_u64);
+    let floor_context = extra
+        .and_then(|extra| extra.get(EPOCH_FLOOR_TURN_CONTEXT_CARRY))
+        .and_then(Value::as_u64);
+    let mut start = resolved.at(floor.unwrap_or(0).min(resolved.byte_offset));
+    start.last_ordinal = None;
+    let mut extra = match start.carry.extra.take() {
+        Some(Value::Object(extra)) => extra,
+        _ => Map::new(),
+    };
+    extra.remove(TURN_CONTEXT_CARRY);
+    if let (Some(_), Some(context)) = (floor, floor_context) {
+        extra.insert(TURN_CONTEXT_CARRY.into(), json!(context));
+    }
+    start.carry.extra = (!extra.is_empty()).then_some(Value::Object(extra));
+    start
+}
+
+/// The carry keys that record where an epoch placed by ordinal began, and
+/// the `turn_context` in force there.
+const EPOCH_FLOOR_CARRY: &str = "epoch_floor";
+const EPOCH_FLOOR_TURN_CONTEXT_CARRY: &str = "epoch_floor_turn_context";
+
 /// `from` placed in the rollout `body` now holds, at `path`, and the reason
 /// the next epoch opens if it had to be moved (see the module docs).
 fn resolve(
@@ -321,7 +455,7 @@ fn resolve(
         .as_ref()
         .is_none_or(|known| *known == meta.file_id);
     if same {
-        if on_line_boundary(body, from.byte_offset)? {
+        if on_line_boundary(body, from.byte_offset)? && holds_last_ordinal(body, meta, &from)? {
             return Ok((from, None));
         }
         let placed = by_ordinal(body, meta, &from)?;
@@ -331,7 +465,14 @@ fn resolve(
         from.file_id = Some(meta.file_id.clone());
         from.byte_offset = 0;
         from.last_ordinal = None;
-        from.carry.extra = without_turn_context(from.carry.extra.take());
+        from.carry.extra = without_keys(
+            from.carry.extra.take(),
+            &[
+                TURN_CONTEXT_CARRY,
+                EPOCH_FLOOR_CARRY,
+                EPOCH_FLOOR_TURN_CONTEXT_CARRY,
+            ],
+        );
         return Ok((from, Some(EpochReason::Reverted)));
     }
     let placed = by_ordinal(body, meta, &from)?;
@@ -348,6 +489,31 @@ fn on_line_boundary(body: &mut Body, offset: u64) -> Result<bool, ReadError> {
         return Ok(false);
     }
     Ok(body.range(offset - 1, offset)? == b"\n")
+}
+
+/// Whether the line before `from`'s offset still holds the ordinal the
+/// cursor last read, in a paginated rollout: a rollout rewritten in place
+/// can leave the offset on a line boundary of other records. A cursor
+/// without an ordinal, at the first record, or before a line that is not a
+/// record, is not judged by it.
+fn holds_last_ordinal(
+    body: &mut Body,
+    meta: &ThreadMeta,
+    from: &JsonlCursor,
+) -> Result<bool, ReadError> {
+    let Some(expected) = from.last_ordinal else {
+        return Ok(true);
+    };
+    if meta.generation != Generation::Paginated || from.byte_offset <= meta.first_line_end {
+        return Ok(true);
+    }
+    let Some(line) = body.line_before(from.byte_offset)? else {
+        return Ok(false);
+    };
+    let ordinal = serde_json::from_slice::<Head>(&line)
+        .ok()
+        .and_then(|head| head.ordinal);
+    Ok(ordinal.is_none_or(|ordinal| ordinal == expected))
 }
 
 /// The type and ordinal of a line, and nothing else of it.
@@ -371,36 +537,43 @@ fn by_ordinal(
     let mut start = meta.first_line_end;
     let mut previous_ordinal = None;
     let mut turn_context = None;
-    body.lines_from(meta.first_line_end, &mut |offset, line| {
-        let head: Option<Head> = serde_json::from_slice(line).ok();
-        let ordinal = head.as_ref().and_then(|head| head.ordinal);
-        if let (Some(after), Some(ordinal)) = (after, ordinal) {
-            if ordinal > after {
-                start = offset;
-                return false;
+    body.lines_from(
+        meta.first_line_end,
+        MAX_LINE_BYTES,
+        &mut |offset, length, line| {
+            let head: Option<Head> = line.and_then(|line| serde_json::from_slice(line).ok());
+            let ordinal = head.as_ref().and_then(|head| head.ordinal);
+            if let (Some(after), Some(ordinal)) = (after, ordinal) {
+                if ordinal > after {
+                    start = offset;
+                    return false;
+                }
             }
-        }
-        if head.as_ref().and_then(|head| head.kind.as_deref()) == Some("turn_context") {
-            turn_context = Some(offset);
-        }
-        if ordinal.is_some() {
-            previous_ordinal = ordinal;
-        }
-        start = offset + line.len() as u64 + 1;
-        true
-    })?;
+            if head.as_ref().and_then(|head| head.kind.as_deref()) == Some("turn_context") {
+                turn_context = Some(offset);
+            }
+            if ordinal.is_some() {
+                previous_ordinal = ordinal;
+            }
+            start = offset + length + 1;
+            true
+        },
+    )?;
     let mut extra = match from.carry.extra.clone() {
         Some(Value::Object(extra)) => extra,
         _ => Map::new(),
     };
+    extra.remove(EPOCH_FLOOR_TURN_CONTEXT_CARRY);
     match turn_context {
         Some(offset) => {
             extra.insert(TURN_CONTEXT_CARRY.into(), json!(offset));
+            extra.insert(EPOCH_FLOOR_TURN_CONTEXT_CARRY.into(), json!(offset));
         }
         None => {
             extra.remove(TURN_CONTEXT_CARRY);
         }
     }
+    extra.insert(EPOCH_FLOOR_CARRY.into(), json!(start));
     let mut placed = from.at(start);
     placed.file_id = Some(meta.file_id.clone());
     placed.last_ordinal = previous_ordinal.or(after);
@@ -408,10 +581,12 @@ fn by_ordinal(
     Ok(placed)
 }
 
-fn without_turn_context(extra: Option<Value>) -> Option<Value> {
+fn without_keys(extra: Option<Value>, keys: &[&str]) -> Option<Value> {
     match extra {
         Some(Value::Object(mut extra)) => {
-            extra.remove(TURN_CONTEXT_CARRY);
+            for key in keys {
+                extra.remove(*key);
+            }
             (!extra.is_empty()).then_some(Value::Object(extra))
         }
         other => other,
@@ -611,6 +786,89 @@ mod tests {
         assert_eq!(read.replaced, Some(EpochReason::Rewritten));
         assert!(read.window.lines.is_empty());
         assert_eq!(read.trusted.byte_offset, cut.len() as u64);
+    }
+
+    /// A rollout rewritten in place under the same first line, where the
+    /// cursor's offset still lands on a line boundary: the line before it no
+    /// longer holds the cursor's last ordinal, and the cursor is placed by
+    /// ordinal.
+    #[test]
+    fn a_rewrite_that_keeps_the_line_boundary_is_placed_by_ordinal() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let first = meta_line("t", json!({}));
+        let original = rollout(&first, &[1, 2, 3, 4, 5].map(|n| line(n, "event_msg")));
+        let path = written(&temp, "r.jsonl", &original);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &JsonlCursor::start("r"), None, false).unwrap();
+        let mut cursor = JsonlCursor::start("r").at(read.window.lines[4].offset);
+        cursor.file_id = Some(read.window.meta.file_id.clone());
+        cursor.last_ordinal = Some(3);
+
+        let rewritten = rollout(&first, &[1, 2, 5, 6, 7].map(|n| line(n, "event_msg")));
+        assert_eq!(rewritten.len(), original.len());
+        let path = written(&temp, "r.jsonl", &rewritten);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &cursor, None, false).unwrap();
+        assert_eq!(read.replaced, Some(EpochReason::Rewritten));
+        assert_eq!(read.window.lines[0].ordinal, Some(5));
+
+        // Unchanged: read on from the cursor, in the same epoch.
+        let path = written(&temp, "r.jsonl", &original);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &cursor, None, false).unwrap();
+        assert_eq!(read.replaced, None);
+        assert_eq!(read.window.lines[0].ordinal, Some(4));
+    }
+
+    /// Lines are walked with a bound: a longer one is passed by its length
+    /// only, and the offsets after it stay right; on a compressed rollout and
+    /// a plain one alike. A compressed rollout's first line is read without
+    /// decoding the rest.
+    #[test]
+    fn lines_are_walked_within_a_bound() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let text = format!(
+            "{}\nshort\n{}\nend\n",
+            meta_line("t", json!({})),
+            "x".repeat(300)
+        );
+        let plain = written(&temp, "r.jsonl", text.as_bytes());
+        let packed = written(
+            &temp,
+            "r.jsonl.zst",
+            &ruzstd::encoding::compress_to_vec(
+                text.as_bytes(),
+                ruzstd::encoding::CompressionLevel::Fastest,
+            ),
+        );
+        for mut body in [
+            Body::open(&plain, false).unwrap(),
+            Body::open(&packed, true).unwrap(),
+        ] {
+            let mut seen = Vec::new();
+            body.lines_from(0, 100, &mut |offset, length, line| {
+                seen.push((offset, length, line.map(|line| line.to_vec())));
+                true
+            })
+            .unwrap();
+            assert_eq!(seen.len(), 4);
+            assert_eq!(seen[2].1, 300);
+            assert_eq!(seen[2].2, None);
+            assert_eq!(seen[3].2.as_deref(), Some(&b"end"[..]));
+            assert_eq!(seen[3].0, text.find("end").unwrap() as u64);
+        }
+        let first = meta_line("t", json!({}));
+        assert_eq!(first_line(&packed, true).unwrap(), first.as_bytes());
+        assert_eq!(first_line(&plain, false).unwrap(), first.as_bytes());
+        // A rollout over a bound is refused before it is decoded whole.
+        assert!(matches!(
+            Body::open_within(&packed, true, 64),
+            Err(ReadError::TooLarge)
+        ));
+        assert!(matches!(
+            Body::open_within(&plain, false, 64),
+            Err(ReadError::TooLarge)
+        ));
     }
 
     #[cfg(unix)]

@@ -733,30 +733,51 @@ impl AdapterVisitor for Uninstall {
     type Output = Result<()>;
 
     fn visit<A: HarnessAdapter>(self, adapter: &A) -> Result<()> {
-        if let Some(scope) = self.scope {
-            chosen_scope(adapter, Some(scope))?;
-        }
+        // Without `--scope`, the harness's first scope: never the user's
+        // hooks, which run in every repository.
+        let scope = chosen_scope(adapter, self.scope)?;
         if A::ID == HarnessId::ClaudeCode {
             return uninstall_claude_code();
         }
-        let layout = discover_initialized()?;
-        let context = InstallContext { layout: &layout };
-        let installed: Vec<InstallScope> = adapter
-            .status(&context)?
-            .installed
-            .into_iter()
-            .filter(|scope| self.scope.is_none_or(|wanted| wanted == *scope))
-            .collect();
-        if installed.is_empty() {
-            println!("No CVC {} hooks are installed here", A::ID.display());
-        }
-        for scope in installed {
-            let outcome = adapter.uninstall(&context, scope)?;
+        let removed = |outcome: &cvc_core::harness::adapter::UninstallOutcome| {
             println!(
                 "Removed {} CVC hook entr{} from {}",
                 outcome.removed,
                 if outcome.removed == 1 { "y" } else { "ies" },
                 printable_path(&outcome.location)
+            );
+        };
+        if let Some(outcome) = adapter.uninstall_without_repository(scope) {
+            let outcome = outcome?;
+            if outcome.removed == 0 {
+                println!(
+                    "No CVC {} hooks are installed for {}",
+                    A::ID.display(),
+                    scope_name(scope)
+                );
+            } else {
+                removed(&outcome);
+            }
+            return Ok(());
+        }
+        let layout = discover_initialized()?;
+        let context = InstallContext { layout: &layout };
+        let installed = adapter.status(&context)?.installed;
+        if installed.contains(&scope) {
+            removed(&adapter.uninstall(&context, scope)?);
+        } else {
+            println!(
+                "No CVC {} hooks are installed for {}",
+                A::ID.display(),
+                scope_name(scope)
+            );
+        }
+        for other in installed.into_iter().filter(|other| *other != scope) {
+            println!(
+                "  the hooks installed for {} stay; `cvc harness uninstall {} --scope {}` removes them",
+                scope_name(other),
+                A::ID.name(),
+                scope_arg(other)
             );
         }
         Ok(())
