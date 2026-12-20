@@ -93,7 +93,7 @@ To stop, run `cvc harness uninstall claude-code`. It removes this checkout's hoo
 
 ### Capture Codex sessions
 
-CVC records Codex sessions (the CLI, `codex exec`, the IDE extension and the desktop app, which all write the same local records) from the rollouts Codex writes under `~/.codex`, through Codex's own lifecycle hooks, with no cooperation from the model. Subagents are recorded as their own conversations (`codex:<thread id>`), nested under their parent in `cvc conversations`, and the commits a session makes are linked from its own record.
+CVC records Codex sessions (the CLI, `codex exec`, the IDE extension and the desktop app, which all write the same local records) from the rollouts Codex writes under `~/.codex`, through Codex's own lifecycle hooks, with no cooperation from the model. Subagents are recorded as their own conversations (`codex:<thread id>`), nested under their parent in `cvc conversations`, and the commits a session makes can be linked when the session's own record names them.
 
 1. `cvc init`, if this repository has no CVC store yet.
 2. `cvc privacy acknowledge-capture`. An acknowledgement given by an older cvc does not cover Codex: run it again with this one, which lists Codex in what it covers.
