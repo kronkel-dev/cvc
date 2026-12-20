@@ -696,7 +696,10 @@ fn run<A: HarnessAdapter>(
     let left_unread = cut_short || (replays && failure.is_some());
     let rescue_skipped = uncovered || (due && left_unread);
     let rescued = if due && !rescue_skipped {
-        Some(rescue(&run, A::ID, &family, &commit_bearing, replay))
+        Some(match adapter.undone(store, &family) {
+            Ok(undone) => rescue(&run, A::ID, &family, &commit_bearing, replay, &undone),
+            Err(error) => Err(EngineError::Adapter(error)),
+        })
     } else {
         None
     };
@@ -767,6 +770,7 @@ fn rescue<E: std::error::Error + Send + Sync + 'static>(
     family: &Family,
     commit_bearing: &[CommitBearingResponse],
     replay: bool,
+    undone: &[family::UndoneSpan],
 ) -> Result<(FamilyLinks, usize), EngineError<E>> {
     let repo = run.layout.repository();
     // On the gated path every stored commit takes part: replayed when this
@@ -811,6 +815,7 @@ fn rescue<E: std::error::Error + Send + Sync + 'static>(
         linked_by.as_deref(),
         // Claude Code's 0.7.x-compatible entry points keep 0.7.x's rule.
         run.consent == Consent::Covered,
+        undone,
     )?;
     Ok((rescued.links, elsewhere + rescued.unreachable))
 }

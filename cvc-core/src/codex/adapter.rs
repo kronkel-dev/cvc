@@ -35,7 +35,7 @@ use crate::harness::adapter::{
     UninstallOutcome,
 };
 use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, PlanInput};
-use crate::harness::cursor::JsonlCursor;
+use crate::harness::cursor::{CursorCodec, JsonlCursor};
 use crate::harness::drift::DriftRule;
 use crate::harness::family::Family;
 use crate::harness::HarnessId;
@@ -89,8 +89,8 @@ pub enum CodexIngestError {
     ThreadChanged(PathBuf),
     #[error("no rollout of Codex thread {0} was found")]
     NotFound(String),
-    #[error("{0:?} is not a Codex thread id")]
-    InvalidThread(String),
+    #[error("a Codex thread id is not one cvc can record")]
+    InvalidThread,
     #[error("--session does not name the thread whose rollout this is")]
     SessionMismatch,
     #[error("{0} is not supported for Codex")]
@@ -148,7 +148,7 @@ fn home() -> Result<CodexHome, CodexIngestError> {
 fn conversation(thread: &str) -> Result<String, CodexIngestError> {
     HarnessId::Codex
         .conversation_id(thread)
-        .map_err(|_| CodexIngestError::InvalidThread(thread.to_owned()))
+        .map_err(|_| CodexIngestError::InvalidThread)
 }
 
 /// The thread a Codex conversation id names.
@@ -313,6 +313,15 @@ fn in_repository(directory: Option<&Path>, layout: &RepositoryLayout) -> bool {
     let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     RepositoryLayout::discover(directory)
         .is_ok_and(|found| canonical(found.common_git_dir()) == canonical(layout.common_git_dir()))
+}
+
+#[cfg(test)]
+#[test]
+fn an_invalid_thread_id_is_not_quoted() {
+    let error = conversation("a:agent-secret-marker")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("secret-marker"), "{error}");
 }
 
 impl Adapter {
@@ -567,7 +576,7 @@ impl RecordSource for Adapter {
     ) -> Result<Located<Source>, CodexIngestError> {
         let thread = thread_of(id).unwrap_or(id);
         if !is_safe_identifier(thread) {
-            return Err(CodexIngestError::InvalidThread(id.to_owned()));
+            return Err(CodexIngestError::InvalidThread);
         }
         let home = home()?;
         let index = Index::open(&home);
@@ -689,6 +698,16 @@ impl RecordSource for Adapter {
 
     /// The root's recorded subagents, recursively; the children Codex's
     /// index records for it; and the child a `SubagentStop` named.
+    /// Undone responses are never linked: the spans a revert undid, from
+    /// the family's cursors.
+    fn undone(
+        &self,
+        store: &CvcStore,
+        family: &Family,
+    ) -> Result<Vec<crate::harness::family::UndoneSpan>, CodexIngestError> {
+        Ok(undone_spans(store, family)?)
+    }
+
     fn family(
         &self,
         root: &Located<Source>,
@@ -781,6 +800,31 @@ impl RecordSource for Adapter {
         }
         Ok(FamilyRead { family, members })
     }
+}
+
+/// The spans in which `family`'s threads had responses undone by a revert,
+/// from their stored cursors.
+fn undone_spans(
+    store: &CvcStore,
+    family: &Family,
+) -> Result<Vec<crate::harness::family::UndoneSpan>, DbError> {
+    let mut spans = Vec::new();
+    for conversation_id in std::iter::once(family.root()).chain(family.members()) {
+        let Some(stored) = store.harness_cursor(HarnessId::Codex, conversation_id)? else {
+            continue;
+        };
+        let Ok(cursor) = JsonlCursor::decode_stored(&stored) else {
+            continue;
+        };
+        for (from, to) in reader::undone_spans_of(&cursor) {
+            spans.push(crate::harness::family::UndoneSpan {
+                conversation_id: conversation_id.to_owned(),
+                from,
+                to,
+            });
+        }
+    }
+    Ok(spans)
 }
 
 impl Planner for Adapter {

@@ -246,6 +246,7 @@ pub fn link_family_commits(
         &[],
         linked_by,
         false,
+        &[],
     )
     .map(|rescued| rescued.links)
 }
@@ -264,6 +265,22 @@ pub struct ReplayedCommit {
     pub replay: bool,
 }
 
+/// A span of time in which a conversation's responses were undone by the
+/// agent (Codex: a revert): no rescue links a response of that conversation
+/// made in it. Seconds, both ends inclusive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoneSpan {
+    pub conversation_id: String,
+    pub from: i64,
+    pub to: i64,
+}
+
+impl UndoneSpan {
+    fn covers(&self, conversation_id: &str, timestamp: i64) -> bool {
+        self.conversation_id == conversation_id && (self.from..=self.to).contains(&timestamp)
+    }
+}
+
 /// What a rescue did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rescued {
@@ -277,6 +294,7 @@ pub(crate) struct Rescued {
 /// `replayed` evidence, all of it reported in this worktree (see the module
 /// docs). A commit both name is this run's. With `reached_only`, the
 /// commits this run read are held to the replayed ones' reachability.
+/// Undone responses are never linked: no response in `undone` is claimed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
@@ -287,6 +305,7 @@ pub(crate) fn link_family_evidence(
     replayed: &[ReplayedCommit],
     linked_by: Option<&str>,
     reached_only: bool,
+    undone: &[UndoneSpan],
 ) -> Result<Rescued, DbError> {
     if responses.is_empty() && replayed.is_empty() {
         return Ok(Rescued::default());
@@ -369,6 +388,11 @@ pub(crate) fn link_family_evidence(
         family.claimed_source(),
         &conversations,
     )?;
+    floating.retain(|response| {
+        !undone
+            .iter()
+            .any(|span| span.covers(&response.conversation_id, response.timestamp))
+    });
     floating.sort_by_key(|response| response.timestamp);
     let Some(oldest) = floating.first().map(|response| response.timestamp) else {
         // Nothing is left to claim.

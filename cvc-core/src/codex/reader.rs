@@ -456,6 +456,7 @@ fn resolve(
         .is_none_or(|known| *known == meta.file_id);
     if same {
         if on_line_boundary(body, from.byte_offset)? && holds_last_ordinal(body, meta, &from)? {
+            close_undone_span(body, meta, &mut from)?;
             return Ok((from, None));
         }
         let placed = by_ordinal(body, meta, &from)?;
@@ -473,6 +474,7 @@ fn resolve(
                 EPOCH_FLOOR_TURN_CONTEXT_CARRY,
             ],
         );
+        open_undone_span(body, meta, &mut from)?;
         return Ok((from, Some(EpochReason::Reverted)));
     }
     let placed = by_ordinal(body, meta, &from)?;
@@ -522,6 +524,151 @@ struct Head {
     #[serde(rename = "type")]
     kind: Option<String>,
     ordinal: Option<u64>,
+    timestamp: Option<String>,
+}
+
+impl Head {
+    /// The line's time, in whole seconds.
+    fn seconds(&self) -> Option<i64> {
+        let raw = self.timestamp.as_deref()?;
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|time| time.timestamp())
+    }
+}
+
+/// The carry key of the times, in seconds, in which the thread's responses
+/// were undone by a revert: `[from, to, from, to, ...]` (flat, within the
+/// cursor state's nesting limit), both inclusive, `to` null
+/// while the reverted rollout has no record of its own yet. No rescue links
+/// a response of the thread made in one of them (see
+/// [`undone_spans_of`]).
+pub const UNDONE_CARRY: &str = "undone";
+/// The most spans kept: past it, the oldest two are merged, widening what is
+/// never linked rather than narrowing it.
+const MAX_UNDONE_SPANS: usize = 16;
+
+/// Where a reverted rollout's undone history lies in time: from the last
+/// record it kept (inclusive) to its first record of its own (inclusive),
+/// `None` for that end while it has none. The thread's responses the revert
+/// undid were made in between.
+fn undone_span(body: &mut Body, meta: &ThreadMeta) -> Result<(i64, Option<i64>), ReadError> {
+    let Some(base) = &meta.history_base else {
+        return Ok((i64::MIN, None));
+    };
+    let mut kept = meta.timestamp.map(|time| time.timestamp());
+    let mut own = None;
+    body.lines_from(
+        meta.first_line_end,
+        MAX_LINE_BYTES,
+        &mut |offset, _, line| {
+            let Some(head) = line.and_then(|line| serde_json::from_slice::<Head>(line).ok()) else {
+                return true;
+            };
+            let inherited = match head.ordinal {
+                Some(ordinal) => ordinal < base.end_ordinal_exclusive,
+                None => offset < base.end_byte_offset,
+            };
+            if inherited {
+                if let Some(seconds) = head.seconds() {
+                    kept = Some(kept.map_or(seconds, |known| known.max(seconds)));
+                }
+                true
+            } else {
+                own = head.seconds();
+                false
+            }
+        },
+    )?;
+    Ok((kept.unwrap_or(i64::MIN), own))
+}
+
+fn undone_spans(extra: &Map<String, Value>) -> Vec<(i64, Option<i64>)> {
+    extra
+        .get(UNDONE_CARRY)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flat_map(|flat| flat.chunks(2))
+        .filter_map(|span| match span {
+            [from, to] => Some((from.as_i64()?, to.as_i64())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn set_undone_spans(cursor: &mut JsonlCursor, mut spans: Vec<(i64, Option<i64>)>) {
+    while spans.len() > MAX_UNDONE_SPANS {
+        let (a, b) = (spans.remove(0), spans.remove(0));
+        let to = match (a.1, b.1) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            _ => None,
+        };
+        spans.insert(0, (a.0.min(b.0), to));
+    }
+    let mut extra = match cursor.carry.extra.take() {
+        Some(Value::Object(extra)) => extra,
+        _ => Map::new(),
+    };
+    extra.insert(
+        UNDONE_CARRY.into(),
+        Value::Array(
+            spans
+                .into_iter()
+                .flat_map(|(from, to)| [json!(from), json!(to)])
+                .collect(),
+        ),
+    );
+    cursor.carry.extra = Some(Value::Object(extra));
+}
+
+/// Records, on the cursor of a rollout that reverted the thread, when the
+/// responses it undid were made.
+fn open_undone_span(
+    body: &mut Body,
+    meta: &ThreadMeta,
+    cursor: &mut JsonlCursor,
+) -> Result<(), ReadError> {
+    let span = undone_span(body, meta)?;
+    let mut spans = match &cursor.carry.extra {
+        Some(Value::Object(extra)) => undone_spans(extra),
+        _ => Vec::new(),
+    };
+    spans.push(span);
+    set_undone_spans(cursor, spans);
+    Ok(())
+}
+
+/// Closes the cursor's last undone span once the reverted rollout has a
+/// record of its own.
+fn close_undone_span(
+    body: &mut Body,
+    meta: &ThreadMeta,
+    cursor: &mut JsonlCursor,
+) -> Result<(), ReadError> {
+    let mut spans = match &cursor.carry.extra {
+        Some(Value::Object(extra)) => undone_spans(extra),
+        _ => return Ok(()),
+    };
+    if !spans.last().is_some_and(|(_, to)| to.is_none()) || meta.history_base.is_none() {
+        return Ok(());
+    }
+    let (_, own) = undone_span(body, meta)?;
+    if let (Some(own), Some(last)) = (own, spans.last_mut()) {
+        last.1 = Some(own);
+        set_undone_spans(cursor, spans);
+    }
+    Ok(())
+}
+
+/// The undone spans a stored cursor's carry holds, `to` open as `i64::MAX`.
+pub fn undone_spans_of(cursor: &JsonlCursor) -> Vec<(i64, i64)> {
+    match &cursor.carry.extra {
+        Some(Value::Object(extra)) => undone_spans(extra)
+            .into_iter()
+            .map(|(from, to)| (from, to.unwrap_or(i64::MAX)))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `from` placed in `body` by ordinal: at the first line whose ordinal is

@@ -981,3 +981,104 @@ fn a_childs_family_follows_its_parent() {
     let located = Adapter.admit_file(&child, None).unwrap();
     assert_eq!(located.family_root, format!("codex:{ROOT_THREAD}"));
 }
+
+/// Undone responses are never linked: a commit made after a revert links
+/// the responses after the revert that led to it, and none of those the
+/// revert undid, although they stay stored and floating.
+#[test]
+fn undone_responses_are_never_linked() {
+    let fixture = Fixture::new();
+    let thread = "00000000-0000-7000-8000-00000000c0a2";
+    let worktree = fixture.root.to_str().unwrap().to_owned();
+    let meta = |base: Option<Value>| {
+        let mut payload = json!({"id": thread, "session_id": thread, "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": worktree, "cli_version": "0.160.1", "source": "cli", "history_mode": "paginated"});
+        if let Some(base) = base {
+            payload["history_base"] = base;
+        }
+        record(0, 0, "session_meta", payload)
+    };
+    let kept = vec![
+        record(
+            1,
+            1,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t1"}),
+        ),
+        record(
+            2,
+            1,
+            "turn_context",
+            json!({"turn_id": "t1", "cwd": worktree, "model": "m"}),
+        ),
+        record(3, 2, "event_msg", item(thread, "t1", user("first"))),
+    ];
+    let mut original = vec![meta(None)];
+    original.extend(kept.iter().cloned());
+    original.extend([
+        record(4, 3, "event_msg", item(thread, "t1", agent("one, undone"))),
+        record(
+            5,
+            4,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t1"}),
+        ),
+    ]);
+    let path = fixture.home.root().join(DAY).join(Fixture::name(thread));
+    fs::write(&path, original.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let undone = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), "ord:4");
+    assert_eq!(
+        fixture.count(&format!(
+            "SELECT COUNT(*) FROM interactions WHERE id='{undone}'"
+        )),
+        1
+    );
+
+    let commit = fixture.commit(30);
+    let mut reverted = vec![meta(Some(
+        json!({"thread_id": "r0", "end_ordinal_exclusive": 4, "end_byte_offset": 0}),
+    ))];
+    reverted.extend(kept);
+    reverted.extend([
+        record(4, 20, "event_msg", json!({"type": "task_started", "turn_id": "t2"})),
+        record(5, 21, "event_msg", item(thread, "t2", user("again"))),
+        record(6, 25, "response_item", json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "git commit -q -m again"}).to_string(), "call_id": "c1"})),
+        record(7, 31, "response_item", json!({"type": "function_call_output", "call_id": "c1",
+            "output": format!("Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit {commit}.\n")})),
+        record(8, 32, "event_msg", item(thread, "t2", agent("committed"))),
+        record(9, 33, "event_msg", json!({"type": "task_complete", "turn_id": "t2"})),
+    ]);
+    fs::write(&path, reverted.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+
+    let digest = ThreadMeta::from_first_line(reverted[0].as_bytes())
+        .unwrap()
+        .file_id
+        .sha256;
+    let committing = derived_interaction_id(
+        HarnessId::Codex,
+        &format!("codex:{thread}"),
+        &format!("ord:{}:6", &digest[..16]),
+    );
+    let linked: Vec<String> = fixture
+        .conn()
+        .prepare("SELECT interaction_id FROM artifact_links WHERE git_commit_hash=?1")
+        .unwrap()
+        .query_map(params![commit], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(linked, [committing.to_string()]);
+    assert!(fixture.links_of_id(&undone.to_string()).is_empty());
+    // Stored, and floating; and a later run links it to nothing either.
+    assert_eq!(
+        fixture.count(&format!(
+            "SELECT COUNT(*) FROM interactions WHERE id='{undone}'"
+        )),
+        1
+    );
+    fixture.ingest(&path, true).unwrap();
+    assert!(fixture.links_of_id(&undone.to_string()).is_empty());
+}

@@ -534,6 +534,17 @@ pub trait RecordSource {
         })
     }
 
+    /// Times in which the agent undid responses of `family`'s conversations
+    /// (Codex: a revert). Undone responses are never linked: the family's
+    /// rescue claims none made in one. The default has none.
+    fn undone(
+        &self,
+        _store: &CvcStore,
+        _family: &Family,
+    ) -> Result<Vec<crate::harness::family::UndoneSpan>, Self::Error> {
+        Ok(Vec::new())
+    }
+
     /// Claude Code only: the 0.7.x row `cursor` stands for.
     fn legacy_cursor(&self, _cursor: &Self::Cursor) -> Option<LegacyCursor> {
         None

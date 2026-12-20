@@ -59,35 +59,56 @@ mod tests {
         entries
     }
 
-    fn read(path: &Path) -> Option<String> {
+    fn count(path: &Path) -> Option<i64> {
         let reader = open_read_only(path)?;
         reader
-            .query_row("SELECT x FROM t LIMIT 1", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
             .ok()
+    }
+
+    /// A database whose second row is only in its write-ahead log.
+    fn with_logged_row(dir: &Path) -> (PathBuf, Connection) {
+        let path = dir.join("state.sqlite");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('a');
+                 PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO t VALUES ('b');",
+            )
+            .unwrap();
+        assert!(dir.join("state.sqlite-wal").exists());
+        assert!(dir.join("state.sqlite-shm").exists());
+        (path, writer)
     }
 
     #[test]
     fn rollout_path_checks_hold_for_the_index() {
+        // With the writer open: the database file alone is read.
         let temp = tempfile::TempDir::new().unwrap();
-        let path = temp.path().join("state.sqlite");
-        let writer = Connection::open(&path).unwrap();
-        writer
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('a');
-                 PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO t VALUES ('b');",
-            )
-            .unwrap();
-        assert!(temp.path().join("state.sqlite-wal").exists());
+        let (path, writer) = with_logged_row(temp.path());
         let before = state(temp.path());
-        assert_eq!(read(&path).as_deref(), Some("a"));
+        assert_eq!(count(&path), Some(1));
         let reader = open_read_only(&path).unwrap();
         assert!(reader.execute("INSERT INTO t VALUES ('c')", []).is_err());
         drop(reader);
         assert_eq!(state(temp.path()), before, "with the writer open");
 
+        // Left behind by a writer that stopped without a checkpoint, and no
+        // writer open: the same.
+        let crashed = tempfile::TempDir::new().unwrap();
+        for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-shm"] {
+            fs::copy(temp.path().join(name), crashed.path().join(name)).unwrap();
+        }
         drop(writer);
+        let path = crashed.path().join("state.sqlite");
+        let before = state(crashed.path());
+        assert_eq!(count(&path), Some(1));
+        assert_eq!(state(crashed.path()), before, "after a crash");
+
+        // With the writer closed, its log checkpointed and gone.
         let before = state(temp.path());
-        assert!(read(&path).is_some());
+        assert_eq!(count(&temp.path().join("state.sqlite")), Some(2));
         assert_eq!(state(temp.path()), before, "with the writer closed");
         assert!(open_read_only(&temp.path().join("absent.sqlite")).is_none());
     }
