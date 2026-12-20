@@ -4,7 +4,7 @@
 
 Imported evidence preserves substantive text. For deterministic output only, CRLF is normalized to LF, trailing spaces and tabs are removed from each line, and each evidence text has exactly one terminal newline.
 
-Coverage: 268 Rust packages; 20 production npm packages; 154 unique evidence texts.
+Coverage: 268 Rust packages; 21 production npm packages; 155 unique evidence texts.
 
 ## Package inventory
 
@@ -278,6 +278,7 @@ Coverage: 268 Rust packages; 20 production npm packages; 154 unique evidence tex
 | Rust | zerovec@0.11.5 | Unicode-3.0 | https&#58;//github.com/unicode-org/icu4x |
 | Rust | zerovec-derive@0.11.2 | Unicode-3.0 | https&#58;//github.com/unicode-org/icu4x |
 | Rust | zmij@1.0.21 | MIT | https&#58;//github.com/dtolnay/zmij |
+| npm &#40;production VSIX&#41; | @isaacs/nonrecursive-glob-match@1.1.9 | BlueOak-1.0.0 | git+https&#58;//github.com/isaacs/nonrecursive-glob-match.git |
 | npm &#40;production VSIX&#41; | @microsoft/fast-element@1.14.0 | MIT | git+https&#58;//github.com/Microsoft/fast.git |
 | npm &#40;production VSIX&#41; | @microsoft/fast-foundation@2.50.0 | MIT | git+https&#58;//github.com/Microsoft/fast.git |
 | npm &#40;production VSIX&#41; | @microsoft/fast-react-wrapper@0.3.25 | MIT | git+https&#58;//github.com/Microsoft/fast.git |
@@ -287,7 +288,7 @@ Coverage: 268 Rust packages; 20 production npm packages; 154 unique evidence tex
 | npm &#40;production VSIX&#41; | brace-expansion@5.0.12 | MIT | git+https&#58;//github.com/juliangruber/brace-expansion.git |
 | npm &#40;production VSIX&#41; | exenv-es6@1.1.1 | MIT | git+https&#58;//github.com/chrisdholt/exenv-es6.git |
 | npm &#40;production VSIX&#41; | marked@12.0.2 | MIT | https&#58;//marked.js.org |
-| npm &#40;production VSIX&#41; | minimatch@10.2.6 | BlueOak-1.0.0 | git@github.com&#58;isaacs/minimatch |
+| npm &#40;production VSIX&#41; | minimatch@11.0.19 | BlueOak-1.0.0 | git+ssh&#58;//git@github.com/isaacs/minimatch.git |
 | npm &#40;production VSIX&#41; | react@19.2.3 | MIT | https&#58;//github.com/facebook/react.git |
 | npm &#40;production VSIX&#41; | semver@7.8.5 | ISC | git+https&#58;//github.com/npm/node-semver.git |
 | npm &#40;production VSIX&#41; | tabbable@5.3.3 | MIT | git+https&#58;//github.com/focus-trap/tabbable.git |
@@ -2645,7 +2646,7 @@ SOFTWARE.
 ### Evidence SHA-256: 2c7c5d22ed5a8ee968c64757710979afcd77438c48b4a265b94e615babd8a901
 
 Exact package/file provenance:
-- npm &#40;production VSIX&#41;&#58; minimatch@10.2.6 — BlueOak-1.0.0 — LICENSE.md
+- npm &#40;production VSIX&#41;&#58; minimatch@11.0.19 — BlueOak-1.0.0 — LICENSE.md
 
 ```text
 # Blue Oak Model License
@@ -5463,6 +5464,70 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+```
+
+### Evidence SHA-256: 8a1af140fdfbf5afd3df27f7e662f989c5b963a300020dfafce42033cae9e004
+
+Exact package/file provenance:
+- npm &#40;production VSIX&#41;&#58; @isaacs/nonrecursive-glob-match@1.1.9 — BlueOak-1.0.0 — LICENSE.md
+
+```text
+# Blue Oak Model License
+
+Version 1.0.0
+
+## Purpose
+
+This license gives everyone as much permission to work with
+this software as possible, while protecting contributors
+from liability.
+
+## Acceptance
+
+In order to receive this license, you must agree to its
+rules.  The rules of this license are both obligations
+under that agreement and conditions to your license.
+You must not do anything with this software that triggers
+a rule that you cannot or will not follow.
+
+## Copyright
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe that contributor's
+copyright in it.
+
+## Notices
+
+You must ensure that everyone who gets a copy of
+any part of this software from you, with or without
+changes, also gets the text of this license or a link to
+<https://blueoakcouncil.org/license/1.0.0>.
+
+## Excuse
+
+If anyone notifies you in writing that you have not
+complied with [Notices](#notices), you can keep your
+license by taking all practical steps to comply within 30
+days after the notice.  If you do not do so, your license
+ends immediately.
+
+## Patent
+
+Each contributor licenses you to do everything with this
+software that would otherwise infringe any patent claims
+they can license or become able to license.
+
+## Reliability
+
+No contributor can revoke this license.
+
+## No Liability
+
+***As far as the law allows, this software comes as is,
+without any warranty or condition, and no contributor
+will be liable to anyone for any damages related to this
+software or this license, under any kind of legal claim.***
 
 ```
 
