@@ -12,6 +12,7 @@ CVC records only data exposed or supplied by its integrations. It does not retri
 - `cvc-lsp`: the language server used by editor integrations.
 - `cvc-plugin`: VS Code extension for the supported local VS Code chat-session workflow.
 - `.claude-plugin/` and `plugins/claude-code`: the `volute` Claude Code plugin marketplace and its `cvc` Claude Code plugin, which installs the Claude Code capture hooks (a different thing from the VS Code extension above; see [Capture Claude Code sessions](#capture-claude-code-sessions)).
+- `skills/cvc`: an [Agent Skill](#agent-skill) that teaches agents which load skills when and how to use CVC.
 - `cvc-reviewer`: client-side React reviewer for GitHub-hosted CVC data.
 - `npm/cvc-mcp`: npm launcher package for released CVC binaries, published as `@volute_cvc/cvc` and `@volute_cvc/cvc-mcp`.
 
@@ -105,6 +106,31 @@ Sessions from before the hooks were installed or approved can be caught up with 
 Windows is untested for the Claude Code path ([#97](https://github.com/meirka8/volute/issues/97)); the plugin's README says what to expect there.
 
 See [`cvc-cli/README.md`](cvc-cli/README.md#agent-harness-capture-claude-code) for the limits and edge cases, and for sharing, consent, linking, and redaction. See [`cvc-mcp/README.md`](cvc-mcp/README.md) for MCP configuration.
+
+## Agent Skill
+
+An Agent Skill is a folder with a `SKILL.md` file that an agent loads when a task matches its description. The `cvc` skill in [`skills/cvc`](skills/cvc/SKILL.md) tells an agent what CVC records, how to look up why code exists before changing it (`git blame`, then the MCP tool `read_history` with the commit), how to record a decision (`commit_thought`), and how to check status without side effects. It lists only the commands and tools that exist in this version. `cvc why` ([#226](https://github.com/meirka8/volute/issues/226)) is planned and is marked that way.
+
+The skill also sets hard rules for the agent: it never grants consent, answers a consent challenge, pushes `refs/cvc/main`, or edits `.git/cvc`. Consent stays with the person, who types the phrase at an interactive terminal. The skill does not change that mechanism, and a skill is text that an agent may ignore, so it is guidance, not a control. The controls are in [Privacy.md](Privacy.md). Installing the skill installs no hooks, writes no CVC state and grants no consent.
+
+The format is the [agentskills.io](https://agentskills.io/specification) one, and the skill passes its reference validator (`skills-ref validate skills/cvc`). To install it, copy the `skills/cvc` folder into one of the directories that your agent reads. Each location below comes from that agent's own documentation (read on 2026-12-20). The agents themselves have not been run against this skill by the CVC project, so check that yours lists it, and restart it if it does not.
+
+```bash
+git clone --depth 1 https://github.com/meirka8/volute.git "${TMPDIR:-/tmp}/volute-skill"
+mkdir -p .agents/skills && cp -R "${TMPDIR:-/tmp}/volute-skill/skills/cvc" .agents/skills/cvc   # this project only
+```
+
+| Agent | Where it looks for skills | Source |
+| --- | --- | --- |
+| Claude Code | Plugin: `/plugin marketplace add meirka8/volute`, then `/plugin install cvc@volute`; the skill appears as `cvc:cvc`. The plugin bundles it from the first release after 0.7.2; the current release (0.7.2) does not have it. Or copy the folder to `~/.claude/skills/cvc/` (all projects) or `.claude/skills/cvc/` (this project). | [Skills](https://code.claude.com/docs/en/skills), [Plugins reference](https://code.claude.com/docs/en/plugins-reference) |
+| Codex | `.agents/skills/` in the repository (Codex scans from the working directory up to the repository root) or `$HOME/.agents/skills/`. Restart Codex if the skill does not appear. | [Codex skills](https://developers.openai.com/codex/skills) (redirects to learn.chatgpt.com/docs/build-skills) |
+| OpenCode | `.opencode/skills/`, `.claude/skills/` or `.agents/skills/` in the project; `~/.config/opencode/skills/`, `~/.claude/skills/` or `~/.agents/skills/` globally. OpenCode takes the skill's id from its path, so keep the folder name `cvc`. | [OpenCode skills](https://opencode.ai/docs/skills/) |
+| GitHub Copilot | `.github/skills/`, `.claude/skills/` or `.agents/skills/` in the repository; `~/.copilot/skills/` or `~/.agents/skills/` for you. Supported locations vary by surface (the app, the CLI, the cloud agent, agent mode in IDEs), so follow the guide for yours. | [About agent skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills) |
+| Goose | `~/.agents/skills/` (all sessions) or `.agents/skills/` (this project); it also reads `.goose/skills/` and `.claude/skills/`. | [Using skills](https://goose-docs.ai/docs/guides/context-engineering/using-skills/) |
+| Gemini CLI | `.gemini/skills/` or `.agents/skills/` in the project; `~/.gemini/skills/` or `~/.agents/skills/` for you. Its documentation also describes `gemini skills install <git-url-or-local-path> --path <subdir>`, which this project has not run. The same page says Antigravity CLI replaced Gemini CLI on 18 June 2026. | [Gemini CLI skills](https://geminicli.com/docs/cli/skills/) |
+| Antigravity | `.agents/skills/` in the workspace; `~/.agents/skills/` or `~/.gemini/config/skills/` globally. Run `/skills reload` in an open CLI session, or start a new conversation. | [Antigravity skills](https://antigravity.google/docs/skills) |
+
+The skill needs the `cvc` CLI or the `cvc-mcp` server ([MCP setup](cvc-mcp/README.md)) to do anything. Without CVC installed, it tells the agent to carry on with the task.
 
 ## Build and test from source
 

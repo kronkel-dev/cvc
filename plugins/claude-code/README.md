@@ -103,6 +103,10 @@ A hook run has the hook's 30 second budget. It commits the transcript in batches
 
 The `cvc` that the plugin runs must be 0.7.1 or later, and from 0.8 on it records through the same hook-mode code as every agent CVC will support. After upgrading `cvc`, the first command you run yourself (`cvc status`) finishes a one-time database upgrade; until then the hook keeps recording Claude Code. The upgrade matters for agents that CVC can capture later, and a hook does not run it on a database that already holds thoughts and that cvc 0.7.x has opened (it does on an empty database, and on one created by cvc 0.6 that no 0.7.x has opened, as 0.7.x itself would).
 
+## The `cvc` skill
+
+The plugin also bundles an Agent Skill, `skills/cvc/SKILL.md`, a copy of [`skills/cvc/SKILL.md`](https://github.com/meirka8/volute/blob/main/skills/cvc/SKILL.md) in the repository (CI requires the two to match). Claude Code lists it as `cvc:cvc` and loads it when a task is about why code exists or about recording a decision. It tells the agent which `cvc` commands and MCP tools exist, how to check status without side effects, and that it must never grant consent, answer a consent challenge, push `refs/cvc/main` or edit `.git/cvc`. It contains no hooks and installing it changes no consent state. See [Agent Skill](https://github.com/meirka8/volute/blob/main/README.md#agent-skill).
+
 ## With `cvc harness install claude-code`
 
 Installing both is supported. Per Claude Code's documentation, Claude Code runs a plugin's hooks alongside settings-file hooks without de-duplicating them. In a checkout whose `.claude/settings.local.json` carries CVC's entries, both hooks therefore run for each event, in parallel. CVC serializes ingestion of a session with a per-session lock in the repository's CVC directory. The second run finds nothing new, because thought ids are deterministic and the cursor has advanced. Ingestion is idempotent: thought ids are derived from the session and response, so a second run over the same event adds no duplicate thoughts. The cost is one more short `cvc` process per event.
