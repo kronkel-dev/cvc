@@ -28,10 +28,11 @@
 //!
 //! # The cursor
 //!
-//! The cursor rests on the line of the last recorded response, marked as
-//! recorded in its carry: the next window starts there and reads that
-//! response as context, so that its tool results, which follow it, become
-//! the next response's stimulus with their tools' names.
+//! The cursor rests on the line of the last recorded response, which its
+//! carry names by key: the next window starts there and reads that response
+//! as context, so that its tool results, which follow it, become the next
+//! response's stimulus with their tools' names. A line there that is not
+//! that response (the transcript was rewritten) is planned as any other.
 //!
 //! # Stimulus
 //!
@@ -379,7 +380,7 @@ impl<'a> Planning<'a> {
                 previous = Some(id);
                 continue;
             }
-            plan.resume = resting_on(&self.window.from, response.offset);
+            plan.resume = resting_on(&self.window.from, response.offset, &response.key);
             if !is_safe_identifier(&response.key) || !keys.insert(response.key.clone()) {
                 self.drift.skip("duplicate-response");
                 continue;
@@ -523,14 +524,14 @@ impl<'a> Planning<'a> {
     }
 }
 
-/// `from` moved to rest on the recorded response at `offset`.
-fn resting_on(from: &JsonlCursor, offset: u64) -> JsonlCursor {
+/// `from` moved to rest on the recorded response `key` at `offset`.
+fn resting_on(from: &JsonlCursor, offset: u64, key: &str) -> JsonlCursor {
     let mut carry = from.carry();
     let mut extra = match carry.extra.take() {
         Some(Value::Object(extra)) => extra,
         _ => Map::new(),
     };
-    extra.insert(RECORDED_KEY.to_owned(), Value::Bool(true));
+    extra.insert(RECORDED_KEY.to_owned(), Value::String(key.to_owned()));
     carry.extra = Some(Value::Object(extra));
     from.at(offset).with_carry(carry)
 }

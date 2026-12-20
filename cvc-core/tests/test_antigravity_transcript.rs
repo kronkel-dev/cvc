@@ -324,8 +324,19 @@ fn a_response_waiting_for_results_stays_open_until_the_run_is_final() {
     assert_eq!(incremental.resume.byte_offset, line_3);
     assert_eq!(
         incremental.resume.carry.extra,
-        Some(json!({"recorded_response": true}))
+        Some(json!({"recorded_response": incremental.candidates[1].key}))
     );
+    // A cursor that names another response than the line it rests on (the
+    // transcript was rewritten there) reads that line as a response.
+    let mut stale = incremental.resume.clone();
+    stale.carry.extra = Some(json!({"recorded_response": "step:3:00000000"}));
+    let start = stale.byte_offset as usize;
+    let rewritten = antigravity::plan(
+        &window(&bytes[start..cut], start as u64, &stale, Encoding::Full),
+        &input(Finality::Incremental, ConversationRole::Root),
+    );
+    assert_eq!(rewritten.candidates.len(), 1);
+    assert_eq!(rewritten.candidates[0].key, incremental.candidates[1].key);
     // Final: the third call never answered, and failed.
     let last = plan_whole(&bytes[..cut], Finality::Final, ConversationRole::Root);
     assert_eq!(last.candidates.len(), 3);

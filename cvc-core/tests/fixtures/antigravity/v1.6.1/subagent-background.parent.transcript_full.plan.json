@@ -124,7 +124,7 @@
   "resume": {
     "byte_offset": 3857,
     "carry_extra": {
-      "recorded_response": true
+      "recorded_response": "step:8:20a35b93"
     }
   }
 }

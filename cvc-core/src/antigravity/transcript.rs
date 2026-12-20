@@ -89,30 +89,29 @@ pub struct TranscriptWindow {
     pub limited: bool,
     /// The first line is the response the cursor rests on, which an earlier
     /// batch recorded: it is context for what follows and is not planned
-    /// again. Set by the reader only when the window starts at the cursor.
+    /// again. Set only when the window starts at the cursor and its first
+    /// line is that very response (the key the cursor names).
     pub resumes_at_recorded: bool,
 }
 
-/// Steps the carry marks the cursor as resting on a recorded response.
+/// What the carry names the response the cursor rests on by.
 pub(crate) const RECORDED_KEY: &str = "recorded_response";
 
-/// Whether `cursor` rests on a response an earlier batch recorded.
-pub fn rests_on_recorded(cursor: &JsonlCursor) -> bool {
+/// The key of the recorded response `cursor` rests on, if it rests on one.
+/// A key is a position and a digest, never text.
+pub fn recorded_response(cursor: &JsonlCursor) -> Option<&str> {
     cursor
         .carry
         .extra
         .as_ref()
         .and_then(|extra| extra.get(RECORDED_KEY))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .and_then(Value::as_str)
 }
 
 impl TranscriptWindow {
     /// The window of `bytes`, which start at byte `start` of the record:
     /// every complete line in it (a last line without its newline is left
-    /// for a later read). `from` is the cursor it was read from;
-    /// `resumes_at_recorded` is set when `start` is that cursor's place and
-    /// the cursor rests on a recorded response.
+    /// for a later read). `from` is the cursor it was read from.
     pub fn parse(
         bytes: &[u8],
         start: u64,
@@ -135,13 +134,24 @@ impl TranscriptWindow {
                 entry: parse_line(raw, offset, encoding)?,
             });
         }
+        let resumes_at_recorded = start == from.byte_offset
+            && match (recorded_response(from), lines.first()) {
+                (
+                    Some(key),
+                    Some(Line {
+                        entry: Entry::Step(step),
+                        ..
+                    }),
+                ) => step.kind == "PLANNER_RESPONSE" && super::planner::response_key(step) == key,
+                _ => false,
+            };
         Ok(Self {
             from: from.clone(),
             start,
             end: start + at as u64,
             lines,
             limited,
-            resumes_at_recorded: start == from.byte_offset && rests_on_recorded(from),
+            resumes_at_recorded,
         })
     }
 }
