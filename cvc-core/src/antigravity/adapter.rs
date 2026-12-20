@@ -24,12 +24,14 @@ use super::transcript::{
 };
 use crate::codex::reader::{open_regular, ReadError};
 use crate::db::{CvcStore, DbError};
+use crate::db::{RelationEvidence, RelationKind, MAX_RELATION_DEPTH};
+use crate::harness::adapter::FamilyRead;
 use crate::harness::adapter::{
     json_type, CallerVerdict, HarnessStatus, HookCaller, HookEnv, HookRequest, InstallAction,
     InstallContext, InstallOutcome, InstallScope, Installer, Located, OutputContract, PayloadError,
     Planner, Read, ReadContext, RecordSource, Sniff, StartLocation, UninstallOutcome,
 };
-use crate::harness::candidate::{ConversationRole, Finality, Plan, PlanInput};
+use crate::harness::candidate::{ChildRef, ConversationRole, Finality, Plan, PlanInput};
 use crate::harness::cursor::{CursorCodec, EpochReason, FileId, JsonlCursor};
 use crate::harness::drift::DriftRule;
 use crate::harness::family::{Family, UndoneSpan};
@@ -125,6 +127,14 @@ impl Source {
     pub fn path(&self) -> &Path {
         &self.transcript.path
     }
+}
+
+/// One read of a transcript, and the subagents its responses started that
+/// the conversation's own subagent files confirm.
+#[derive(Debug)]
+pub struct Window {
+    pub transcript: TranscriptWindow,
+    pub children: Vec<ChildRef>,
 }
 
 #[cfg(test)]
@@ -378,7 +388,7 @@ impl RecordSource for Adapter {
     const ID: HarnessId = HarnessId::Antigravity;
     type Source = Source;
     type Cursor = JsonlCursor;
-    type Window = TranscriptWindow;
+    type Window = Window;
     type Error = AntigravityIngestError;
 
     fn locate_hook(
@@ -517,7 +527,7 @@ impl RecordSource for Adapter {
         source: &mut Source,
         from: &JsonlCursor,
         context: &ReadContext<'_>,
-    ) -> Result<Read<TranscriptWindow, JsonlCursor>, AntigravityIngestError> {
+    ) -> Result<Read<Window, JsonlCursor>, AntigravityIngestError> {
         // The locator's check, again at every read.
         let transcript = home()?
             .trusted(&source.transcript.path)
@@ -526,7 +536,66 @@ impl RecordSource for Adapter {
             .ok_or_else(|| {
                 AntigravityIngestError::NotATranscript(source.transcript.path.clone())
             })?;
-        read_transcript(&transcript, from, context)
+        let read = read_transcript(&transcript, from, context)?;
+        let children = confirmed_children(&transcript, &read.window);
+        Ok(Read {
+            window: Window {
+                transcript: read.window,
+                children,
+            },
+            trusted: read.trusted,
+            replaced: read.replaced,
+            record_len: read.record_len,
+            limited: read.limited,
+            window_bytes: read.window_bytes,
+            own_history_start: read.own_history_start,
+        })
+    }
+
+    /// The root and its subagents: each child its parent's subagent files
+    /// and transcript agree on, level by level, read after the root.
+    fn family(
+        &self,
+        root: &Located<Source>,
+        store: &CvcStore,
+    ) -> Result<FamilyRead<Source>, AntigravityIngestError> {
+        let mut family = Family::from_relations(store, HarnessId::Antigravity, &root.family_root)?;
+        let mut members = Vec::new();
+        let mut seen = HashSet::from([root.source.transcript.conversation.clone()]);
+        let mut level = vec![root.source.transcript.clone()];
+        for _ in 0..MAX_RELATION_DEPTH {
+            let mut next = Vec::new();
+            for parent in &level {
+                for (described, transcript) in confirmed(parent) {
+                    if !seen.insert(described.child.clone()) {
+                        continue;
+                    }
+                    let Ok(conversation_id) = conversation(&described.child) else {
+                        continue;
+                    };
+                    family.add_member(conversation_id.clone());
+                    members.push(Located {
+                        conversation_id,
+                        family_root: root.family_root.clone(),
+                        role: ConversationRole::Subagent,
+                        title_seed: described.title_seed(&transcript.data_dir),
+                        source: Source {
+                            transcript: transcript.clone(),
+                        },
+                    });
+                    next.push(transcript);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: false,
+        })
     }
 
     /// Responses the agent undid are never linked: a recorded response that
@@ -578,8 +647,21 @@ impl Planner for Adapter {
     const DRIFT: DriftRule = super::DRIFT;
     const DEFAULT_TITLE: &'static str = super::DEFAULT_TITLE;
 
-    fn plan(&self, window: &TranscriptWindow, input: &PlanInput<'_>) -> Plan<JsonlCursor> {
-        super::plan(window, input)
+    fn plan(&self, window: &Window, input: &PlanInput<'_>) -> Plan<JsonlCursor> {
+        let mut plan = super::plan(&window.transcript, input);
+        // A child is related by the batch that records the response that
+        // started it.
+        plan.children = window
+            .children
+            .iter()
+            .filter(|child| {
+                plan.candidates
+                    .iter()
+                    .any(|candidate| Some(&candidate.key) == child.spawn_key.as_ref())
+            })
+            .cloned()
+            .collect();
+        plan
     }
 }
 
@@ -738,6 +820,92 @@ fn read_window(
     let mut window = TranscriptWindow::parse(&bytes, start, from, transcript.encoding, limited)?;
     window.withheld = super::redact::environment_values();
     Ok((window, limited))
+}
+
+/// The most of a parent's transcript read to confirm its subagents.
+const PARENT_READ_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// The subagents the responses of `window` started, each as a relation,
+/// where the conversation's own subagent file for the child names the same
+/// spawning step.
+fn confirmed_children(transcript: &TrustedTranscript, window: &TranscriptWindow) -> Vec<ChildRef> {
+    let described = super::subagents::described(transcript);
+    if described.is_empty() {
+        return Vec::new();
+    }
+    let input = PlanInput {
+        harness: HarnessId::Antigravity,
+        conversation_id: "",
+        worktree_root: Path::new("/"),
+        finality: Finality::Final,
+        role: ConversationRole::Root,
+        own_history_start: None,
+    };
+    super::spawns(window, &input)
+        .into_iter()
+        .filter(|spawn| {
+            described.iter().any(|described| {
+                described.child == spawn.child && described.spawn_step == spawn.result_step
+            })
+        })
+        // Antigravity's index, where it lists the child, must name this
+        // parent: a child it lists as a root, or as another conversation's,
+        // is not this one's.
+        .filter(|spawn| {
+            super::summaries::find(&transcript.data_dir, &spawn.child).is_none_or(|summary| {
+                summary.parent.as_deref() == Some(transcript.conversation.as_str())
+            })
+        })
+        .map(|spawn| ChildRef {
+            agent_id: spawn.child,
+            kind: RelationKind::Subagent,
+            spawn_key: Some(spawn.response_key),
+            spawn_call_id: None,
+            evidence: RelationEvidence::ParentRecord,
+        })
+        .collect()
+}
+
+/// The subagents of the conversation whose transcript is `parent` that its
+/// subagent files and its transcript agree on, with their transcripts.
+fn confirmed(parent: &TrustedTranscript) -> Vec<(super::subagents::Described, TrustedTranscript)> {
+    let described = super::subagents::described(parent);
+    if described.is_empty() {
+        return Vec::new();
+    }
+    let Ok(home) = home() else {
+        return Vec::new();
+    };
+    let Ok(mut file) = open_regular(&parent.path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if (&mut file)
+        .take(PARENT_READ_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > PARENT_READ_LIMIT
+    {
+        return Vec::new();
+    }
+    let Ok(window) =
+        TranscriptWindow::parse(&bytes, 0, &JsonlCursor::start(""), parent.encoding, false)
+    else {
+        return Vec::new();
+    };
+    let spawned = confirmed_children(parent, &window);
+    described
+        .into_iter()
+        .filter(|described| {
+            spawned
+                .iter()
+                .any(|child| child.agent_id == described.child)
+        })
+        .filter_map(|described| {
+            let transcript = home.transcript_in(&parent.data_dir, &described.child)?;
+            Some((described, transcript))
+        })
+        .collect()
 }
 
 /// The keys of the responses `transcript` holds now, a step that repeats

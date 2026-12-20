@@ -42,6 +42,7 @@ pub mod home;
 pub mod hooks;
 pub mod planner;
 pub mod redact;
+pub mod subagents;
 pub mod summaries;
 pub mod transcript;
 
