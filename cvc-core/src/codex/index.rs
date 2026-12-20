@@ -8,9 +8,12 @@
 //! table and column (titles, first messages, account fields, sandbox and
 //! approval settings) is never selected.
 //!
-//! The index is optional: an index that is missing, locked, of another shape
-//! or unreadable answers nothing, and the adapter falls back on the session
-//! directories and the rollouts themselves.
+//! The index is optional and may be stale: it is read as Codex last
+//! checkpointed it (see [`crate::harness::foreign_sqlite`]), so a thread Codex
+//! has only just written may be missing from it. An index that is missing,
+//! of another shape or unreadable, or a query that fails for any reason,
+//! answers nothing, and the adapter falls back on the session directories
+//! and the rollouts themselves.
 use super::home::CodexHome;
 use crate::harness::foreign_sqlite;
 use crate::privacy::is_safe_identifier;
