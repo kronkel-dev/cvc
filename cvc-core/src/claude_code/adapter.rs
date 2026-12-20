@@ -24,6 +24,9 @@
 //!   the id.
 //! * The planner is [`super::transcript::plan`], unchanged; its output
 //!   converts losslessly into candidates.
+//! * A read honours a byte limit by whole lines (a hook's run reads in
+//!   batches, see [`crate::harness::engine`]); an operator's run reads the
+//!   transcript to its end, as 0.7.x does.
 use super::ingest::{open_transcript_start, read_to_first_entry, IngestError};
 use super::settings;
 use super::transcript::{self, FirstEntry, ParsedLine, TitleSource, HARNESS};
@@ -508,11 +511,28 @@ impl RecordSource for Adapter {
         let offset = if context.rescan { 0 } else { trusted };
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::new();
-        file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_READ_BYTES {
-            return Err(IngestError::TooLarge);
-        }
-        let record_len = offset + bytes.len() as u64;
+        // A limit is honoured in bytes; one at or past the most a read ever
+        // buffers is a read of the whole.
+        let (bytes, limited) = match context.limit.bytes.filter(|limit| *limit < MAX_READ_BYTES) {
+            None => {
+                file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_READ_BYTES {
+                    return Err(IngestError::TooLarge);
+                }
+                (bytes, false)
+            }
+            Some(limit) => {
+                file.take(limit + 1).read_to_end(&mut bytes)?;
+                let limited = bytes.len() as u64 > limit;
+                (whole_lines(bytes, limit), limited)
+            }
+        };
+        // A limited read saw where the file ended when it was opened.
+        let record_len = if limited {
+            len.max(offset + bytes.len() as u64)
+        } else {
+            offset + bytes.len() as u64
+        };
         let lines = transcript::parse_window(&bytes, offset, &file_session, include_sidechain)?;
         let aliases = path_aliases(&lines.lines, context.worktree_root);
         Ok(Read {
@@ -525,6 +545,8 @@ impl RecordSource for Adapter {
             trusted: from.at(trusted),
             replaced: (trusted != saved).then_some(EpochReason::Rewritten),
             record_len: Some(record_len),
+            limited,
+            window_bytes: Some(bytes.len() as u64),
             // A Claude Code transcript holds the session's own history only.
             own_history_start: None,
         })
@@ -742,6 +764,25 @@ fn only_checkout(scope: InstallScope) -> anyhow::Result<()> {
         anyhow::bail!("Claude Code's hooks are installed per checkout only");
     }
     Ok(())
+}
+
+/// Of `bytes`, read up to one past a limit of `limit`, the whole lines that
+/// fit the limit: all of it when it is within the limit (its last line may
+/// be unfinished, as for a read to the end), else up to the last newline
+/// within the limit, and nothing when no line ends there.
+fn whole_lines(mut bytes: Vec<u8>, limit: u64) -> Vec<u8> {
+    let Ok(limit) = usize::try_from(limit) else {
+        return bytes;
+    };
+    if bytes.len() <= limit {
+        return bytes;
+    }
+    let end = bytes[..limit]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    bytes.truncate(end);
+    bytes
 }
 
 /// The stored cursor is trusted only when it still lands on a line boundary
@@ -1169,6 +1210,60 @@ mod tests {
         assert!(adapter
             .admit_file(&temp.path().join("absent.jsonl"), None)
             .is_ok());
+    }
+
+    /// A limited read takes the whole lines that fit its limit, and nothing
+    /// of a line that does not end within it; a read within its limit keeps
+    /// all it read, an unfinished last line included, as a read to the end
+    /// does.
+    #[test]
+    fn a_limited_read_takes_whole_lines_only() {
+        // Each read is of up to one byte past the limit.
+        assert_eq!(whole_lines(b"ab\ncd\nef".to_vec(), 10), b"ab\ncd\nef");
+        assert_eq!(whole_lines(b"ab\ncd\n".to_vec(), 5), b"ab\n");
+        assert_eq!(whole_lines(b"ab\ncd\ne".to_vec(), 6), b"ab\ncd\n");
+        assert_eq!(whole_lines(b"abcd".to_vec(), 3), b"");
+    }
+
+    /// Through the adapter: a limited read says it stopped at its limit,
+    /// starts where it was asked to, and reports the file's length; one that
+    /// reaches the end does not.
+    #[test]
+    fn a_read_says_whether_it_stopped_at_its_limit() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let session = "00000000-0000-4000-8000-0000000000a1";
+        let path = temp.path().join(format!("{session}.jsonl"));
+        let title = |n: usize| {
+            format!("{{\"type\":\"ai-title\",\"aiTitle\":\"t{n}\",\"sessionId\":\"{session}\"}}\n")
+        };
+        let text: String = (0..4).map(title).collect();
+        fs::write(&path, &text).unwrap();
+        let line = title(0).len() as u64;
+        let adapter = Adapter;
+        let mut located = adapter.locate_file(&path, Some(session)).unwrap();
+        let read = |located: &mut Located<Source>, from: u64, bytes: Option<u64>| {
+            adapter
+                .read(
+                    &mut located.source,
+                    &JsonlCursor::start(path.to_string_lossy()).at(from),
+                    &ReadContext {
+                        worktree_root: temp.path(),
+                        rescan: false,
+                        limit: crate::harness::adapter::ReadLimit { bytes, units: None },
+                    },
+                )
+                .unwrap()
+        };
+        let first = read(&mut located, 0, Some(2 * line + 3));
+        assert!(first.limited);
+        assert_eq!(first.window.lines.lines.len(), 2);
+        assert_eq!(first.record_len, Some(4 * line));
+        let rest = read(&mut located, 2 * line, Some(2 * line + 3));
+        assert!(!rest.limited);
+        assert_eq!(rest.window.lines.lines.len(), 2);
+        let whole = read(&mut located, 0, None);
+        assert!(!whole.limited);
+        assert_eq!(whole.window.lines.lines.len(), 4);
     }
 
     #[test]

@@ -40,13 +40,47 @@
 //! harness's own capture source ([`Family::claimed_source`]): another
 //! source's rows in a member conversation (an MCP thought, say) are never
 //! claimed.
+//!
+//! # Replayed commits
+//!
+//! A run only reads a record from its cursor, so a commit whose response an
+//! earlier batch or run read is known to a later rescue from the family's
+//! stored evidence alone ([`crate::db::HarnessCommitEvidence`]). Such a
+//! replayed commit takes part exactly as a commit the run read itself, with
+//! three checks more:
+//!
+//! * it is replayed only while HEAD of the run's worktree, a local branch,
+//!   a remote-tracking branch or a tag still reaches it: a commit that a
+//!   rebase or an amend left behind gets no new links;
+//! * it claims only rows of the worktree its reporting interaction was
+//!   captured in, which is the run's (the engine replays no other), never a
+//!   row without a worktree;
+//! * it is resolved and its time checked again, as every commit is.
+//!
+//! A stored commit that is not replayed (one no longer reached, one reported
+//! in another worktree, and every stored commit of a rescue that replays
+//! nothing) still bounds the segments: it claims nothing, and a later
+//! commit never claims the reasoning at or before it. Only the commits from
+//! the latest one before the family's oldest floating response on are
+//! considered at all, since nothing before that one is left to claim.
+//!
+//! The segments are those of one rescue of the whole family: every commit
+//! known, read in this run or replayed, in time order, each claiming the
+//! floating responses after the commit before it, up to its own time, with
+//! no other lower bound (`cvc.linkWindow` is the time-window linker's, not
+//! the rescue's). So many runs that each rescue what they know reach the
+//! links one run of the whole family makes.
 use crate::db::{CvcStore, DbError, RelationKind, MAX_RELATION_DEPTH};
 use crate::harness::HarnessId;
 use crate::linker::MAX_CLOCK_SKEW_SECS;
 use crate::models::{CommitSha, InteractionId};
 use chrono::{DateTime, Utc};
-use git2::Repository;
-use std::collections::BTreeSet;
+use git2::{BranchType, Oid, Repository, Sort};
+use std::collections::{BTreeSet, HashSet};
+
+/// How far before the oldest replayed commit the reachability walk goes on
+/// looking, for history whose commit times are out of order.
+const REACH_SLACK_SECS: i64 = 24 * 60 * 60;
 
 const GENERATED_LINK_TYPE: &str = "generated";
 
@@ -159,6 +193,28 @@ pub struct FamilyLinks {
     pub members: usize,
 }
 
+/// The full id and time of the commit `candidate` names, when it names one
+/// whose time is plausible for a response made at `response_at` (seconds):
+/// not before it beyond clock skew, nor in the future. `None` for anything
+/// else. These are the only checks a commit passes before the family's
+/// evidence records it ([`crate::harness::engine`]) and again before it is
+/// linked.
+pub fn resolve_commit(
+    repo: &Repository,
+    candidate: &str,
+    response_at: i64,
+    now: i64,
+) -> Option<(String, i64)> {
+    let skew = MAX_CLOCK_SKEW_SECS;
+    let object = repo.revparse_single(candidate).ok()?;
+    let commit = object.as_commit()?;
+    let commit_time = commit.time().seconds();
+    if commit_time > now + skew || commit_time < response_at - skew {
+        return None;
+    }
+    Some((commit.id().to_string(), commit_time))
+}
+
 /// Links floating responses of `family` to the commits any of its records
 /// reported creating, and returns the new links. Fail-closed: an
 /// unresolvable or implausibly timed candidate is skipped, and only
@@ -174,75 +230,190 @@ pub fn link_family_commits(
     responses: &[CommitBearingResponse],
     linked_by: Option<&str>,
 ) -> Result<FamilyLinks, DbError> {
-    if responses.is_empty() {
-        return Ok(FamilyLinks::default());
+    link_family_evidence(
+        repo,
+        store,
+        family,
+        worktree_fingerprint,
+        responses,
+        &[],
+        linked_by,
+    )
+    .map(|rescued| rescued.links)
+}
+
+/// A commit the family's evidence recorded in an earlier batch or run
+/// ([`CvcStore::harness_commit_evidence`]), replayed by a later rescue (see
+/// the module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedCommit {
+    /// The full commit id, as stored.
+    pub commit: String,
+    /// The stored response's time, in seconds.
+    pub response_at: i64,
+    /// Replayed, when still reached; otherwise only a boundary between the
+    /// segments, which claims nothing.
+    pub replay: bool,
+}
+
+/// What a rescue did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rescued {
+    pub(crate) links: FamilyLinks,
+    /// Replayed commits that HEAD and the local branches no longer reach:
+    /// they bounded the segments and claimed nothing.
+    pub(crate) unreachable: usize,
+}
+
+/// [`link_family_commits`] over this run's `responses` and the family's
+/// `replayed` evidence, all of it reported in this worktree (see the module
+/// docs). A commit both name is this run's.
+pub(crate) fn link_family_evidence(
+    repo: &Repository,
+    store: &CvcStore,
+    family: &Family,
+    worktree_fingerprint: &str,
+    responses: &[CommitBearingResponse],
+    replayed: &[ReplayedCommit],
+    linked_by: Option<&str>,
+) -> Result<Rescued, DbError> {
+    if responses.is_empty() && replayed.is_empty() {
+        return Ok(Rescued::default());
     }
     let now = Utc::now().timestamp();
-    let skew = MAX_CLOCK_SKEW_SECS;
 
     // Resolve each candidate to a real commit and keep only those whose time is
     // plausible for the response that reported them: a commit cannot precede
     // the reasoning that made it (beyond clock skew), nor sit in the future.
-    let mut verified: Vec<(String, i64)> = Vec::new();
+    #[derive(PartialEq, Eq)]
+    enum Claims {
+        /// A commit this run read: rows of this worktree, and rows without
+        /// one, as before durable evidence.
+        ThisRun,
+        /// A replayed commit: rows of this worktree only.
+        Replayed,
+        /// A replayed commit no longer reached: none.
+        Nothing,
+    }
+    struct Verified {
+        sha: String,
+        time: i64,
+        claims: Claims,
+    }
+    let mut verified: Vec<Verified> = Vec::new();
     for response in responses {
         let response_ts = response.timestamp.timestamp();
         for candidate in &response.candidates {
-            let Ok(object) = repo.revparse_single(candidate) else {
+            let Some((sha, time)) = resolve_commit(repo, candidate, response_ts, now) else {
                 continue;
             };
-            let Some(commit) = object.as_commit() else {
-                continue;
-            };
-            let commit_time = commit.time().seconds();
-            if commit_time > now + skew || commit_time < response_ts - skew {
-                continue;
-            }
-            let full = commit.id().to_string();
-            if !verified.iter().any(|(sha, _)| sha == &full) {
-                verified.push((full, commit_time));
+            match verified.iter_mut().find(|commit| commit.sha == sha) {
+                Some(commit) => commit.claims = Claims::ThisRun,
+                None => verified.push(Verified {
+                    sha,
+                    time,
+                    claims: Claims::ThisRun,
+                }),
             }
         }
     }
-    if verified.is_empty() {
-        return Ok(FamilyLinks::default());
+    // Stored commits: those to replay if still reached, and boundaries.
+    let mut replays: Vec<(Oid, String, i64)> = Vec::new();
+    for commit in replayed {
+        // A stored commit is a full id the store holds; it is resolved again,
+        // as every commit is before anything is linked to it, and for its
+        // time.
+        let Some((sha, time)) = resolve_commit(repo, &commit.commit, commit.response_at, now)
+        else {
+            continue;
+        };
+        if sha != commit.commit || verified.iter().any(|known| known.sha == sha) {
+            continue;
+        }
+        let Ok(oid) = Oid::from_str(&sha) else {
+            continue;
+        };
+        if replays.iter().any(|(known, _, _)| *known == oid) {
+            continue;
+        }
+        if commit.replay {
+            replays.push((oid, sha, time));
+        } else {
+            verified.push(Verified {
+                sha,
+                time,
+                claims: Claims::Nothing,
+            });
+        }
     }
-    // Earliest commit first, so each claims only the reasoning since the last.
-    verified.sort_by_key(|(_, time)| *time);
 
     // Floating (unlinked) interactions of this worktree, family and source,
     // oldest first. Anything already linked is excluded here and left
     // untouched.
-    struct Floating {
-        id: InteractionId,
-        ts: i64,
-        root: bool,
-    }
-    let mut floating: Vec<Floating> = store
-        .floating_interactions_of_source(worktree_fingerprint, family.claimed_source())?
-        .into_iter()
-        .filter(|interaction| family.contains(&interaction.conversation_id))
-        .map(|interaction| Floating {
-            root: family.is_root(&interaction.conversation_id),
-            ts: interaction.timestamp.timestamp(),
-            id: interaction.id,
-        })
+    let conversations: Vec<&str> = std::iter::once(family.root())
+        .chain(family.members())
         .collect();
-    floating.sort_by_key(|response| response.ts);
+    let mut floating = store.floating_family_interactions(
+        worktree_fingerprint,
+        family.claimed_source(),
+        &conversations,
+    )?;
+    floating.sort_by_key(|response| response.timestamp);
+    let Some(oldest) = floating.first().map(|response| response.timestamp) else {
+        // Nothing is left to claim.
+        return Ok(Rescued::default());
+    };
+    // The latest commit before the oldest floating response bounds every
+    // segment that can claim anything; the commits before it can claim
+    // nothing and bound nothing that matters, so they are not walked for.
+    let floor = verified
+        .iter()
+        .map(|commit| commit.time)
+        .chain(replays.iter().map(|(_, _, time)| *time))
+        .filter(|time| *time < oldest)
+        .max();
+    if let Some(floor) = floor {
+        verified.retain(|commit| commit.time >= floor);
+        replays.retain(|(_, _, time)| *time >= floor);
+    }
+    let reached = reachable(repo, &replays);
+    let mut unreachable = 0;
+    for (oid, sha, time) in replays {
+        let claims = if reached.contains(&oid) {
+            Claims::Replayed
+        } else {
+            unreachable += 1;
+            Claims::Nothing
+        };
+        verified.push(Verified { sha, time, claims });
+    }
+    // Earliest commit first; each claims only what follows the one before.
+    verified.sort_by_key(|commit| commit.time);
 
     let mut claimed = vec![false; floating.len()];
     let mut total = FamilyLinks::default();
-    for (sha, commit_time) in &verified {
+    let mut after = i64::MIN;
+    for commit in &verified {
+        let (from, to) = (after, commit.time);
+        after = after.max(commit.time);
+        if commit.claims == Claims::Nothing {
+            continue;
+        }
         // A commit can only have been produced by reasoning at or before it, so
-        // responses after it belong to a later commit, not this one. No skew on
-        // this bound: the committing response is written before its tool runs,
-        // so it always precedes the commit time.
+        // responses after it belong to a later commit, not this one; and
+        // reasoning at or before the commit before it is that commit's. No
+        // skew on these bounds: the committing response is written before its
+        // tool runs, so it always precedes the commit time.
         let mut ids: Vec<&InteractionId> = Vec::new();
         let mut root_ids = 0usize;
         for (index, response) in floating.iter().enumerate() {
-            if !claimed[index] && response.ts <= *commit_time {
+            let in_segment = response.timestamp > from && response.timestamp <= to;
+            let in_worktree = commit.claims == Claims::ThisRun
+                || response.capture_worktree.as_deref() == Some(worktree_fingerprint);
+            if !claimed[index] && in_segment && in_worktree {
                 claimed[index] = true;
                 ids.push(&response.id);
-                root_ids += usize::from(response.root);
+                root_ids += usize::from(family.is_root(&response.conversation_id));
             }
         }
         if ids.is_empty() {
@@ -254,14 +425,77 @@ pub fn link_family_commits(
         // Every id is floating, so each is inserted; the count is attributed
         // root-first only so that a row another process linked in the
         // meantime can never make the two figures add up to more than was made.
-        let inserted = store.link_automatic_interaction_batch_trusted(
+        let inserted = store.link_rescued_interaction_batch(
             &links,
-            &CommitSha::new(sha),
+            &CommitSha::new(&commit.sha),
             linked_by,
         )?;
         let to_root = inserted.min(root_ids);
         total.root += to_root;
         total.members += inserted - to_root;
     }
-    Ok(total)
+    Ok(Rescued {
+        links: total,
+        unreachable,
+    })
+}
+
+/// Which of `commits` HEAD of `repo` (the run's worktree), a local branch, a
+/// remote-tracking branch or a tag still reaches: a branch deleted after it
+/// was pushed is still reached through its remote-tracking branch.
+/// Fail-closed: a commit the walk does not find, because the repository
+/// cannot be walked or the commit lies past [`REACH_SLACK_SECS`] before the
+/// oldest of them, is not reached.
+fn reachable(repo: &Repository, commits: &[(Oid, String, i64)]) -> HashSet<Oid> {
+    let mut found = HashSet::new();
+    let mut wanted: HashSet<Oid> = commits.iter().map(|(oid, _, _)| *oid).collect();
+    let Some(oldest) = commits.iter().map(|(_, _, time)| *time).min() else {
+        return found;
+    };
+    let Ok(mut walk) = repo.revwalk() else {
+        return found;
+    };
+    if walk.set_sorting(Sort::TIME).is_err() {
+        return found;
+    }
+    let mut tips = Vec::new();
+    if let Ok(head) = repo.head().and_then(|head| head.peel_to_commit()) {
+        tips.push(head.id());
+    }
+    if let Ok(branches) = repo.branches(Some(BranchType::Local)) {
+        for (branch, _) in branches.flatten() {
+            if let Ok(commit) = branch.get().peel_to_commit() {
+                tips.push(commit.id());
+            }
+        }
+    }
+    for glob in ["refs/remotes/*", "refs/tags/*"] {
+        if let Ok(references) = repo.references_glob(glob) {
+            for reference in references.flatten() {
+                if let Ok(commit) = reference.peel_to_commit() {
+                    tips.push(commit.id());
+                }
+            }
+        }
+    }
+    for tip in tips {
+        let _ = walk.push(tip);
+    }
+    let cutoff = oldest.saturating_sub(REACH_SLACK_SECS);
+    for oid in walk {
+        let Ok(oid) = oid else {
+            break;
+        };
+        if wanted.remove(&oid) {
+            found.insert(oid);
+            if wanted.is_empty() {
+                break;
+            }
+        }
+        match repo.find_commit(oid) {
+            Ok(commit) if commit.time().seconds() >= cutoff => {}
+            _ => break,
+        }
+    }
+    found
 }

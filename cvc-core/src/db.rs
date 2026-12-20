@@ -287,6 +287,27 @@ fn map_interaction_row(row: &Row) -> rusqlite::Result<Interaction> {
 pub struct CvcStore {
     conn: Connection,
     path: PathBuf,
+    /// When set, no write waits for another writer past it (see
+    /// [`CvcStore::cap_write_waits`]).
+    write_deadline: std::cell::Cell<Option<Instant>>,
+}
+
+/// The cap [`CvcStore::cap_write_waits`] set, in force while this lives.
+pub(crate) struct WriteWaitCap<'a> {
+    store: &'a CvcStore,
+    previous: Option<Instant>,
+}
+
+impl Drop for WriteWaitCap<'_> {
+    fn drop(&mut self) {
+        self.store.write_deadline.set(self.previous);
+        // Best effort: a connection whose timeout cannot be set keeps the
+        // one it has, which is never longer than the default.
+        let _ = self
+            .store
+            .conn
+            .busy_timeout(self.store.capped_wait(BUSY_TIMEOUT));
+    }
 }
 
 /// Observable result of best-effort SQLite cleanup.  This reports database
@@ -673,8 +694,22 @@ pub struct HarnessCommitEvidence {
     pub interaction_id: InteractionId,
     /// The resolved commit id.
     pub commit: CommitSha,
-    /// When the response was made, in seconds.
+    /// When the response was made, in seconds. The store records the stored
+    /// interaction's own time, whatever a batch passes here.
     pub response_at: i64,
+}
+
+/// A floating interaction as a family's commit rescue sees it
+/// ([`CvcStore::floating_family_interactions`]): no captured text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FloatingInteraction {
+    pub(crate) id: InteractionId,
+    pub(crate) conversation_id: String,
+    /// In seconds.
+    pub(crate) timestamp: i64,
+    /// The worktree it was captured in; `None` on rows from before
+    /// attribution, which every worktree's linker may claim.
+    pub(crate) capture_worktree: Option<String>,
 }
 
 /// What a child conversation is to its parent.
@@ -1037,6 +1072,14 @@ fn imported_agent(id: &str) -> Option<HarnessId> {
 /// not Git hooks: they may wait, but never indefinitely.
 const HARNESS_WRITE_RETRY_BUDGET: Duration = Duration::from_secs(5);
 
+/// How long one statement waits for another writer (see [`CvcStore::open`]).
+const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// The wait a write is always allowed under [`CvcStore::cap_write_waits`],
+/// even at or past the deadline, so that a write that comes late meets a
+/// brief lock as a short wait rather than as an error.
+const MIN_CAPPED_WAIT: Duration = Duration::from_millis(50);
+
 // ---- capture_source: from an enumerated CHECK to triggers ---------------------
 //
 // cvc 0.6 and 0.7 enumerate the `capture_source` values in a column CHECK, and
@@ -1243,12 +1286,13 @@ impl CvcStore {
         // hook-driven batch on a slow disk while staying well under what a
         // Git hook may reasonably take; the rewrite inbox still classifies
         // and retries permanent-versus-retryable failures on its own.
-        conn.busy_timeout(std::time::Duration::from_millis(2000))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         enforce_store_permissions(path)?;
 
         let store = Self {
             conn,
             path: path.to_path_buf(),
+            write_deadline: std::cell::Cell::new(None),
         };
         store.init_with(upgrade)?;
         enforce_store_permissions(&store.path)?;
@@ -2361,6 +2405,18 @@ impl CvcStore {
         Self::harness_cursor_in(&self.conn, harness.name(), cursor_key)
     }
 
+    /// Every typed cursor `harness` keeps, by key.
+    pub fn harness_cursors(&self, harness: HarnessId) -> Result<Vec<StoredHarnessCursor>> {
+        let keys: Vec<String> = self
+            .conn
+            .prepare("SELECT cursor_key FROM harness_cursors WHERE harness=?1 ORDER BY cursor_key")?
+            .query_map(params![harness.name()], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        keys.iter()
+            .filter_map(|key| Self::harness_cursor_in(&self.conn, harness.name(), key).transpose())
+            .collect()
+    }
+
     fn harness_cursor_in(
         conn: &Connection,
         harness: &str,
@@ -2454,6 +2510,43 @@ impl CvcStore {
             .collect::<std::result::Result<_, _>>()?;
         ids.iter()
             .filter_map(|id| Self::conversation_relation_in(&self.conn, id).transpose())
+            .collect()
+    }
+
+    /// [`Self::harness_commit_evidence`], each row with the worktree its
+    /// reporting interaction was captured in (joined through
+    /// `interaction_id`), so that a replayed commit claims only rows of that
+    /// worktree.
+    pub(crate) fn harness_commit_evidence_reported_in(
+        &self,
+        harness: HarnessId,
+        family_root: &str,
+    ) -> Result<Vec<(HarnessCommitEvidence, Option<String>)>> {
+        self.conn
+            .prepare("SELECT e.family_root, e.interaction_id, e.commit_oid, e.response_at, i.capture_worktree FROM harness_commit_evidence e JOIN interactions i ON i.id = e.interaction_id WHERE e.harness=?1 AND e.family_root=?2 ORDER BY e.response_at, e.interaction_id, e.commit_oid")?
+            .query_map(params![harness.name(), family_root], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .map(|row| {
+                let (family_root, interaction, commit, response_at, worktree) = row?;
+                Ok((
+                    HarnessCommitEvidence {
+                        family_root,
+                        interaction_id: interaction.parse().map_err(|_| {
+                            DbError::Migration("stored commit evidence is malformed".into())
+                        })?,
+                        commit: CommitSha::new(commit),
+                        response_at,
+                    },
+                    worktree,
+                ))
+            })
             .collect()
     }
 
@@ -2797,18 +2890,22 @@ impl CvcStore {
         if !family_bound {
             return Ok(false);
         }
-        let stored: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM interactions WHERE id=?1 AND conversation_id=?2 AND capture_source=?3)",
-            params![
-                evidence.interaction_id.as_str(),
-                conversation_id,
-                harness.capture_source_str()
-            ],
-            |row| row.get(0),
-        )?;
-        if !stored {
+        // The response's time is the stored interaction's, never the
+        // caller's: a replayed commit is bounded by it.
+        let response_at: Option<i64> = tx
+            .query_row(
+                "SELECT timestamp FROM interactions WHERE id=?1 AND conversation_id=?2 AND capture_source=?3",
+                params![
+                    evidence.interaction_id.as_str(),
+                    conversation_id,
+                    harness.capture_source_str()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(response_at) = response_at else {
             return Ok(false);
-        }
+        };
         tx.execute(
             "INSERT OR IGNORE INTO harness_commit_evidence(harness,family_root,interaction_id,commit_oid,response_at) VALUES (?1,?2,?3,?4,?5)",
             params![
@@ -2816,7 +2913,7 @@ impl CvcStore {
                 evidence.family_root,
                 evidence.interaction_id.as_str(),
                 commit,
-                evidence.response_at
+                response_at
             ],
         )?;
         Ok(true)
@@ -2977,17 +3074,56 @@ impl CvcStore {
         Ok(true)
     }
 
+    /// Caps every wait of this store's writes for another writer at
+    /// `deadline`, until the returned guard is dropped: the busy timeout of
+    /// each writing transaction (at most two seconds) and the retries of a
+    /// harness batch (at most five). A write is still allowed
+    /// [`MIN_CAPPED_WAIT`] when the deadline is near or past. A hook's run
+    /// sets its own deadline here, so that a busy database cannot hold it
+    /// past its budget; `None` leaves the waits as they are.
+    pub(crate) fn cap_write_waits(&self, deadline: Option<Instant>) -> WriteWaitCap<'_> {
+        let previous = self.write_deadline.replace(deadline);
+        WriteWaitCap {
+            store: self,
+            previous,
+        }
+    }
+
+    /// The longest `wanted` wait a write may still take now, under
+    /// [`Self::cap_write_waits`].
+    fn capped_wait(&self, wanted: Duration) -> Duration {
+        match self.write_deadline.get() {
+            Some(deadline) => wanted.min(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(MIN_CAPPED_WAIT),
+            ),
+            None => wanted,
+        }
+    }
+
+    /// Sets the connection's busy timeout for the next writing transaction:
+    /// [`BUSY_TIMEOUT`], capped by [`Self::cap_write_waits`].
+    fn apply_busy_timeout(&self) -> Result<()> {
+        if self.write_deadline.get().is_some() {
+            self.conn.busy_timeout(self.capped_wait(BUSY_TIMEOUT))?;
+        }
+        Ok(())
+    }
+
     /// Runs `body` inside an immediate transaction, retrying with backoff while
     /// another process holds the write lock, up to a bounded budget. The short
     /// connection-level busy timeout stays as it is because Git hooks must not
-    /// wait; harness ingests may.
+    /// wait; harness ingests may. Both waits are capped by
+    /// [`Self::cap_write_waits`].
     fn with_immediate_write_retry<T>(
         &self,
         mut body: impl FnMut(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let deadline = Instant::now() + HARNESS_WRITE_RETRY_BUDGET;
+        let deadline = Instant::now() + self.capped_wait(HARNESS_WRITE_RETRY_BUDGET);
         let mut delay = Duration::from_millis(50);
         loop {
+            self.apply_busy_timeout()?;
             let attempt = (|| {
                 let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
                 let value = body(&tx)?;
@@ -3425,15 +3561,54 @@ impl CvcStore {
         self.floating_interactions(Some(capture_worktree))
     }
 
-    /// [`Self::get_floating_interactions_for_worktree`], of one capture
-    /// source only when `capture_source` names one (a harness family rescue
-    /// claims only its own harness's rows).
-    pub(crate) fn floating_interactions_of_source(
+    /// The interactions [`Self::get_floating_interactions_for_worktree`]
+    /// returns that are in one of `conversations`, of one capture source only
+    /// when `capture_source` names one (a harness family rescue claims only
+    /// its own harness's rows): their id, conversation, time and worktree,
+    /// and none of their captured text. What a family's commit rescue needs
+    /// to choose what to claim, filtered here rather than by its caller.
+    pub(crate) fn floating_family_interactions(
         &self,
         capture_worktree: &str,
         capture_source: Option<&str>,
-    ) -> Result<Vec<Interaction>> {
-        self.floating_interactions_where(Some(capture_worktree), capture_source)
+        conversations: &[&str],
+    ) -> Result<Vec<FloatingInteraction>> {
+        let conversations = serde_json::to_string(conversations)
+            .map_err(|error| DbError::Migration(error.to_string()))?;
+        self.conn
+            .prepare(
+                "SELECT i.id, i.conversation_id, i.timestamp, i.capture_worktree
+                 FROM interactions i
+                 LEFT JOIN artifact_links al ON i.id = al.interaction_id
+                 WHERE al.interaction_id IS NULL
+                   AND (i.capture_worktree IS NULL OR i.capture_worktree = ?1)
+                   AND (?2 IS NULL OR i.capture_source = ?2)
+                   AND i.conversation_id IN (SELECT value FROM json_each(?3))",
+            )?
+            .query_map(
+                params![capture_worktree, capture_source, conversations],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )?
+            .map(|row| {
+                let (id, conversation_id, timestamp, capture_worktree) = row?;
+                let id = id
+                    .parse()
+                    .map_err(|_| DbError::Migration("stored interaction id is malformed".into()))?;
+                Ok(FloatingInteraction {
+                    id,
+                    conversation_id,
+                    timestamp,
+                    capture_worktree,
+                })
+            })
+            .collect()
     }
 
     fn floating_interactions(&self, capture_worktree: Option<&str>) -> Result<Vec<Interaction>> {
@@ -4279,7 +4454,51 @@ impl CvcStore {
             .map_err(|e| DbError::InvalidLink(e.to_string()))?;
         let linked_by = linked_by.as_deref();
 
+        self.apply_busy_timeout()?;
         let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let inserts =
+            Self::link_automatic_tx(&transaction, links, commit_sha, linked_by, trusted_local)?;
+        transaction.commit()?;
+        Ok(inserts)
+    }
+
+    /// [`Self::link_automatic_interaction_batch_trusted`] for a harness
+    /// family's commit rescue, which is not a Git hook and may wait: the
+    /// transaction is retried while another writer holds the database, up to
+    /// the harness retry budget, capped by [`Self::cap_write_waits`].
+    pub(crate) fn link_rescued_interaction_batch(
+        &self,
+        links: &[(&InteractionId, &str)],
+        commit_sha: &CommitSha,
+        linked_by: Option<&str>,
+    ) -> Result<usize> {
+        if let Some((_, link_type)) = links
+            .iter()
+            .find(|(_, link_type)| !matches!(*link_type, "generated" | "temporal"))
+        {
+            return Err(DbError::InvalidLink((*link_type).to_owned()));
+        }
+        if !is_safe_commit_sha(commit_sha.as_str()) {
+            return Err(DbError::InvalidLink("invalid commit SHA".into()));
+        }
+        let linked_by = linked_by
+            .map(privacy::scrub)
+            .transpose()
+            .map_err(|e| DbError::InvalidLink(e.to_string()))?;
+        let linked_by = linked_by.as_deref();
+        self.with_immediate_write_retry(|tx| {
+            Self::link_automatic_tx(tx, links, commit_sha, linked_by, true)
+        })
+    }
+
+    /// The inserts of an automatic link batch, inside `transaction`.
+    fn link_automatic_tx(
+        transaction: &Transaction<'_>,
+        links: &[(&InteractionId, &str)],
+        commit_sha: &CommitSha,
+        linked_by: Option<&str>,
+        trusted_local: bool,
+    ) -> Result<usize> {
         let mut inserts = 0;
         for (interaction_id, link_type) in links {
             match transaction.execute(
@@ -4340,7 +4559,6 @@ impl CvcStore {
                 transaction.execute("INSERT OR IGNORE INTO derivation_observations(event_id,source_fingerprint,source_key,origin,trusted_local) VALUES(?1,NULL,?1,'local_api',1)", params![key])?;
             }
         }
-        transaction.commit()?;
         Ok(inserts)
     }
 
@@ -5980,6 +6198,149 @@ mod harness_batch_tests {
             .unwrap()
             .with_evidence(vec![evidence(conv, &a_id, commit(4))]);
         assert_eq!(store.capture_harness_batch(b).unwrap().evidence_skipped, 1);
+    }
+
+    /// The response's time a row records is the stored interaction's, not
+    /// the one the batch passes: a replayed commit is bounded by it.
+    #[test]
+    fn commit_evidence_records_the_stored_responses_time() {
+        let store = CvcStore::open(":memory:").unwrap();
+        let conv = "codex:t1";
+        let a = capture(HarnessId::Codex, conv, "resp:a");
+        let a_id = a.interaction_id().clone();
+        let claimed = HarnessCommitEvidence {
+            response_at: 42,
+            ..evidence(conv, &a_id, commit(1))
+        };
+        store
+            .capture_harness_batch(
+                batch(conv)
+                    .with_captures(vec![a])
+                    .with_evidence(vec![claimed]),
+            )
+            .unwrap();
+        let stored = store
+            .harness_commit_evidence(HarnessId::Codex, conv)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].response_at, 1_700_000_000);
+    }
+
+    /// Every typed cursor of one harness, by key, and none of another's.
+    #[test]
+    fn a_harness_lists_its_own_typed_cursors() {
+        let store = CvcStore::open(":memory:").unwrap();
+        for conv in ["codex:b", "codex:a"] {
+            store
+                .capture_harness_batch(batch(conv).with_cursor(cursor(conv, 0, 1, &forward)))
+                .unwrap();
+        }
+        let keys: Vec<String> = store
+            .harness_cursors(HarnessId::Codex)
+            .unwrap()
+            .into_iter()
+            .map(|cursor| cursor.cursor_key)
+            .collect();
+        assert_eq!(keys, ["codex:a", "codex:b"]);
+        assert!(store
+            .harness_cursors(HarnessId::ClaudeCode)
+            .unwrap()
+            .is_empty());
+    }
+
+    /// The rescue's link batch is retried while another writer holds the
+    /// database past the two-second busy timeout a single attempt (the
+    /// linker's, which a Git hook runs) gives up at, and under a deadline it
+    /// gives up by the deadline instead.
+    #[test]
+    fn the_rescues_link_batch_is_retried_and_capped_by_the_deadline() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cvc").join("index.db");
+        let store = CvcStore::open(&path).unwrap();
+        let a = capture(HarnessId::Codex, "codex:t1", "resp:a");
+        let id = a.interaction_id().clone();
+        store
+            .capture_harness_batch(batch("codex:t1").with_captures(vec![a]))
+            .unwrap();
+        let links = [(&id, "generated")];
+        let sha = commit(1);
+
+        let holder = {
+            let path = path.clone();
+            let (held, wait) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let other = Connection::open(&path).unwrap();
+                other.execute_batch("BEGIN IMMEDIATE").unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(2600));
+                other.execute_batch("ROLLBACK").unwrap();
+            });
+            wait.recv().unwrap();
+            thread
+        };
+        let started = Instant::now();
+        {
+            let _cap = store.cap_write_waits(Some(started + Duration::from_millis(300)));
+            assert!(matches!(
+                store.link_rescued_interaction_batch(&links, &sha, None),
+                Err(DbError::Sqlite(_))
+            ));
+        }
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        assert_eq!(
+            store
+                .link_rescued_interaction_batch(&links, &sha, None)
+                .unwrap(),
+            1
+        );
+        assert!(started.elapsed() >= Duration::from_millis(2500));
+        holder.join().unwrap();
+    }
+
+    /// Under a deadline, a batch that meets another writer's lock gives up by
+    /// the deadline (a brief wait at least) rather than after the five
+    /// seconds of retries it would otherwise wait; once the cap is dropped,
+    /// the waits are as before.
+    #[test]
+    fn write_waits_are_capped_by_the_deadline() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cvc").join("index.db");
+        let store = CvcStore::open(&path).unwrap();
+        let wants = |store: &CvcStore| store.capped_wait(HARNESS_WRITE_RETRY_BUDGET);
+        assert_eq!(wants(&store), HARNESS_WRITE_RETRY_BUDGET);
+        {
+            let _past = store.cap_write_waits(Some(Instant::now()));
+            assert_eq!(wants(&store), MIN_CAPPED_WAIT);
+        }
+        assert_eq!(wants(&store), HARNESS_WRITE_RETRY_BUDGET);
+
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = Instant::now();
+        let refused = {
+            let _cap = store.cap_write_waits(Some(started + Duration::from_millis(300)));
+            store.capture_harness_batch(batch("codex:t1").with_captures(vec![capture(
+                HarnessId::Codex,
+                "codex:t1",
+                "resp:a",
+            )]))
+        };
+        let took = started.elapsed();
+        assert!(
+            matches!(refused, Err(DbError::Sqlite(_))),
+            "{:?}",
+            refused.map(|_| ())
+        );
+        assert!(took < Duration::from_millis(1500), "{took:?}");
+        other.execute_batch("ROLLBACK").unwrap();
+        // Nothing of the batch was stored, and the next one is.
+        assert!(store
+            .capture_harness_batch(batch("codex:t1").with_captures(vec![capture(
+                HarnessId::Codex,
+                "codex:t1",
+                "resp:a"
+            )]),)
+            .is_ok());
     }
 
     /// In an unprefixed Claude Code session, only Claude Code's own
