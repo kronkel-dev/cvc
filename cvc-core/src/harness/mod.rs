@@ -36,6 +36,7 @@ pub mod fields;
 pub mod foreign_sqlite;
 pub mod id;
 pub mod lock;
+pub mod place;
 pub mod record;
 pub mod seal;
 

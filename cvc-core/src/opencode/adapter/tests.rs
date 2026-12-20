@@ -655,23 +655,6 @@ fn a_session_is_recorded_where_it_started() {
     assert!(Adapter.locate_session(ROOT_SESSION, &there).is_ok());
 }
 
-#[test]
-fn session_directories_are_checked_before_use() {
-    for directory in [
-        r"\\server\share\repo",
-        "//server/share/repo",
-        r"\\?\C:\repo",
-        r"\\.\pipe\repo",
-        "relative/repo",
-        "/repo\0/x",
-        "",
-    ] {
-        assert_eq!(plain_directory(directory), None, "{directory:?}");
-    }
-    let absolute = if cfg!(windows) { r"C:\repo" } else { "/repo" };
-    assert!(plain_directory(absolute).is_some());
-}
-
 /// An operator's final read leaves a running step open even when a later
 /// step follows it; the session's own idle closes it.
 #[test]

@@ -41,6 +41,7 @@ use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, Pla
 use crate::harness::cursor::CursorCodec;
 use crate::harness::drift::DriftRule;
 use crate::harness::family::{Family, UndoneSpan};
+use crate::harness::place::{plain_directory, Place};
 use crate::harness::HarnessId;
 use crate::privacy::is_safe_identifier;
 use crate::repository::RepositoryLayout;
@@ -173,61 +174,11 @@ fn session_id(id: &str) -> Option<&str> {
     (id.starts_with("ses") && is_safe_identifier(id)).then_some(id)
 }
 
-/// Where a session started, relative to the worktree a run records in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    /// Inside this worktree.
-    Here,
-    /// In another worktree of the same repository.
-    OtherWorktree,
-    /// Anywhere else, or nowhere that can be named.
-    Elsewhere,
-}
-
-/// `directory` as a path cvc looks at further, checked before any filesystem
-/// call is made with it.
-fn plain_directory(directory: &str) -> Option<&Path> {
-    if directory.contains('\0') || directory.starts_with("\\\\") || directory.starts_with("//") {
-        return None;
-    }
-    let path = Path::new(directory);
-    if !path.is_absolute() {
-        return None;
-    }
-    #[cfg(windows)]
-    for component in path.components() {
-        if let std::path::Component::Prefix(prefix) = component {
-            if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
-                return None;
-            }
-        }
-    }
-    Some(path)
-}
-
 /// Where `directory` is relative to `layout`'s worktree.
 fn place(directory: &str, layout: &RepositoryLayout) -> Place {
-    let Some(path) = plain_directory(directory) else {
-        return Place::Elsewhere;
-    };
-    if !fs::metadata(path).is_ok_and(|m| m.is_dir()) {
-        return Place::Elsewhere;
-    }
-    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let Ok(found) = RepositoryLayout::discover(path) else {
-        return Place::Elsewhere;
-    };
-    if canonical(found.common_git_dir()) != canonical(layout.common_git_dir()) {
-        return Place::Elsewhere;
-    }
-    let (Ok(here), Ok(there)) = (layout.worktree_root(), found.worktree_root()) else {
-        return Place::Elsewhere;
-    };
-    let here = canonical(here);
-    if canonical(there) == here && canonical(path).starts_with(&here) {
-        Place::Here
-    } else {
-        Place::OtherWorktree
+    match plain_directory(directory) {
+        Some(path) => crate::harness::place::place(path, layout),
+        None => Place::Elsewhere,
     }
 }
 
@@ -729,6 +680,7 @@ impl Installer for Adapter {
                 location: file.path,
                 removed: usize::from(removed),
                 deleted_file: removed,
+                notes: Vec::new(),
             })
         })
     }
@@ -745,6 +697,7 @@ impl Installer for Adapter {
             location: file.path,
             removed: usize::from(removed),
             deleted_file: removed,
+            notes: Vec::new(),
         })
     }
 
