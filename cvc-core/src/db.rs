@@ -3561,6 +3561,19 @@ impl CvcStore {
         self.floating_interactions(Some(capture_worktree))
     }
 
+    /// [`Self::get_floating_interactions_for_worktree`] without the rows of
+    /// the capture sources `excluded` names: what the post-commit linker may
+    /// consider, which leaves the thoughts of a harness that records its own
+    /// commit evidence to that evidence
+    /// (`HarnessId::links_only_by_own_commit_evidence`).
+    pub(crate) fn floating_interactions_for_linker(
+        &self,
+        capture_worktree: &str,
+        excluded: &[&str],
+    ) -> Result<Vec<Interaction>> {
+        self.floating_interactions_where(Some(capture_worktree), excluded)
+    }
+
     /// The interactions [`Self::get_floating_interactions_for_worktree`]
     /// returns that are in one of `conversations`, of one capture source only
     /// when `capture_source` names one (a harness family rescue claims only
@@ -3612,14 +3625,16 @@ impl CvcStore {
     }
 
     fn floating_interactions(&self, capture_worktree: Option<&str>) -> Result<Vec<Interaction>> {
-        self.floating_interactions_where(capture_worktree, None)
+        self.floating_interactions_where(capture_worktree, &[])
     }
 
     fn floating_interactions_where(
         &self,
         capture_worktree: Option<&str>,
-        capture_source: Option<&str>,
+        excluded_sources: &[&str],
     ) -> Result<Vec<Interaction>> {
+        let excluded_sources = serde_json::to_string(excluded_sources)
+            .map_err(|error| DbError::Migration(error.to_string()))?;
         // Interactions that are NOT in artifact_links
         let mut stmt = self.conn.prepare(
             "SELECT i.id, i.conversation_id, i.parent_id, i.timestamp, i.author, i.user_prompt,
@@ -3628,10 +3643,10 @@ impl CvcStore {
              LEFT JOIN artifact_links al ON i.id = al.interaction_id
              WHERE al.interaction_id IS NULL
                AND (?1 IS NULL OR i.capture_worktree IS NULL OR i.capture_worktree = ?1)
-               AND (?2 IS NULL OR i.capture_source = ?2)",
+               AND i.capture_source NOT IN (SELECT value FROM json_each(?2))",
         )?;
 
-        let rows = stmt.query_map(params![capture_worktree, capture_source], |row| {
+        let rows = stmt.query_map(params![capture_worktree, excluded_sources], |row| {
             let parent_id_str: Option<String> = row.get(2)?;
             let timestamp: i64 = row.get(3)?;
             let author_str: String = row.get(4)?;
