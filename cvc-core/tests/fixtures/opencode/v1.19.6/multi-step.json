@@ -1,0 +1,685 @@
+{
+ "about": "A synthetic OpenCode 1.19.6 session: a multi-step tool turn that commits, an interrupted step, a compaction, an unfamiliar part, an open step, and message ids on both sides of the 2026-08-14 id wrap.",
+ "project": [
+  {
+   "id": "prj_fixture",
+   "worktree": "__WORKTREE__"
+  }
+ ],
+ "session": [
+  {
+   "id": "ses_fixture0000000000000001",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Add a greeting",
+   "version": "1.19.6",
+   "agent": "build",
+   "time_created": 1786000000000,
+   "time_updated": 1786000041000
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_f0000000001aUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_f0000000001aUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000003000
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_00000000003cStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000010000,
+   "time_updated": 1786000010000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_f0000000001aUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000010000,
+     "completed": 1786000012000
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_00000000004dStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000013000,
+   "time_updated": 1786000013000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_f0000000001aUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000013000,
+     "completed": 1786000014000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_00000000005eUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000020000,
+   "time_updated": 1786000020000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000020000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_00000000006fStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000021000,
+   "time_updated": 1786000021000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_00000000005eUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000021000,
+     "completed": 1786000022000
+    },
+    "error": {
+     "name": "MessageAbortedError",
+     "data": {
+      "message": "aborted"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_00000000007gUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000030000,
+   "time_updated": 1786000030000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000030000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_00000000008hStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000031000,
+   "time_updated": 1786000031000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_00000000007gUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000031000,
+     "completed": 1786000032000
+    },
+    "finish": "stop",
+    "summary": true
+   }
+  },
+  {
+   "id": "msg_00000000009iUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000033000,
+   "time_updated": 1786000033000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000033000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_0000000000ajStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000034000,
+   "time_updated": 1786000034000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_00000000009iUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000034000,
+     "completed": 1786000035000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_0000000000bkUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000040000,
+   "time_updated": 1786000040000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000040000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_0000000000clStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000041000,
+   "time_updated": 1786000041000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_0000000000bkUser",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000041000
+    }
+   }
+  }
+ ],
+ "part": [
+  {
+   "id": "prt_f000000001a1",
+   "message_id": "msg_f0000000001aUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000001100,
+   "time_updated": 1786000001100,
+   "data": {
+    "type": "text",
+    "text": "Add a greeting to hello.txt and commit it."
+   }
+  },
+  {
+   "id": "prt_f000000002b1",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_f000000002b2",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "reasoning",
+    "text": "The file does not exist yet; write it first.",
+    "metadata": {
+     "openai": {
+      "itemId": "rs_fixture",
+      "reasoningEncryptedContent": "ENCRYPTED-FIXTURE-REASONING"
+     }
+    },
+    "time": {
+     "start": 1786000002000,
+     "end": 1786000002100
+    }
+   }
+  },
+  {
+   "id": "prt_f000000002b3",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "text",
+    "text": "I will write the file."
+   }
+  },
+  {
+   "id": "prt_f000000002b4",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "tool",
+    "callID": "call_write",
+    "tool": "write",
+    "state": {
+     "status": "completed",
+     "input": {
+      "filePath": "__WORKTREE__/hello.txt",
+      "content": "hello"
+     },
+     "output": "Wrote file successfully.",
+     "title": "write",
+     "metadata": {
+      "exists": false
+     },
+     "time": {
+      "start": 1786000002200,
+      "end": 1786000002300
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_f000000002b5",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "tool",
+    "callID": "call_read",
+    "tool": "read",
+    "state": {
+     "status": "completed",
+     "input": {
+      "filePath": "__WORKTREE__/../outside.txt"
+     },
+     "output": "outside the worktree",
+     "title": "read",
+     "metadata": {},
+     "time": {
+      "start": 1786000002400,
+      "end": 1786000002500
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_f000000002b6",
+   "message_id": "msg_f0000000002bStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_000000003c1",
+   "message_id": "msg_00000000003cStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000010100,
+   "time_updated": 1786000010100,
+   "data": {
+    "type": "tool",
+    "callID": "call_commit",
+    "tool": "bash",
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "git commit -qam 'Add a greeting'",
+      "description": "Commit the greeting"
+     },
+     "output": "CVC: Linked 0 thought(s) to commit abc1234def56.\n",
+     "title": "bash",
+     "metadata": {
+      "exit": 0,
+      "output": "",
+      "description": "Commit"
+     },
+     "time": {
+      "start": 1786000010500,
+      "end": 1786000011500
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_000000004d1",
+   "message_id": "msg_00000000004dStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000013100,
+   "time_updated": 1786000013100,
+   "data": {
+    "type": "text",
+    "text": "Committed the greeting."
+   }
+  },
+  {
+   "id": "prt_000000004d2",
+   "message_id": "msg_00000000004dStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000013100,
+   "time_updated": 1786000013100,
+   "data": {
+    "type": "patch",
+    "hash": "0000000000000000000000000000000000000000",
+    "files": [
+     "__WORKTREE__/hello.txt"
+    ]
+   }
+  },
+  {
+   "id": "prt_000000005e1",
+   "message_id": "msg_00000000005eUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000020100,
+   "time_updated": 1786000020100,
+   "data": {
+    "type": "text",
+    "text": "Now run the tests."
+   }
+  },
+  {
+   "id": "prt_000000005e2",
+   "message_id": "msg_00000000005eUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000020100,
+   "time_updated": 1786000020100,
+   "data": {
+    "type": "text",
+    "synthetic": true,
+    "text": "Called the Read tool with notes.txt"
+   }
+  },
+  {
+   "id": "prt_000000005e3",
+   "message_id": "msg_00000000005eUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000020100,
+   "time_updated": 1786000020100,
+   "data": {
+    "type": "file",
+    "mime": "text/plain",
+    "filename": "notes.txt",
+    "url": "data:text/plain;base64,aGVsbG8="
+   }
+  },
+  {
+   "id": "prt_000000005e4",
+   "message_id": "msg_00000000005eUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000020100,
+   "time_updated": 1786000020100,
+   "data": {
+    "type": "agent",
+    "name": "reviewer"
+   }
+  },
+  {
+   "id": "prt_000000006f1",
+   "message_id": "msg_00000000006fStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000021100,
+   "time_updated": 1786000021100,
+   "data": {
+    "type": "text",
+    "text": "Running the tests"
+   }
+  },
+  {
+   "id": "prt_000000006f2",
+   "message_id": "msg_00000000006fStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000021100,
+   "time_updated": 1786000021100,
+   "data": {
+    "type": "tool",
+    "callID": "call_tests",
+    "tool": "bash",
+    "state": {
+     "status": "running",
+     "input": {
+      "command": "make test"
+     },
+     "metadata": {},
+     "time": {
+      "start": 1786000021500
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_000000007g1",
+   "message_id": "msg_00000000007gUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000030100,
+   "time_updated": 1786000030100,
+   "data": {
+    "type": "compaction",
+    "auto": true
+   }
+  },
+  {
+   "id": "prt_000000008h1",
+   "message_id": "msg_00000000008hStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000031100,
+   "time_updated": 1786000031100,
+   "data": {
+    "type": "text",
+    "text": "Summary: a greeting was added and committed; the tests were interrupted."
+   }
+  },
+  {
+   "id": "prt_000000009i1",
+   "message_id": "msg_00000000009iUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000033100,
+   "time_updated": 1786000033100,
+   "data": {
+    "type": "text",
+    "synthetic": true,
+    "text": "Continue if you have next steps."
+   }
+  },
+  {
+   "id": "prt_00000000aj1",
+   "message_id": "msg_0000000000ajStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000034100,
+   "time_updated": 1786000034100,
+   "data": {
+    "type": "text",
+    "text": "Nothing else is left to do."
+   }
+  },
+  {
+   "id": "prt_00000000aj2",
+   "message_id": "msg_0000000000ajStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000034100,
+   "time_updated": 1786000034100,
+   "data": {
+    "type": "hologram",
+    "beam": "unrecorded"
+   }
+  },
+  {
+   "id": "prt_00000000bk1",
+   "message_id": "msg_0000000000bkUser",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000040100,
+   "time_updated": 1786000040100,
+   "data": {
+    "type": "text",
+    "text": "One more thing."
+   }
+  },
+  {
+   "id": "prt_00000000cl1",
+   "message_id": "msg_0000000000clStep",
+   "session_id": "ses_fixture0000000000000001",
+   "time_created": 1786000041100,
+   "time_updated": 1786000041100,
+   "data": {
+    "type": "text",
+    "text": "Still stream"
+   }
+  }
+ ]
+}

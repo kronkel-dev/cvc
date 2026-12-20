@@ -1633,3 +1633,46 @@ fn status_reports_each_checkout_and_a_skipped_one_by_its_cause() {
     );
     assert_eq!(status, HarnessStatus::default());
 }
+
+/// A thread is recorded by a scan where it started, and a scan says how
+/// many it left to another place.
+#[test]
+fn a_thread_is_recorded_where_it_started() {
+    let fixture = Fixture::new();
+    fixture.commit(1);
+    let linked = fixture._temp.path().join("linked");
+    fixture
+        .layout
+        .repository()
+        .worktree("linked", &linked, None)
+        .unwrap();
+    let linked = fs::canonicalize(&linked).unwrap();
+    let text = fixture
+        .fixture_text("v0.160.1/paginated.jsonl", "")
+        .replace(fixture.root.to_str().unwrap(), linked.to_str().unwrap());
+    fs::write(
+        fixture.home.root().join(DAY).join(Fixture::name(PAGINATED)),
+        text,
+    )
+    .unwrap();
+    let scanned: Vec<String> = Adapter
+        .scan(&fixture.layout)
+        .unwrap()
+        .into_iter()
+        .map(|located| located.conversation_id)
+        .collect();
+    assert!(scanned.is_empty(), "{scanned:?}");
+    assert_eq!(
+        Adapter.scan_notes(&fixture.layout).unwrap(),
+        ["1 Codex session belongs to another worktree of this repository; run `cvc ingest codex --scan` there"]
+    );
+    let there = RepositoryLayout::discover(&linked).unwrap();
+    let scanned: Vec<String> = Adapter
+        .scan(&there)
+        .unwrap()
+        .into_iter()
+        .map(|located| located.conversation_id)
+        .collect();
+    assert_eq!(scanned, [format!("codex:{PAGINATED}")]);
+    assert!(Adapter.scan_notes(&there).unwrap().is_empty());
+}

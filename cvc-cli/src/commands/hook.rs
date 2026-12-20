@@ -617,6 +617,8 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     if exact > 0 {
         println!("CVC: Exactly relinked {exact} squashed thought(s).");
     }
+    drop(store);
+    start_opencode_sweep(repo, current_dir);
 
     Ok(())
 }
@@ -638,6 +640,76 @@ fn evidence_wanted(
     markers.iter().any(|harness| {
         covers(*harness) || (*harness == HarnessId::ClaudeCode && claude_code_installed())
     })
+}
+
+/// The payload of the OpenCode ingest a commit made from an OpenCode
+/// session starts: the session OpenCode names in `OPENCODE_SESSION_ID`, read
+/// through `var`, when it is one of OpenCode's session ids, and the
+/// directory the commit ran in. `None` for anything else.
+fn opencode_sweep_payload(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    directory: &Path,
+) -> Option<String> {
+    let session = var("OPENCODE_SESSION_ID")?.into_string().ok()?;
+    let valid = session.len() <= 200
+        && session.starts_with("ses_")
+        && session.bytes().skip(4).all(|b| b.is_ascii_alphanumeric())
+        && session.len() > 4;
+    if !valid {
+        return None;
+    }
+    let cwd = directory.to_str()?;
+    Some(
+        serde_json::json!({"session_id": session, "hook_event_name": "post-commit", "cwd": cwd})
+            .to_string(),
+    )
+}
+
+/// Starts, in the background and without waiting for it, the OpenCode ingest
+/// of the session that made this commit (#194): the fallback for when CVC's
+/// OpenCode plugin is not installed, so that what led to the commit is
+/// recorded without the person running `cvc ingest opencode`. Only where the
+/// acknowledgement covers OpenCode here. The ingest is the hook mode every
+/// harness uses, which records only a session that started in this
+/// repository; anything that goes wrong here is silent, as the commit
+/// already happened.
+fn start_opencode_sweep(repo: &Repository, directory: &Path) {
+    let Some(payload) = opencode_sweep_payload(|name| env::var_os(name), directory) else {
+        return;
+    };
+    if !privacy::capture_covers(repo, HarnessId::OpenCode.channel()).unwrap_or(false) {
+        return;
+    }
+    let Ok(binary) = env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(binary);
+    command
+        .args(["ingest", "opencode", "--hook"])
+        .current_dir(directory)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Its own process group, so that it outlives the commit's.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.as_bytes());
+    }
 }
 
 /// Whether the CVC store of the repository the hook runs in is read-only
@@ -716,7 +788,10 @@ fn head_short_sha(repo: &Repository) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{evidence_wanted, is_null_oid, observe_pre_push, recheck_line, warning_text};
+    use super::{
+        evidence_wanted, is_null_oid, observe_pre_push, opencode_sweep_payload, recheck_line,
+        warning_text,
+    };
     use cvc_core::codex::hooks::Recheck;
     use cvc_core::harness::HarnessId;
 
@@ -990,6 +1065,29 @@ mod tests {
             warning_text(&"remote is not configured"),
             "remote is not configured"
         );
+    }
+
+    #[test]
+    fn an_opencode_commit_starts_an_ingest_of_its_own_session_only() {
+        let env = |value: &'static str| {
+            move |name: &str| (name == "OPENCODE_SESSION_ID").then(|| value.into())
+        };
+        let directory = std::env::temp_dir();
+        let payload: serde_json::Value = serde_json::from_str(
+            &opencode_sweep_payload(env("ses_0000000000000000000000000a"), &directory).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["session_id"], "ses_0000000000000000000000000a");
+        assert_eq!(payload["hook_event_name"], "post-commit");
+        assert_eq!(payload["cwd"], directory.to_str().unwrap());
+        for value in ["", "ses_", "ses_a b", "ses_../x", "abc", "ses_x;rm"] {
+            assert_eq!(
+                opencode_sweep_payload(env(value), &directory),
+                None,
+                "{value}"
+            );
+        }
+        assert_eq!(opencode_sweep_payload(|_| None, &directory), None);
     }
 
     #[test]

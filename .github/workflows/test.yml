@@ -238,6 +238,24 @@ jobs:
       - name: Check the Agent Skill
         run: node .github/scripts/check-agent-skill.mjs
 
+  opencode-plugin:
+    name: OpenCode plugin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # The plugin `cvc harness install opencode` writes, against stand-ins
+      # for OpenCode 1.x's and 2.x's plugin APIs. It has no dependencies;
+      # OpenCode itself is not installed here.
+      - name: Check the plugin's syntax
+        run: sed 's/__CVC_BINARY__/"\/bin\/true"/' cvc-core/src/opencode/plugin/cvc-capture.js > "$RUNNER_TEMP/cvc-capture.mjs" && node --check "$RUNNER_TEMP/cvc-capture.mjs"
+      - name: Test the plugin
+        run: node --test cvc-core/src/opencode/plugin/cvc-capture.test.mjs
+
   installer-unix:
     name: Shell installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

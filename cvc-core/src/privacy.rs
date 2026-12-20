@@ -3286,8 +3286,8 @@ mod tests {
         // nothing is recorded; the legacy channels are written once each, in
         // channel order.
         let before = privacy_value(&repo);
-        let opencode = PassiveChannel::Harness(HarnessId::OpenCode);
-        assert!(acknowledge_capture_channels_as(&repo, me, &[opencode]).is_err());
+        let cursor = PassiveChannel::Harness(HarnessId::Cursor);
+        assert!(acknowledge_capture_channels_as(&repo, me, &[cursor]).is_err());
         assert_eq!(privacy_value(&repo), before);
         acknowledge_capture_channels_as(
             &repo,

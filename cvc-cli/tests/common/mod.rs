@@ -78,8 +78,12 @@ impl Fixture {
         {
             command.env_remove(name);
         }
-        // Codex's home follows HOME below, never the developer's own.
+        // Codex's and OpenCode's homes follow HOME below, never the
+        // developer's own.
         command.env_remove("CODEX_HOME");
+        for name in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_DB"] {
+            command.env_remove(name);
+        }
         command
             .current_dir(&self.repo)
             .env("HOME", &self.home)
