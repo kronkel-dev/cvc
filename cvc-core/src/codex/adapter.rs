@@ -586,8 +586,11 @@ impl RecordSource for Adapter {
     }
 
     /// Every captured thread that started in this repository and that no
-    /// root's family reaches. Codex's index lists them, else Codex's session
-    /// directories do; each rollout's own first line decides.
+    /// root's family reaches: those Codex's index lists and those Codex's
+    /// session directories hold, one rollout per thread; each rollout's own
+    /// first line decides. The index is only an aid: it is read as Codex
+    /// last checkpointed it, so the threads Codex wrote since are missing
+    /// from it, and the session directories are always searched too.
     fn scan(&self, layout: &RepositoryLayout) -> Result<Vec<Located<Source>>, CodexIngestError> {
         let home = home()?;
         let index = Index::open(&home);
@@ -598,33 +601,42 @@ impl RecordSource for Adapter {
                 .or_insert_with(|| in_repository(Some(directory), layout)),
             None => false,
         };
-        let rollouts: Vec<TrustedRollout> = match &index {
+        let mut rollouts: Vec<(TrustedRollout, bool)> = match &index {
             Some(index) => index
                 .threads()
                 .into_iter()
                 .filter(|thread| here(Some(&thread.cwd)))
                 .filter_map(|thread| home.trusted(&thread.rollout_path).ok())
+                .map(|rollout| (rollout, true))
                 .collect(),
-            None => home.list_rollouts(),
+            None => Vec::new(),
         };
-        // One rollout per thread: a revert file over its base, then the
-        // newest.
-        type Rank = (bool, Option<std::time::SystemTime>);
+        for rollout in home.list_rollouts() {
+            if !rollouts.iter().any(|(known, _)| *known == rollout) {
+                rollouts.push((rollout, false));
+            }
+        }
+        // One rollout per thread: a revert file over its base, then the one
+        // the index names, then the newest.
+        type Rank = (bool, bool, Option<std::time::SystemTime>);
         type Found = (Rank, Option<chrono::DateTime<chrono::Utc>>, Located<Source>);
         let mut found: BTreeMap<String, Found> = BTreeMap::new();
-        for rollout in rollouts {
+        for (rollout, indexed) in rollouts {
             let Ok(meta) = first_meta(&rollout) else {
                 continue;
             };
             if !meta.kind.is_captured() || !here(meta.cwd.as_deref()) {
                 continue;
             }
+            let revert = meta.history_base.is_some()
+                || reader::is_revert_file(&rollout.path.to_string_lossy(), &meta.thread_id);
             let located = located(&meta, rollout, &home, index.as_ref(), None, true)?;
             if located.family_root != located.conversation_id {
                 continue;
             }
             let rank = (
-                meta.history_base.is_some(),
+                revert,
+                indexed,
                 fs::metadata(located.source.path())
                     .and_then(|m| m.modified())
                     .ok(),
@@ -864,12 +876,38 @@ pub const UPDATED_NOTE: &str = "These hooks changed, so Codex treats them as new
 /// What a project install also needs.
 pub const PROJECT_TRUST_NOTE: &str =
     "Codex loads a project's hooks only when you trust the project in Codex.";
+/// What a project install says of the worktrees created after it.
+pub const NEW_WORKTREES_NOTE: &str = "Worktrees created from now on (git worktree add) get these hooks too, from Git's post-checkout hook, while capture is acknowledged for Codex. `cvc harness uninstall codex` stops this.";
+
+/// The action of several installs taken together: created when any file was
+/// created and none updated, updated when any was, else already present.
+fn combined(actions: &[hooks::Action]) -> hooks::Action {
+    if actions.contains(&hooks::Action::Updated) {
+        hooks::Action::Updated
+    } else if actions.contains(&hooks::Action::Created) {
+        hooks::Action::Created
+    } else {
+        hooks::Action::AlreadyPresent
+    }
+}
+
+fn action_words(action: hooks::Action) -> &'static str {
+    match action {
+        hooks::Action::Created => "installed",
+        hooks::Action::Updated => "updated",
+        hooks::Action::AlreadyPresent => "already present",
+    }
+}
 
 impl Installer for Adapter {
     fn scopes(&self) -> &'static [InstallScope] {
         &[InstallScope::Project, InstallScope::User]
     }
 
+    /// The project scope writes every checkout's `.codex/hooks.json`, since
+    /// Codex reads a linked worktree's own, and records the install so that
+    /// Git's `post-checkout` hook gives a worktree created later the same
+    /// file (as for Claude Code).
     fn install(
         &self,
         context: &InstallContext<'_>,
@@ -877,30 +915,89 @@ impl Installer for Adapter {
         binary: &Path,
     ) -> anyhow::Result<InstallOutcome> {
         let command = hooks::hook_command(binary)?;
-        let file = self.hooks_file(context, scope)?;
         let mut warnings = Vec::new();
         let mut notes = Vec::new();
-        match scope {
+        let (location, action) = match scope {
             InstallScope::Project => {
-                if !hooks::prepare_project(context.layout)? {
-                    warnings.push(format!(
-                        "Git does not ignore {}; it holds a machine-specific path and must not be committed",
-                        hooks::PROJECT_HOOKS_RELATIVE_PATH
-                    ));
+                let roots = hooks::checkout_roots(context.layout)?;
+                let skipped = hooks::prepare_project(context.layout, &roots)?;
+                let mut actions = Vec::new();
+                let mut location = None;
+                for (n, (root, skip)) in roots.iter().zip(skipped).enumerate() {
+                    let file = hooks::checkout_file(root);
+                    if let Some(reason) = skip {
+                        let why = match reason {
+                            hooks::CreateRefused::IgnoreUnknown => format!(
+                                "Git could not say whether it ignores {} there",
+                                hooks::PROJECT_HOOKS_RELATIVE_PATH
+                            ),
+                            _ => format!(
+                                "Git does not ignore {} there (a .gitignore rule overrides CVC's info/exclude entry)",
+                                hooks::PROJECT_HOOKS_RELATIVE_PATH
+                            ),
+                        };
+                        warnings.push(format!(
+                            "skipped {}: {why}; the file would hold a machine-specific path a commit could carry, so nothing was written there (fix the rule, then run `cvc harness install codex` again)",
+                            root.display()
+                        ));
+                        continue;
+                    }
+                    let action = hooks::install(&file, &command)?;
+                    location.get_or_insert_with(|| file.path.clone());
+                    if n > 0 {
+                        notes.push(format!(
+                            "{} in the linked worktree's {}",
+                            action_words(action),
+                            file.path.display()
+                        ));
+                    }
+                    actions.push(action);
                 }
+                let Some(location) = location else {
+                    anyhow::bail!(
+                        "nothing installed: Git does not ignore {} in any checkout of this repository; fix the .gitignore rule, or use `--scope user`",
+                        hooks::PROJECT_HOOKS_RELATIVE_PATH
+                    );
+                };
                 notes.push(PROJECT_TRUST_NOTE.to_owned());
+                match crate::harness::record::write_record(
+                    context.layout,
+                    HarnessId::Codex,
+                    binary,
+                ) {
+                    Ok(()) => match crate::hooks::install_post_checkout(context.layout) {
+                        Ok(outcome) if outcome.action == crate::hooks::HookAction::SkippedNotShell => {
+                            warnings.push(format!(
+                                "{} is not a shell script, so worktrees created from now on do not get these hooks; run `cvc harness install codex` again after creating one",
+                                outcome.hook_path.display()
+                            ))
+                        }
+                        Ok(_) => notes.push(NEW_WORKTREES_NOTE.to_owned()),
+                        Err(error) => warnings.push(format!(
+                            "could not install the post-checkout Git hook, so worktrees created from now on do not get these hooks: {error:#}"
+                        )),
+                    },
+                    Err(error) => warnings.push(format!(
+                        "could not record this install for new worktrees: {error:#}"
+                    )),
+                }
+                (location, combined(&actions))
             }
             InstallScope::User => {
+                let file = self.hooks_file(context, scope)?;
                 if !fs::metadata(&file.dir).is_ok_and(|metadata| metadata.is_dir()) {
                     anyhow::bail!(
                         "{} does not exist; run Codex once, or set CODEX_HOME, first",
                         file.dir.display()
                     );
                 }
+                let action = hooks::install(&file, &command)?;
+                (file.path, action)
             }
-            InstallScope::Checkout => {}
-        }
-        let action = hooks::install(&file, &command)?;
+            InstallScope::Checkout => {
+                anyhow::bail!("Codex's hooks are installed for the project or for the user")
+            }
+        };
         notes.push(
             match action {
                 hooks::Action::Updated => UPDATED_NOTE,
@@ -910,7 +1007,7 @@ impl Installer for Adapter {
         );
         Ok(InstallOutcome {
             scope,
-            location: file.path,
+            location,
             action: match action {
                 hooks::Action::Created => InstallAction::Created,
                 hooks::Action::Updated => InstallAction::Updated,
@@ -934,39 +1031,95 @@ impl Installer for Adapter {
                 location: file.path,
                 removed,
                 deleted_file,
+                notes: Vec::new(),
             })
         })
     }
 
+    /// The project scope removes CVC's entries from every checkout's file
+    /// and the record that gives them to new worktrees.
     fn uninstall(
         &self,
         context: &InstallContext<'_>,
         scope: InstallScope,
     ) -> anyhow::Result<UninstallOutcome> {
-        let file = self.hooks_file(context, scope)?;
-        let (removed, deleted_file) = hooks::uninstall(&file)?;
-        if deleted_file && scope == InstallScope::Project {
-            // The directory goes only when nothing else is in it.
-            let _ = fs::remove_dir(&file.dir);
+        if scope != InstallScope::Project {
+            let file = self.hooks_file(context, scope)?;
+            let (removed, deleted_file) = hooks::uninstall(&file)?;
+            return Ok(UninstallOutcome {
+                scope,
+                location: file.path,
+                removed,
+                deleted_file,
+                notes: Vec::new(),
+            });
+        }
+        let roots = hooks::checkout_roots(context.layout)?;
+        let mut notes = Vec::new();
+        let mut main = (0, false);
+        for (n, root) in roots.iter().enumerate() {
+            let file = hooks::checkout_file(root);
+            let (removed, deleted_file) = hooks::uninstall(&file)?;
+            if deleted_file {
+                // The directory goes only when nothing else is in it.
+                let _ = fs::remove_dir(&file.dir);
+            }
+            if n == 0 {
+                main = (removed, deleted_file);
+            } else if removed > 0 {
+                notes.push(format!(
+                    "removed {removed} CVC hook entr{} from the linked worktree's {}",
+                    if removed == 1 { "y" } else { "ies" },
+                    file.path.display()
+                ));
+            }
+        }
+        if crate::harness::record::clear_record(context.layout, HarnessId::Codex)? {
+            notes.push("New worktrees will no longer get the Codex hooks.".to_owned());
         }
         Ok(UninstallOutcome {
             scope,
-            location: file.path,
-            removed,
-            deleted_file,
+            location: hooks::checkout_file(&roots[0]).path,
+            removed: main.0,
+            deleted_file: main.1,
+            notes,
         })
     }
 
+    /// The project scope counts as installed only when every checkout's file
+    /// holds CVC's entries; each checkout is reported.
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus> {
         let mut status = HarnessStatus::default();
-        for scope in self.scopes() {
-            match self.hooks_file(context, *scope) {
-                Ok(file) if hooks::installed(&file) => status.installed.push(*scope),
-                Ok(_) => {}
-                Err(error) => status.problems.push(error.to_string()),
+        match hooks::project_files(context.layout) {
+            Ok(files) => {
+                let installed: Vec<bool> = files.iter().map(hooks::installed).collect();
+                if installed.iter().all(|installed| *installed) {
+                    status.installed.push(InstallScope::Project);
+                }
+                if installed.iter().any(|installed| *installed) {
+                    for (file, installed) in files.iter().zip(&installed) {
+                        if *installed {
+                            status.notes.push(format!(
+                                "project hooks installed in {}",
+                                file.path.display()
+                            ));
+                        } else {
+                            status.problems.push(format!(
+                                "no CVC hooks in {}; run `cvc harness install codex` to add them",
+                                file.path.display()
+                            ));
+                        }
+                    }
+                }
             }
+            Err(error) => status.problems.push(error.to_string()),
         }
-        if !status.installed.is_empty() {
+        match self.hooks_file(context, InstallScope::User) {
+            Ok(file) if hooks::installed(&file) => status.installed.push(InstallScope::User),
+            Ok(_) => {}
+            Err(error) => status.problems.push(error.to_string()),
+        }
+        if !status.installed.is_empty() || !status.notes.is_empty() {
             status.notes.push(
                 "Codex runs these hooks only once you approve them in /hooks; cvc cannot see whether you have"
                     .to_owned(),

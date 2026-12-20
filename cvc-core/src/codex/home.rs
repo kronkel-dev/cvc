@@ -230,7 +230,7 @@ fn walk_dir(dir: &Path, depth: usize, budget: &mut usize, visit: &mut dyn FnMut(
 /// `rollout-<local time>-<thread>_<rollout id>`, with `.jsonl` or
 /// `.jsonl.zst`, the time being `YYYY-MM-DDTHH-MM-SS`. Thread ids hold no
 /// `_`.
-fn named_thread(name: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn named_thread(name: &str) -> Option<(&str, Option<&str>)> {
     let rest = name.strip_prefix("rollout-")?;
     let stem = rest
         .strip_suffix(".jsonl.zst")

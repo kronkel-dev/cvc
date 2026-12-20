@@ -1,4 +1,5 @@
 use crate::db::CvcStore;
+use crate::harness::HarnessId;
 use crate::models::{CommitSha, Interaction, InteractionId};
 use chrono::{DateTime, Duration, Utc};
 use git2::{DiffOptions, Repository};
@@ -111,8 +112,17 @@ pub fn link_current_commit_with_policy(
     let capture_worktree = crate::repository::worktree_origin_fingerprint(workdir)
         .map_err(|error| LinkerError::Origin(error.to_string()))?;
 
+    // A harness that records its own commit evidence links its thoughts by
+    // that evidence alone (`HarnessId::links_only_by_own_commit_evidence`):
+    // the window would hand another session's commit its finished or undone
+    // responses.
+    let excluded: Vec<&str> = HarnessId::ALL
+        .into_iter()
+        .filter(|harness| harness.links_only_by_own_commit_evidence())
+        .map(HarnessId::capture_source_str)
+        .collect();
     let eligible: Vec<Interaction> = db
-        .get_floating_interactions_for_worktree(&capture_worktree)?
+        .floating_interactions_for_linker(&capture_worktree, &excluded)?
         .into_iter()
         .filter(|node| node.timestamp > lower_bound && node.timestamp <= upper_bound)
         .collect();

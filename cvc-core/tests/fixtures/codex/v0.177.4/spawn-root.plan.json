@@ -1,0 +1,149 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "495f20d5-d369-8433-b194-39ca23287e1e",
+      "key": "resp:resp_r1",
+      "model": "gpt-fixture-3",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Ask a helper to add the greeting, then commit."
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:03+00:00",
+      "tools": [
+        {
+          "arguments": "{\"agent_type\":\"worker\",\"fixture_unlisted\":\"[cvc: not recorded]\",\"message\":\"[cvc: encrypted, not recorded]\",\"task_name\":\"greet\"}",
+          "name": "collaboration.spawn_agent",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "be47a89e-0f0c-8ae8-aa2b-18894d4e435d",
+      "key": "resp:resp_r2",
+      "model": "gpt-fixture-3",
+      "parent": "495f20d5-d369-8433-b194-39ca23287e1e",
+      "reasoning": null,
+      "response": null,
+      "start": "Ordinal(9)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "collaboration.spawn_agent",
+          "text": "{\"task_name\": \"/root/greet\"}"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:05+00:00",
+      "tools": [
+        {
+          "arguments": "{\"fixture_secret\":\"[cvc: encrypted, not recorded]\",\"timeout_ms\":30000}",
+          "name": "collaboration.wait_agent",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [
+        "0a1b2c3d4e5f"
+      ],
+      "context": [],
+      "id": "6295ad09-6b1f-875a-8a2c-5a8df4d05b70",
+      "key": "resp:resp_r3",
+      "model": "gpt-fixture-3",
+      "parent": "be47a89e-0f0c-8ae8-aa2b-18894d4e435d",
+      "reasoning": null,
+      "response": "Committing.",
+      "start": "Ordinal(15)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "collaboration.wait_agent",
+          "text": "{\"message\": \"Wait completed.\", \"timed_out\": false}"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:10+00:00",
+      "tools": [
+        {
+          "arguments": "\"text(await tools.exec_command({cmd:\\\"git commit -q -am 'Add the greeting'\\\"}))\"",
+          "name": "exec",
+          "protocol": "native",
+          "status": "Success",
+          "within": null
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "9e8013f1-2243-8786-9fb4-d03b4011a770",
+      "key": "resp:resp_r4",
+      "model": "gpt-fixture-3",
+      "parent": "6295ad09-6b1f-875a-8a2c-5a8df4d05b70",
+      "reasoning": null,
+      "response": "Committed the greeting.",
+      "start": "Ordinal(19)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "exec",
+          "text": "Script completed\nWall time 0.2 seconds\nOutput:\n\n{\"chunk_id\":\"chunk-fixture\",\"wall_time_seconds\":0,\"exit_code\":0,\"original_token_count\":12,\"output\":\"CVC: Linked 0 thought(s) to commit 0a1b2c3d4e5f.\\n\"}"
+        }
+      ],
+      "timestamp": "2026-01-01T00:00:13+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "children": [
+    {
+      "agent_id": "00000000-0000-7000-8000-00000000c021",
+      "evidence": "ParentRecord",
+      "kind": "Subagent",
+      "spawn_call_id": null,
+      "spawn_key": null
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "inter_agent_communication_metadata": 1,
+      "response_item.agent_message": 1
+    }
+  },
+  "first_prompt": "Ask a helper to add the greeting, then commit.",
+  "parent": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 6970,
+    "carry_extra": {
+      "turn_context": 880
+    },
+    "last_ordinal": 18
+  }
+}
