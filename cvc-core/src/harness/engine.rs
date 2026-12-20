@@ -809,6 +809,9 @@ fn rescue<E: std::error::Error + Send + Sync + 'static>(
         commit_bearing,
         &stored,
         linked_by.as_deref(),
+        // The gated path links only commits still reached; Claude Code's
+        // 0.7.x-compatible entry points keep 0.7.x's rule.
+        run.consent == Consent::Covered,
     )?;
     Ok((rescued.links, elsewhere + rescued.unreachable))
 }

@@ -245,6 +245,7 @@ pub fn link_family_commits(
         responses,
         &[],
         linked_by,
+        false,
     )
     .map(|rescued| rescued.links)
 }
@@ -274,7 +275,11 @@ pub(crate) struct Rescued {
 
 /// [`link_family_commits`] over this run's `responses` and the family's
 /// `replayed` evidence, all of it reported in this worktree (see the module
-/// docs). A commit both name is this run's.
+/// docs). A commit both name is this run's. With `reached_only`, a commit
+/// this run read claims something only while HEAD, a local or
+/// remote-tracking branch or a tag reaches it, as a replayed one does: one
+/// amended or reset away since claims nothing, and still bounds the others.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
     store: &CvcStore,
@@ -283,6 +288,7 @@ pub(crate) fn link_family_evidence(
     responses: &[CommitBearingResponse],
     replayed: &[ReplayedCommit],
     linked_by: Option<&str>,
+    reached_only: bool,
 ) -> Result<Rescued, DbError> {
     if responses.is_empty() && replayed.is_empty() {
         return Ok(Rescued::default());
@@ -383,8 +389,29 @@ pub(crate) fn link_family_evidence(
         verified.retain(|commit| commit.time >= floor);
         replays.retain(|(_, _, time)| *time >= floor);
     }
-    let reached = reachable(repo, &replays);
     let mut unreachable = 0;
+    if reached_only {
+        let this_run: Vec<(Oid, String, i64)> = verified
+            .iter()
+            .filter(|commit| commit.claims == Claims::ThisRun)
+            .filter_map(|commit| {
+                Some((
+                    Oid::from_str(&commit.sha).ok()?,
+                    commit.sha.clone(),
+                    commit.time,
+                ))
+            })
+            .collect();
+        let reached = reachable(repo, &this_run);
+        for commit in &mut verified {
+            if commit.claims == Claims::ThisRun
+                && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
+            {
+                commit.claims = Claims::Nothing;
+            }
+        }
+    }
+    let reached = reachable(repo, &replays);
     for (oid, sha, time) in replays {
         let claims = if reached.contains(&oid) {
             Claims::Replayed
