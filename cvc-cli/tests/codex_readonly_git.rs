@@ -335,10 +335,8 @@ fn ingest_session(fixture: &Fixture, id: &str, output: &str) {
     assert_eq!(ingested.status.code(), Some(0), "{ingested:?}");
 }
 
-/// A commit amended away before the session's ingest runs is no longer
-/// reached: the deferred link attaches nothing to it.
 #[test]
-fn a_commit_amended_away_before_the_ingest_links_nothing() {
+fn commit_evidence_hardening_after_an_amend() {
     if !permissions_bind() {
         eprintln!("skipped: permissions do not bind root");
         return;

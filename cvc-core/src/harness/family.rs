@@ -206,7 +206,7 @@ pub fn resolve_commit(
     now: i64,
 ) -> Option<(String, i64)> {
     let skew = MAX_CLOCK_SKEW_SECS;
-    // By object id only, never by a ref's name.
+    // By object id only.
     if !(4..=40).contains(&candidate.len()) || !candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -275,10 +275,8 @@ pub(crate) struct Rescued {
 
 /// [`link_family_commits`] over this run's `responses` and the family's
 /// `replayed` evidence, all of it reported in this worktree (see the module
-/// docs). A commit both name is this run's. With `reached_only`, a commit
-/// this run read claims something only while HEAD, a local or
-/// remote-tracking branch or a tag reaches it, as a replayed one does: one
-/// amended or reset away since claims nothing, and still bounds the others.
+/// docs). A commit both name is this run's. With `reached_only`, the
+/// commits this run read are held to the replayed ones' reachability.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
