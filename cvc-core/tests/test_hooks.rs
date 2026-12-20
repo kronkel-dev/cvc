@@ -1128,3 +1128,39 @@ fn hooks_run_by_a_posix_shell_get_the_managed_block() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Each harness record is tried on its own: a Claude Code record that names
+/// an older cvc (which knows nothing of Codex) does not keep the Codex
+/// record's binary from running. One binary named by both runs once.
+#[cfg(unix)]
+#[test]
+fn post_checkout_hook_runs_each_recorded_binary_once() -> anyhow::Result<()> {
+    use cvc_core::harness::{record, HarnessId};
+    let run = HookRun::new()?;
+    let layout = RepositoryLayout::discover(run.tmp.path())?;
+    run.record(&run.stub(&run.path("older"), "older", 0));
+    record::write_record(
+        &layout,
+        HarnessId::Codex,
+        &run.stub(&run.path("newer"), "newer", 0),
+    )?;
+    let output = run.run(&[NULL_OID, NEW_OID, "1"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        run.calls(),
+        format!(
+            "older hook post-checkout {NULL_OID} {NEW_OID} 1\nnewer hook post-checkout {NULL_OID} {NEW_OID} 1\n"
+        )
+    );
+
+    // The same binary in both records: started once.
+    fs::remove_file(&run.log)?;
+    record::write_record(&layout, HarnessId::Codex, &run.path("older"))?;
+    assert!(run.run(&[NULL_OID, NEW_OID, "1"]).status.success());
+    assert_eq!(
+        run.calls(),
+        format!("older hook post-checkout {NULL_OID} {NEW_OID} 1\n")
+    );
+    Ok(())
+}

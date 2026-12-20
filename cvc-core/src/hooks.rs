@@ -49,8 +49,11 @@ pub struct HookInstallOutcome {
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
-/// [`crate::claude_code::harness_record`], else `codex.path`), once, and
-/// nothing else; that binary installs every harness whose record is there:
+/// [`crate::claude_code::harness_record`]) and in `codex.path`, each record
+/// on its own, so that a record naming an older cvc, which knows no Codex,
+/// does not keep the other from running; a binary both name runs once. Each
+/// binary installs every harness it knows whose record is there, and
+/// creates only what is not there yet. Nothing else runs:
 /// no `PATH` lookup,
 /// which can find a stale `cvc` or a launcher that downloads on every run, and
 /// no `$HOME`, which a GUI-started Git may not have. A record that exists but
@@ -88,9 +91,10 @@ case "${3:-}:${1:-}" in
 1:*)
     cvc_common=$(git rev-parse --git-common-dir 2>/dev/null) || cvc_common=
     cvc_dir="$cvc_common/cvc/harness"
+    cvc_stop=
     cvc_ran=
     for cvc_harness in claude-code codex; do
-        [ -z "$cvc_ran" ] || break
+        [ -z "$cvc_stop" ] || break
         case "$cvc_harness" in
         claude-code) cvc_agent='Claude Code' ;;
         *) cvc_agent=Codex ;;
@@ -103,7 +107,7 @@ case "${3:-}:${1:-}" in
             # for the first harness, and ends the search.
             if [ -L "$cvc_dir" ] || { [ -e "$cvc_dir" ] && [ ! -d "$cvc_dir" ]; }; then
                 cvc_state=bad
-                cvc_ran=1
+                cvc_stop=1
             elif [ -L "$cvc_record" ]; then
                 cvc_state=bad
             elif [ -e "$cvc_record" ]; then
@@ -123,9 +127,11 @@ case "${3:-}:${1:-}" in
         run)
             if [ ! -e "$cvc_bin" ]; then
                 printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+            elif [ "$cvc_bin" = "$cvc_ran" ]; then
+                :
             elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
                 "$cvc_bin" hook post-checkout "$@" || :
-                cvc_ran=1
+                cvc_ran=$cvc_bin
             else
                 printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
             fi

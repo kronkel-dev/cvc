@@ -161,6 +161,12 @@ fn propagate_codex_harness(cwd: &Path) -> Result<Propagation> {
             "local capture is not acknowledged for Codex in this repository".into(),
         ));
     }
+    // Another recorded binary may have written them first.
+    if let Ok(root) = layout.worktree_root() {
+        if cvc_core::codex::hooks::installed(&cvc_core::codex::hooks::checkout_file(root)) {
+            return Ok(Propagation::Nothing);
+        }
+    }
     match cvc_core::codex::hooks::create_in_worktree(&layout, &command) {
         Ok(()) => Ok(Propagation::Installed),
         Err(error) if error.is::<cvc_core::codex::hooks::CreateRefused>() => {
