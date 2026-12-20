@@ -35,6 +35,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         TEST_HOME.with(|home| *home.borrow_mut() = None);
         TEST_PLUGIN_DIR.with(|dir| *dir.borrow_mut() = None);
+        TEST_READ_DELAY.with(|delay| delay.set(Duration::ZERO));
     }
 }
 
@@ -383,6 +384,50 @@ fn a_childs_hook_ingests_its_whole_family_from_the_root() {
     );
 }
 
+/// Public issue 268: after a subagent's turn, recorded by the child's own
+/// idle run while the root's step was still running, the root's final idle
+/// run records that step and reads every child, which has nothing new, so
+/// it leaves no backlog flag and no pending rescue, even on a slow disk
+/// where reading the root's one step takes most of a second.
+#[test]
+fn a_childs_idle_run_then_the_roots_final_run_leave_no_backlog() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let last_step = "msg_410000004000A";
+    fixture.write(&format!(
+        "UPDATE message SET data = json_remove(data, '$.time.completed') WHERE id = '{last_step}'"
+    ));
+    let child = fixture.hook(idle(CHILD_ONE, &fixture.root)).unwrap();
+    assert_eq!(child.root.pending, 1, "{child:?}");
+    assert!(!child.backlog && !child.rescue_pending, "{child:?}");
+    // The root's step closes, and its own idle starts its final run.
+    fixture.write(&format!(
+        "UPDATE message SET data = json_set(data, '$.time.completed', {}) WHERE id = '{last_step}'",
+        T + 4_500
+    ));
+    TEST_READ_DELAY.with(|delay| delay.set(Duration::from_millis(400)));
+    let root = fixture.hook(idle(FAMILY_ROOT, &fixture.root)).unwrap();
+    assert_eq!(root.root.inserted, 1, "{root:?}");
+    assert_eq!(root.members.len(), 4, "{root:?}");
+    assert!(
+        root.members.iter().all(|member| member.inserted == 0),
+        "{root:?}"
+    );
+    assert!(
+        !root.cut_short && !root.backlog && !root.rescue_pending,
+        "{root:?}"
+    );
+    let stored = fixture
+        .store
+        .harness_cursor(HarnessId::OpenCode, &format!("opencode:{FAMILY_ROOT}"))
+        .unwrap()
+        .unwrap();
+    let carry = MessageCursor::decode_stored(&stored).unwrap().carry;
+    assert!(!carry.backlog && !carry.rescue_pending, "{carry:?}");
+    assert!(engine::backlog::<Adapter>(&fixture.store)
+        .unwrap()
+        .is_empty());
+}
+
 /// A session that started in another directory (another repository, or no
 /// repository at all) is passed over, whatever directory the payload names.
 #[test]
@@ -531,10 +576,14 @@ fn a_payload_value_is_never_quoted_and_a_bad_session_id_records_nothing() {
     }
 }
 
-/// The project plugin goes into this checkout, out of Git's way, and only
-/// CVC's own file is removed again.
+/// Public issue 268: OpenCode 1.19.6 loads only the plugin of the checkout
+/// it runs in, even in a worktree nested inside the main checkout. A project
+/// install writes the plugin, out of Git's way, into every checkout, nested
+/// and not; status reports each, records the binary for new worktrees, and
+/// calls the project installed only while every checkout holds it; uninstall
+/// removes only CVC's own files, from every checkout, and the record.
 #[test]
-fn the_plugin_installs_into_the_checkout_and_out_of_git() {
+fn the_plugin_installs_into_every_checkout_and_out_of_git() {
     let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
     let binary = fixture.root.join("bin-cvc");
     fs::write(&binary, "").unwrap();
@@ -546,69 +595,162 @@ fn the_plugin_installs_into_the_checkout_and_out_of_git() {
     let context = InstallContext {
         layout: &fixture.layout,
     };
+    // A worktree nested inside the main checkout, and one beside it.
+    let nested = linked_worktree(&fixture);
+    let outside = TempDir::new().unwrap();
+    let apart = outside.path().join("apart");
+    fixture
+        .layout
+        .repository()
+        .worktree("apart", &apart, None)
+        .unwrap();
+    let apart = fs::canonicalize(&apart).unwrap();
+    let root = fs::canonicalize(&fixture.root).unwrap();
+    assert!(nested.starts_with(&root));
+
     let outcome = Adapter
         .install(&context, InstallScope::Project, &binary)
         .unwrap();
     assert_eq!(outcome.action, InstallAction::Created);
-    assert_eq!(
-        outcome.location,
-        fs::canonicalize(&fixture.root)
-            .unwrap()
-            .join(plugin::PROJECT_RELATIVE_PATH)
-    );
+    assert_eq!(outcome.location, root.join(plugin::PROJECT_RELATIVE_PATH));
     assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
-    assert!(fixture
-        .layout
-        .repository()
-        .is_path_ignored(plugin::PROJECT_RELATIVE_PATH)
-        .unwrap());
+    for checkout in [&root, &nested, &apart] {
+        let file = plugin::checkout_file(checkout);
+        assert_eq!(
+            plugin::installed(&file),
+            Some(binary.clone()),
+            "{checkout:?}"
+        );
+        let repo = Repository::open(checkout).unwrap();
+        assert!(repo.is_path_ignored(plugin::PROJECT_RELATIVE_PATH).unwrap());
+    }
+    assert!(
+        outcome.notes.contains(&format!(
+            "installed in {}",
+            nested.join(plugin::PROJECT_RELATIVE_PATH).display()
+        )),
+        "{:?}",
+        outcome.notes
+    );
+    assert_eq!(
+        crate::harness::record::read_record(&fixture.layout, HarnessId::OpenCode).unwrap(),
+        Some(binary.clone())
+    );
+
     let status = Adapter.status(&context).unwrap();
     assert_eq!(status.installed, [InstallScope::Project]);
-    // Each worktree is reported: a linked one has no plugin until it is
-    // installed there too.
-    let linked = fixture._temp.path().join("linked");
-    let repo = fixture.layout.repository();
-    let tree = repo.treebuilder(None).unwrap().write().unwrap();
-    let tree = repo.find_tree(tree).unwrap();
-    let signature = Signature::now("Fixture", "fixture@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
-        .unwrap();
-    repo.worktree("linked", &linked, None).unwrap();
-    let notes = Adapter.status(&context).unwrap().notes;
-    let root = fs::canonicalize(&fixture.root).unwrap();
-    assert!(
-        notes.contains(&format!("worktree {}: plugin installed", root.display())),
-        "{notes:?}"
-    );
-    // This linked worktree is inside the main checkout, whose plugin
-    // OpenCode also loads there.
-    let linked = fs::canonicalize(&linked).unwrap();
-    assert!(
-        notes.contains(&format!(
-            "worktree {}: plugin not installed, but OpenCode also loads the plugin of {}, which it is inside",
-            linked.display(),
-            root.display()
-        )),
-        "{notes:?}"
-    );
-    // One outside it does not.
-    let outside = TempDir::new().unwrap();
-    let apart = outside.path().join("apart");
-    repo.worktree("apart", &apart, None).unwrap();
-    let notes = Adapter.status(&context).unwrap().notes;
-    let apart = fs::canonicalize(&apart).unwrap();
-    assert!(
-        notes.contains(&format!(
-            "worktree {}: plugin not installed",
-            apart.display()
-        )),
-        "{notes:?}"
-    );
     assert_eq!(status.binary.as_deref(), Some(binary.as_path()));
+    assert!(status.problems.is_empty(), "{:?}", status.problems);
+    assert!(
+        status.notes.contains(&format!(
+            "plugin installed in {} (this checkout)",
+            root.join(plugin::PROJECT_RELATIVE_PATH).display()
+        )),
+        "{:?}",
+        status.notes
+    );
+    // A nested worktree without its own plugin is reported as missing:
+    // OpenCode does not load the main checkout's there.
+    fs::remove_file(nested.join(plugin::PROJECT_RELATIVE_PATH)).unwrap();
+    let status = Adapter.status(&context).unwrap();
+    assert!(status.installed.is_empty(), "{status:?}");
+    assert!(
+        status.problems.contains(&format!(
+            "no CVC plugin in {}; run `cvc harness install opencode` to add it",
+            nested.join(plugin::PROJECT_RELATIVE_PATH).display()
+        )),
+        "{:?}",
+        status.problems
+    );
+    // Installing again from the nested worktree restores it.
+    let there = RepositoryLayout::discover(&nested).unwrap();
+    let outcome = Adapter
+        .install(
+            &InstallContext { layout: &there },
+            InstallScope::Project,
+            &binary,
+        )
+        .unwrap();
+    assert_eq!(outcome.location, nested.join(plugin::PROJECT_RELATIVE_PATH));
+    assert_eq!(
+        Adapter.status(&context).unwrap().installed,
+        [InstallScope::Project]
+    );
+
     let removed = Adapter.uninstall(&context, InstallScope::Project).unwrap();
-    assert_eq!(removed.removed, 1);
-    assert!(!fixture.root.join(".opencode").exists());
+    assert_eq!((removed.removed, removed.deleted_file), (1, true));
+    assert!(
+        removed
+            .notes
+            .contains(&"New worktrees will no longer get the OpenCode plugin.".to_owned()),
+        "{:?}",
+        removed.notes
+    );
+    for checkout in [&root, &nested, &apart] {
+        assert!(!checkout.join(".opencode").exists(), "{checkout:?}");
+    }
+    assert_eq!(
+        crate::harness::record::read_record(&fixture.layout, HarnessId::OpenCode).unwrap(),
+        None
+    );
     assert!(Adapter.status(&context).unwrap().installed.is_empty());
+}
+
+/// A file of the plugin's name that is not CVC's, in any checkout, stops a
+/// project install before anything is written; a checkout where Git does
+/// not ignore the file is skipped, with a warning, and the rest installed.
+#[test]
+fn a_project_install_refuses_a_foreign_file_and_skips_an_unignored_checkout() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let binary = fixture.root.join("bin-cvc");
+    fs::write(&binary, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let context = InstallContext {
+        layout: &fixture.layout,
+    };
+    let nested = linked_worktree(&fixture);
+    let foreign = nested.join(plugin::PROJECT_RELATIVE_PATH);
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(&foreign, "export default {}\n").unwrap();
+    assert!(Adapter
+        .install(&context, InstallScope::Project, &binary)
+        .is_err());
+    assert!(!fixture.root.join(".opencode").exists());
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "export default {}\n");
+
+    fs::remove_file(&foreign).unwrap();
+    fs::write(
+        nested.join(".gitignore"),
+        "!/.opencode/plugins/cvc-capture.js\n",
+    )
+    .unwrap();
+    let outcome = Adapter
+        .install(&context, InstallScope::Project, &binary)
+        .unwrap();
+    assert!(!foreign.exists());
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with(&format!(
+                "skipped {}: Git does not ignore .opencode/plugins/cvc-capture.js there",
+                nested.display()
+            ))),
+        "{:?}",
+        outcome.warnings
+    );
+    assert!(plugin::installed(&plugin::checkout_file(
+        &fs::canonicalize(&fixture.root).unwrap()
+    ))
+    .is_some());
+    // Every checkout it could write holds it: installed, with a note.
+    let status = Adapter.status(&context).unwrap();
+    assert_eq!(status.installed, [InstallScope::Project]);
+    assert!(status.problems.is_empty(), "{:?}", status.problems);
 }
 
 // ---- review fixes ----------------------------------------------------------------------

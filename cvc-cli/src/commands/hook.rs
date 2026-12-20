@@ -87,9 +87,9 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     }
     if !is_null_oid(previous) {
         // A branch switch: the branch now checked out may un-ignore the
-        // Codex or Antigravity project hooks file, which holds the path of
-        // `cvc`.
-        recheck_project_hooks_files();
+        // Codex or Antigravity project hooks file or the OpenCode plugin,
+        // which hold the path of `cvc`.
+        recheck_machine_specific_files();
         return Ok(());
     }
     let outcome = env::current_dir()
@@ -130,6 +130,24 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     }
     let outcome = env::current_dir()
         .context("Failed to get current directory")
+        .and_then(|cwd| propagate_opencode_harness(&cwd));
+    match outcome {
+        Ok(Propagation::Nothing) => {}
+        Ok(Propagation::Installed) => println!(
+            "CVC: installed the OpenCode capture plugin in this worktree ({})",
+            cvc_core::opencode::plugin::PROJECT_RELATIVE_PATH
+        ),
+        Ok(Propagation::Declined(reason)) => eprintln!(
+            "CVC: OpenCode plugin not installed in this worktree: {}",
+            warning_text(&reason)
+        ),
+        Err(error) => eprintln!(
+            "CVC: post-checkout: {}",
+            warning_text(&format!("{error:#}"))
+        ),
+    }
+    let outcome = env::current_dir()
+        .context("Failed to get current directory")
         .and_then(|cwd| propagate_antigravity_harness(&cwd));
     match outcome {
         Ok(Propagation::Nothing) => {}
@@ -147,19 +165,26 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
         ),
     }
     // Leaving an unborn branch looks the same to Git as a new worktree, and
-    // the branch now checked out may un-ignore the hooks files too.
-    recheck_project_hooks_files();
+    // the branch now checked out may un-ignore those files too.
+    recheck_machine_specific_files();
     Ok(())
 }
 
-/// After a checkout, the Codex and Antigravity project hooks files of the
-/// current checkout checked against the branch now checked out, each
-/// outcome on one line.
-fn recheck_project_hooks_files() {
-    for recheck in [recheck_codex_hooks_file, recheck_antigravity_hooks_file] {
+/// Checks the Codex and Antigravity project hooks files and the OpenCode
+/// plugin of the checkout this runs in against the branch now checked out,
+/// and prints one line for what each check did or could not do.
+fn recheck_machine_specific_files() {
+    /// One file's check: the line to print, if any.
+    type Check = fn(&Path) -> Result<Option<String>>;
+    let checks: [Check; 3] = [
+        recheck_codex_hooks_file,
+        recheck_opencode_plugin,
+        recheck_antigravity_hooks_file,
+    ];
+    for check in checks {
         let outcome = env::current_dir()
             .context("Failed to get current directory")
-            .and_then(|cwd| recheck(&cwd));
+            .and_then(|cwd| check(&cwd));
         match outcome {
             Ok(Some(line)) => eprintln!("{line}"),
             Ok(None) => {}
@@ -171,12 +196,13 @@ fn recheck_project_hooks_files() {
     }
 }
 
-/// [`recheck_codex_hooks_file`] for Antigravity's `.agents/hooks.json`
-/// ([`cvc_core::antigravity::hooks::recheck_after_checkout`]).
-fn recheck_antigravity_hooks_file(cwd: &Path) -> Result<Option<String>> {
-    use cvc_core::antigravity::hooks::{
-        recheck_after_checkout, Recheck, PROJECT_HOOKS_RELATIVE_PATH as FILE,
-    };
+/// After a branch switch in the checkout at `cwd`: the one line to print
+/// when CVC's OpenCode plugin had to go because Git does not ignore it on
+/// this branch, or when Git tracks it (see
+/// [`cvc_core::opencode::plugin::recheck_after_checkout`]). Outside a
+/// CVC-initialized checkout it does nothing.
+fn recheck_opencode_plugin(cwd: &Path) -> Result<Option<String>> {
+    use cvc_core::opencode::plugin::{recheck_after_checkout, Recheck, PROJECT_RELATIVE_PATH};
     let layout = match RepositoryLayout::discover(cwd) {
         Ok(layout) => layout,
         Err(RepositoryLayoutError::NotRepository) => return Ok(None),
@@ -188,45 +214,29 @@ fn recheck_antigravity_hooks_file(cwd: &Path) -> Result<Option<String>> {
     if !layout.cvc_dir().is_dir() {
         return Ok(None);
     }
-    let why = |unknown: bool| {
-        if unknown {
-            "Git could not say whether it ignores the file on this branch"
-        } else {
-            "Git does not ignore the file on this branch"
-        }
-    };
     Ok(match recheck_after_checkout(root)? {
         Recheck::Nothing => None,
         Recheck::Tracked => Some(format!(
-            "CVC: warning: Git tracks {FILE} on this branch and it holds CVC's machine-specific Antigravity hook path; CVC left it as it is"
+            "CVC: warning: Git tracks {PROJECT_RELATIVE_PATH} on this branch and it is CVC's OpenCode plugin with a machine-specific path; CVC left it as it is"
         )),
-        Recheck::RemovedFile { ignore_unknown } => Some(format!(
-            "CVC: removed {FILE} from this worktree: {}, and it held only CVC's Antigravity hook with a machine-specific path (run \"cvc harness install antigravity\" on a branch that ignores it to restore it)",
-            why(ignore_unknown)
-        )),
-        Recheck::RemovedHook { ignore_unknown } => Some(format!(
-            "CVC: removed CVC's Antigravity hook from {FILE} in this worktree: {}; your own hooks in it stay",
-            why(ignore_unknown)
-        )),
-        Recheck::Unreadable {
-            reason,
-            ignore_unknown,
-        } => Some(format!(
-            "CVC: warning: could not check {FILE} in this worktree for CVC's machine-specific Antigravity hook path ({}), and {}; check it before you commit",
-            warning_text(&reason).replace('\n', " "),
-            why(ignore_unknown)
+        Recheck::Removed { ignore_unknown } => Some(format!(
+            "CVC: removed the plugin file {PROJECT_RELATIVE_PATH} from this worktree: {}, and it is CVC's OpenCode plugin with a machine-specific path (run \"cvc harness install opencode\" on a branch that ignores it to restore it)",
+            if ignore_unknown {
+                "Git could not say whether it ignores the file on this branch"
+            } else {
+                "Git does not ignore the file on this branch"
+            }
         )),
     })
 }
 
-/// Installs CVC's Antigravity project hook into the new linked worktree at
-/// `cwd` when the repository's Antigravity record asks for it (a project
-/// install): Antigravity loads a worktree's own `.agents/hooks.json` only.
-/// The same rules as for Codex: the record's checks, the acknowledgement
-/// covering Antigravity, and create-only, where Git is known to ignore the
-/// file.
-fn propagate_antigravity_harness(cwd: &Path) -> Result<Propagation> {
-    use cvc_core::antigravity::hooks;
+/// Installs CVC's OpenCode plugin into the new linked worktree at `cwd`
+/// when the repository's OpenCode record asks for it (a project install):
+/// OpenCode loads only the plugin of the checkout it runs in. The same
+/// rules as for Codex: the record's checks, the acknowledgement covering
+/// OpenCode, and create-only, where Git is known to ignore the file.
+fn propagate_opencode_harness(cwd: &Path) -> Result<Propagation> {
+    use cvc_core::opencode::plugin;
     let layout = match RepositoryLayout::discover(cwd) {
         Ok(layout) => layout,
         Err(RepositoryLayoutError::NotRepository) => return Ok(Propagation::Nothing),
@@ -240,32 +250,30 @@ fn propagate_antigravity_harness(cwd: &Path) -> Result<Propagation> {
     {
         return Ok(Propagation::Nothing);
     }
-    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::Antigravity) {
+    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::OpenCode) {
         Ok(Some(binary)) => binary,
         Ok(None) => return Ok(Propagation::Nothing),
         Err(error) => return Ok(Propagation::Declined(format!("{error:#}"))),
     };
-    let command = match hooks::hook_command(&binary) {
-        Ok(command) => command,
-        Err(error) => {
-            return Ok(Propagation::Declined(format!(
-                "{error:#}; run `cvc harness install antigravity` here"
-            )))
-        }
-    };
-    if !privacy::capture_covers(layout.repository(), HarnessId::Antigravity.channel())? {
+    if let Err(error) = plugin::render(&binary) {
+        return Ok(Propagation::Declined(format!(
+            "{error:#}; run `cvc harness install opencode` here"
+        )));
+    }
+    if !privacy::capture_covers(layout.repository(), HarnessId::OpenCode.channel())? {
         return Ok(Propagation::Declined(
-            "local capture is not acknowledged for Antigravity in this repository".into(),
+            "local capture is not acknowledged for OpenCode in this repository".into(),
         ));
     }
+    // Another recorded binary may have written it first.
     if let Ok(root) = layout.worktree_root() {
-        if hooks::installed(&hooks::checkout_file(root)) {
+        if plugin::installed(&plugin::checkout_file(root)).is_some() {
             return Ok(Propagation::Nothing);
         }
     }
-    match hooks::create_in_worktree(&layout, &command) {
+    match plugin::create_in_worktree(&layout, &binary) {
         Ok(()) => Ok(Propagation::Installed),
-        Err(error) if error.is::<hooks::CreateRefused>() => {
+        Err(error) if error.is::<plugin::CreateRefused>() => {
             Ok(Propagation::Declined(error.to_string()))
         }
         Err(error) => Err(error),
@@ -380,6 +388,107 @@ fn propagate_codex_harness(cwd: &Path) -> Result<Propagation> {
     match cvc_core::codex::hooks::create_in_worktree(&layout, &command) {
         Ok(()) => Ok(Propagation::Installed),
         Err(error) if error.is::<cvc_core::codex::hooks::CreateRefused>() => {
+            Ok(Propagation::Declined(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// [`recheck_codex_hooks_file`] for Antigravity's `.agents/hooks.json`
+/// ([`cvc_core::antigravity::hooks::recheck_after_checkout`]).
+fn recheck_antigravity_hooks_file(cwd: &Path) -> Result<Option<String>> {
+    use cvc_core::antigravity::hooks::{
+        recheck_after_checkout, Recheck, PROJECT_HOOKS_RELATIVE_PATH as FILE,
+    };
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(root) = layout.worktree_root() else {
+        return Ok(None);
+    };
+    if !layout.cvc_dir().is_dir() {
+        return Ok(None);
+    }
+    let why = |unknown: bool| {
+        if unknown {
+            "Git could not say whether it ignores the file on this branch"
+        } else {
+            "Git does not ignore the file on this branch"
+        }
+    };
+    Ok(match recheck_after_checkout(root)? {
+        Recheck::Nothing => None,
+        Recheck::Tracked => Some(format!(
+            "CVC: warning: Git tracks {FILE} on this branch and it holds CVC's machine-specific Antigravity hook path; CVC left it as it is"
+        )),
+        Recheck::RemovedFile { ignore_unknown } => Some(format!(
+            "CVC: removed {FILE} from this worktree: {}, and it held only CVC's Antigravity hook with a machine-specific path (run \"cvc harness install antigravity\" on a branch that ignores it to restore it)",
+            why(ignore_unknown)
+        )),
+        Recheck::RemovedHook { ignore_unknown } => Some(format!(
+            "CVC: removed CVC's Antigravity hook from {FILE} in this worktree: {}; your own hooks in it stay",
+            why(ignore_unknown)
+        )),
+        Recheck::Unreadable {
+            reason,
+            ignore_unknown,
+        } => Some(format!(
+            "CVC: warning: could not check {FILE} in this worktree for CVC's machine-specific Antigravity hook path ({}), and {}; check it before you commit",
+            warning_text(&reason).replace('\n', " "),
+            why(ignore_unknown)
+        )),
+    })
+}
+
+/// Installs CVC's Antigravity project hook into the new linked worktree at
+/// `cwd` when the repository's Antigravity record asks for it (a project
+/// install): Antigravity loads a worktree's own `.agents/hooks.json` only.
+/// The same rules as for Codex: the record's checks, the acknowledgement
+/// covering Antigravity, and create-only, where Git is known to ignore the
+/// file.
+fn propagate_antigravity_harness(cwd: &Path) -> Result<Propagation> {
+    use cvc_core::antigravity::hooks;
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(Propagation::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    if matches!(
+        layout.worktree_root(),
+        Err(RepositoryLayoutError::BareRepository)
+    ) || !layout.cvc_dir().is_dir()
+        || !layout.is_linked_worktree()
+    {
+        return Ok(Propagation::Nothing);
+    }
+    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::Antigravity) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => return Ok(Propagation::Nothing),
+        Err(error) => return Ok(Propagation::Declined(format!("{error:#}"))),
+    };
+    let command = match hooks::hook_command(&binary) {
+        Ok(command) => command,
+        Err(error) => {
+            return Ok(Propagation::Declined(format!(
+                "{error:#}; run `cvc harness install antigravity` here"
+            )))
+        }
+    };
+    if !privacy::capture_covers(layout.repository(), HarnessId::Antigravity.channel())? {
+        return Ok(Propagation::Declined(
+            "local capture is not acknowledged for Antigravity in this repository".into(),
+        ));
+    }
+    if let Ok(root) = layout.worktree_root() {
+        if hooks::installed(&hooks::checkout_file(root)) {
+            return Ok(Propagation::Nothing);
+        }
+    }
+    match hooks::create_in_worktree(&layout, &command) {
+        Ok(()) => Ok(Propagation::Installed),
+        Err(error) if error.is::<hooks::CreateRefused>() => {
             Ok(Propagation::Declined(error.to_string()))
         }
         Err(error) => Err(error),
