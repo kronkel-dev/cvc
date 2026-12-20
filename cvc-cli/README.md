@@ -115,7 +115,7 @@ backlog_more: <count>
 
 ### Installing hooks
 
-`cvc harness install <harness>` needs the capture acknowledgement to cover that harness's channel here (a Claude Code install needs the acknowledgement to stand, as before) and refuses, changing nothing, when it does not. It also finishes the one-time database upgrade (see [The one-time database upgrade](#the-one-time-database-upgrade)), so that the hooks it installs can record. `cvc harness uninstall <harness>` removes this checkout's entries; the capture acknowledgement stays. An agent that offers more than one place for its hooks takes `--scope` (Codex: `project`, the default, or `user`); `cvc harness uninstall` removes CVC's entries from every place they are in, or from the one `--scope` names.
+`cvc harness install <harness>` needs the capture acknowledgement to cover that harness's channel here (a Claude Code install needs the acknowledgement to stand, as before) and refuses, changing nothing, when it does not. It also finishes the one-time database upgrade (see [The one-time database upgrade](#the-one-time-database-upgrade)), so that the hooks it installs can record. `cvc harness uninstall <harness>` removes this checkout's entries; the capture acknowledgement stays. An agent that offers more than one place for its hooks takes `--scope` (Codex: `project`, the default, or `user`); `cvc harness uninstall` removes CVC's entries from the first of those places (Codex: the project), or from the one `--scope` names; `--scope user` needs no repository.
 
 ### Batches and the backlog
 
@@ -172,7 +172,7 @@ CVC cannot record <Agent> sessions in this repository: its database was changed 
 cvc harness install codex                # this repository: .codex/hooks.json in the main checkout
 cvc harness install codex --scope user   # every repository you open with Codex: $CODEX_HOME/hooks.json
 cvc harness status codex
-cvc harness uninstall codex [--scope project|user]
+cvc harness uninstall codex [--scope project|user]   # default: project
 ```
 
 `install` writes four hook entries, each running `<absolute path of cvc> ingest codex --hook` (override the path with `--binary`): `PostToolUse` with the matcher `Bash`, `Stop` and `SubagentStop` (30-second timeouts) and `SessionEnd` (3 seconds, Codex's limit). It keeps every other entry of the file as it is, and for the project scope adds `/.codex/hooks.json` to the repository's `info/exclude`, refuses a `.codex/hooks.json` Git tracks and warns when a `.gitignore` rule stops Git ignoring it. It writes no other file: not Codex's `config.toml`, and no sandbox, approval or trust setting. **Codex runs the hooks only once you approve them in `/hooks`** (Settings, Hooks in the app), and a project's hooks only in a project you trust; `install` says so, and `status` notes that cvc cannot see whether you have. `uninstall` removes CVC's entries only, and deletes a file (and a `.codex` directory) it leaves empty.

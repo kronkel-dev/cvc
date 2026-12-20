@@ -816,6 +816,8 @@ impl Adapter {
 
 /// What the person must do before Codex runs the hooks.
 pub const APPROVAL_NOTE: &str = "Codex runs these hooks only once you approve them: open Codex and review them in /hooks (Settings > Hooks in the app). cvc never approves them for you.";
+/// What the person must do when an install changed CVC's entries.
+pub const UPDATED_NOTE: &str = "These hooks changed, so Codex treats them as new: it runs them only once you approve them again in /hooks (Settings > Hooks in the app). cvc never approves them for you.";
 /// What a project install also needs.
 pub const PROJECT_TRUST_NOTE: &str =
     "Codex loads a project's hooks only when you trust the project in Codex.";
@@ -855,8 +857,14 @@ impl Installer for Adapter {
             }
             InstallScope::Checkout => {}
         }
-        notes.push(APPROVAL_NOTE.to_owned());
         let action = hooks::install(&file, &command)?;
+        notes.push(
+            match action {
+                hooks::Action::Updated => UPDATED_NOTE,
+                hooks::Action::Created | hooks::Action::AlreadyPresent => APPROVAL_NOTE,
+            }
+            .to_owned(),
+        );
         Ok(InstallOutcome {
             scope,
             location: file.path,
@@ -867,6 +875,23 @@ impl Installer for Adapter {
             },
             warnings,
             notes,
+        })
+    }
+
+    /// The user's hooks file needs no repository.
+    fn uninstall_without_repository(
+        &self,
+        scope: InstallScope,
+    ) -> Option<anyhow::Result<UninstallOutcome>> {
+        (scope == InstallScope::User).then(|| {
+            let file = hooks::user_file(&home().map_err(|error| anyhow::anyhow!(error))?);
+            let (removed, deleted_file) = hooks::uninstall(&file)?;
+            Ok(UninstallOutcome {
+                scope,
+                location: file.path,
+                removed,
+                deleted_file,
+            })
         })
     }
 

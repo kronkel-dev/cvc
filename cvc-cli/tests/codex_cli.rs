@@ -297,3 +297,46 @@ fn user_hooks_touch_only_the_hooks_file() {
     let refused = fixture.cvc(&["harness", "install", "codex", "--scope", "checkout"]);
     assert_eq!(refused.status.code(), Some(1));
 }
+
+/// `uninstall` without `--scope` removes the project's hooks only, and
+/// says that the user's stay; `--scope user` works outside any repository.
+/// A changed entry is said to need Codex's approval again.
+#[test]
+fn uninstall_defaults_to_the_project_and_reaches_the_user_from_anywhere() {
+    let fixture = acknowledged();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    fixture.cvc_ok(&[
+        "harness", "install", "codex", "--scope", "user", "--binary", binary,
+    ]);
+    let other = fixture.temp.path().join("other-cvc");
+    fs::copy(binary, &other).unwrap();
+    let updated = fixture.cvc_ok(&[
+        "harness",
+        "install",
+        "codex",
+        "--binary",
+        other.to_str().unwrap(),
+    ]);
+    assert!(updated.contains("hooks updated"), "{updated}");
+    assert!(
+        updated.contains("approve them again in /hooks"),
+        "{updated}"
+    );
+
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "codex"]);
+    assert!(removed.contains(".codex/hooks.json"), "{removed}");
+    assert!(removed.contains("--scope user"), "{removed}");
+    let user_file = codex_home(&fixture).join("hooks.json");
+    assert!(user_file.exists());
+
+    let outside = fixture.home.join("not-a-repository");
+    fs::create_dir_all(&outside).unwrap();
+    let output = fixture
+        .cvc_command(&["harness", "uninstall", "codex", "--scope", "user"])
+        .current_dir(&outside)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!user_file.exists());
+}

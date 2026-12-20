@@ -625,6 +625,14 @@ pub trait Installer {
         scope: InstallScope,
     ) -> anyhow::Result<UninstallOutcome>;
     fn status(&self, context: &InstallContext<'_>) -> anyhow::Result<HarnessStatus>;
+    /// Uninstalls from `scope` where that needs no repository (Codex's
+    /// user-scope hooks file), or `None` where it does. The default needs one.
+    fn uninstall_without_repository(
+        &self,
+        _scope: InstallScope,
+    ) -> Option<anyhow::Result<UninstallOutcome>> {
+        None
+    }
 }
 
 /// A complete adapter: the registry dispatches to these.
