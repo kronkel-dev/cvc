@@ -64,7 +64,11 @@ fn write_database(fixture: &Fixture, directory: &Path) {
 
 /// A prompt and its answer, the `n`th turn of the session.
 fn add_turn(connection: &Connection, n: i64, prompt: &str, answer: &str) {
-    let at = T + n * 10_000;
+    add_turn_at(connection, n, T + n * 10_000, prompt, answer);
+}
+
+/// [`add_turn`], at `at` milliseconds.
+fn add_turn_at(connection: &Connection, n: i64, at: i64, prompt: &str, answer: &str) {
     let user = format!("msg_u{n:019}");
     let step = format!("msg_a{n:019}");
     let user_data = serde_json::json!({"role": "user", "time": {"created": at}, "agent": "build",
@@ -231,4 +235,94 @@ fn a_commit_from_an_opencode_session_starts_its_ingest() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(recorded(&fixture), 1);
+}
+
+/// Through the real post-commit hook, a commit nobody's OpenCode session
+/// names links none of OpenCode's responses: not one with no context, not
+/// one that touched the committed file, and not one a revert undid.
+#[test]
+fn a_commit_no_session_names_links_no_opencode_response() {
+    let fixture = initialized();
+    write_database(&fixture, &fixture.repo);
+    let connection = Connection::open(database(&fixture)).unwrap();
+    // After the repository's first commit and before the person's, so that
+    // a time window would reach them.
+    std::thread::sleep(Duration::from_millis(1_100));
+    let now = chrono::Utc::now().timestamp_millis();
+    connection
+        .execute(
+            "UPDATE session SET time_created = ?1, time_updated = ?1 WHERE id = ?2",
+            params![now - 600_000, SESSION],
+        )
+        .unwrap();
+    connection
+        .execute_batch("DELETE FROM part; DELETE FROM message;")
+        .unwrap();
+    add_turn_at(&connection, 1, now + 1, "Say hello.", "Hello.");
+    add_turn_at(&connection, 2, now + 2, "Write the notes.", "Writing them.");
+    add_turn_at(&connection, 3, now + 3, "And then?", "Nothing more.");
+    let notes = fixture.repo.join("notes.txt");
+    let write = serde_json::json!({"type": "tool", "callID": "c1", "tool": "write", "state": {"status": "completed",
+        "input": {"filePath": notes, "content": "n"}, "output": "Wrote file successfully.", "title": "t",
+        "metadata": {}, "time": {"start": 0, "end": 0}}});
+    connection
+        .execute(
+            "INSERT INTO part VALUES ('prt_w2', ?1, ?2, ?3, ?3, ?4)",
+            params![
+                format!("msg_a{:019}", 2),
+                SESSION,
+                now + 2,
+                write.to_string()
+            ],
+        )
+        .unwrap();
+    fixture.cvc_ok(&["ingest", "opencode", "--session", SESSION]);
+    assert_eq!(recorded(&fixture), 3);
+    // The person reverts the third turn; OpenCode deletes it.
+    connection
+        .execute_batch(&format!(
+            "DELETE FROM part WHERE message_id IN ('msg_u{n:019}', 'msg_a{n:019}');
+             DELETE FROM message WHERE id IN ('msg_u{n:019}', 'msg_a{n:019}');",
+            n = 3
+        ))
+        .unwrap();
+    drop(connection);
+
+    // A person's commit of the file a response touched, with CVC's hooks.
+    std::thread::sleep(Duration::from_millis(1_100));
+    fs::write(&notes, "by hand\n").unwrap();
+    let bin = fixture.temp.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cvc"), bin.join("cvc")).unwrap();
+    let mut paths = vec![bin];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap();
+    for args in [
+        vec!["add", "notes.txt"],
+        vec!["commit", "-q", "-m", "by hand"],
+    ] {
+        let output = fixture
+            .command("git")
+            .args(&args)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let links: i64 = Connection::open(fixture.index_db_path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM artifact_links", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(links, 0);
+    assert_eq!(
+        recorded(&fixture),
+        3,
+        "the responses stay recorded, unlinked"
+    );
 }
