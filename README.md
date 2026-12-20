@@ -45,6 +45,8 @@ cvc init
 cvc status
 ```
 
+`cvc init` records the absolute path of the `cvc` you ran it with (or `~/.cvc/bin/cvc` when you ran the npm launcher's cached copy and that file is at least as new) in `$(git rev-parse --git-common-dir)/cvc/harness/git-hooks.path`, and the advisory Git hooks run that binary, never whichever `cvc` comes first on Git's `PATH`. Every linked worktree shares the record. After moving or reinstalling `cvc` somewhere else, run `cvc init` again; until then each hook prints one line saying the recorded binary is missing and lets the Git command finish.
+
 To record one command explicitly:
 
 ```bash

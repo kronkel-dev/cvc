@@ -478,11 +478,15 @@ fn parallel_worktree_creation_gives_every_worktree_valid_hooks() {
         1,
         "{exclude}"
     );
-    let harness: Vec<_> = fs::read_dir(f.repo.join(".git/cvc/harness"))
+    let mut harness: Vec<_> = fs::read_dir(f.repo.join(".git/cvc/harness"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(harness, vec![std::ffi::OsString::from("claude-code.path")]);
+    harness.sort();
+    assert_eq!(
+        harness,
+        ["claude-code.path", "git-hooks.path"].map(std::ffi::OsString::from)
+    );
 }
 
 #[test]

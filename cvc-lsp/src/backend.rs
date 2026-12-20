@@ -6,6 +6,10 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
+/// What the server says when the Git hooks it installed have no cvc binary
+/// recorded to run.
+const HOOKS_INERT: &str = "CVC's Git hooks stay inert until a cvc binary is recorded for this repository: run `cvc init` in a terminal in this repository to record it.";
+
 pub struct Backend {
     pub client: Client,
     pub state: Arc<AppState>,
@@ -26,7 +30,7 @@ impl LanguageServer for Backend {
                 )
             })?;
 
-        let hooks_failed = {
+        let (hooks_failed, unrecorded) = {
             let mut binding = self
                 .state
                 .binding
@@ -47,12 +51,19 @@ impl LanguageServer for Backend {
             let store = CvcStore::open_initialized(layout.db_path())
                 .map_err(|_| tower_lsp::jsonrpc::Error::internal_error())?;
             let hooks_failed = cvc_core::hooks::install_layout(&layout).is_err();
+            // The hooks run only a recorded cvc, which this server never
+            // records (its own executable is not `cvc`).
+            let unrecorded = !matches!(cvc_core::hooks::read_binary_record(&layout), Ok(Some(_)));
             *binding = Some(BoundRepository { layout, store });
-            hooks_failed
+            (hooks_failed, unrecorded)
         };
         if hooks_failed {
             self.client
                 .log_message(MessageType::WARNING, "CVC hooks could not be installed")
+                .await;
+        } else if unrecorded {
+            self.client
+                .log_message(MessageType::WARNING, HOOKS_INERT)
                 .await;
         }
         Ok(initialize_result())

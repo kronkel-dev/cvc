@@ -31,7 +31,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Initialize CVC in the current repository
-    Init,
+    Init {
+        /// Record this cvc for the Git hooks even when the one recorded reports a newer version
+        #[arg(long)]
+        force: bool,
+    },
     /// Show the state of CVC
     Status,
     /// Push CVC thoughts to the remote
@@ -234,6 +238,9 @@ enum HarnessCommands {
         /// Where the hooks go, for an agent that offers more than one place (Codex and OpenCode: `project`, the default, or `user`, which runs them in every repository you open with the agent)
         #[arg(long, value_enum)]
         scope: Option<ScopeArg>,
+        /// Record the binary for the Git hooks even when the one recorded reports a newer version
+        #[arg(long)]
+        force: bool,
     },
     /// Remove this checkout's hooks and stop new worktrees from getting them
     ///
@@ -281,6 +288,11 @@ enum HookCommands {
 }
 
 fn main() -> std::process::ExitCode {
+    // What a managed Git hook block set for this process only: read and
+    // taken out of the environment before any thread starts, so that no
+    // program cvc starts inherits it.
+    let hook_block = std::env::var_os(cvc_core::hooks::HOOK_BLOCK_ENV);
+    std::env::remove_var(cvc_core::hooks::HOOK_BLOCK_ENV);
     started();
     let args: Vec<_> = std::env::args_os().collect();
     let advisory_hook = args.get(1).is_some_and(|arg| arg == "hook");
@@ -302,7 +314,7 @@ fn main() -> std::process::ExitCode {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        runtime.block_on(dispatch(cli))
+        runtime.block_on(dispatch(cli, hook_block))
     })();
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -338,10 +350,30 @@ fn error_text(error: &anyhow::Error, chain: bool) -> String {
     terminal_text::sanitize_error_for_terminal(&text).into_owned()
 }
 
-async fn dispatch(cli: Cli) -> Result<()> {
+async fn dispatch(cli: Cli, hook_block: Option<std::ffi::OsString>) -> Result<()> {
+    // A managed core Git hook block says which version it is; a block newer
+    // than this binary is declined with a note rather than run by a binary
+    // that predates what it expects. Only the four core hooks' blocks set it.
+    let core_hook = matches!(
+        cli.command,
+        Commands::Hook {
+            command: HookCommands::PostCommit
+                | HookCommands::PrePush { .. }
+                | HookCommands::PostMerge { .. }
+                | HookCommands::PostRewrite { .. }
+        }
+    );
+    if core_hook {
+        if let Some(note) =
+            cvc_core::hooks::newer_block_refusal(hook_block.as_deref(), env!("CARGO_PKG_VERSION"))
+        {
+            eprintln!("{note}");
+            return Ok(());
+        }
+    }
     match cli.command {
-        Commands::Init => {
-            commands::init::run().await?;
+        Commands::Init { force } => {
+            commands::init::run(force).await?;
         }
         Commands::Status => {
             commands::status::run().await?;
@@ -357,7 +389,11 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 harness,
                 binary,
                 scope,
-            } => commands::harness::install(harness.0, binary, scope.map(ScopeArg::scope)).await?,
+                force,
+            } => {
+                commands::harness::install(harness.0, binary, scope.map(ScopeArg::scope), force)
+                    .await?
+            }
             HarnessCommands::Uninstall { harness, scope } => {
                 commands::harness::uninstall(harness.0, scope.map(ScopeArg::scope)).await?
             }

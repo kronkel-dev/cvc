@@ -5,7 +5,7 @@ use cvc_core::repository::{RepositoryLayout, RepositoryLayoutError};
 use std::env;
 use std::fs;
 
-pub async fn run() -> Result<()> {
+pub async fn run(force: bool) -> Result<()> {
     let current_dir = env::current_dir().context("Failed to get current directory")?;
     let layout = match RepositoryLayout::discover(&current_dir) {
         Ok(layout) => layout,
@@ -38,7 +38,7 @@ pub async fn run() -> Result<()> {
     }
     let _store =
         CvcStore::open_initialized_upgrading(&db_path).context("Failed to open CVC database")?;
-    for outcome in outcomes {
+    for outcome in &outcomes {
         match outcome.action {
             HookAction::Created => println!(
                 "Created new {} hook at {:?}",
@@ -57,9 +57,20 @@ pub async fn run() -> Result<()> {
                 outcome.hook_name, outcome.hook_path
             ),
             HookAction::SkippedNotShell => {
-                eprintln!("{}", super::hook::not_shell_warning(&outcome, None))
+                eprintln!("{}", super::hook::not_shell_warning(outcome, None))
             }
+            // Reported with the binary record below.
+            HookAction::SkippedNewer => {}
         }
+    }
+    // The hooks run this binary, never whichever `cvc` is first on `PATH`.
+    match super::harness::default_hook_binary() {
+        Ok(binary) => {
+            super::harness::pin_git_hooks(&layout, &binary, &outcomes, force);
+        }
+        Err(error) => eprintln!(
+            "  warning: {error:#}, so the Git hooks skip with a note until \"cvc init\" can record it"
+        ),
     }
 
     println!("CVC Initialized successfully!");

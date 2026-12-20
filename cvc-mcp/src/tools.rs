@@ -502,6 +502,12 @@ async fn get_context(args: Value, state: Arc<AppState>) -> Result<Value, JsonRpc
     }
 }
 
+/// What `setup_cvc` reports. The Git hooks it installs run only the cvc
+/// binary recorded for this repository, which this server never records (its
+/// own executable is not `cvc`): until a person runs `cvc init` they do
+/// nothing but say so.
+const SETUP_DONE: &str = "CVC initialized and its Git hooks installed. The hooks stay inert until a cvc binary is recorded for this repository: run `cvc init` in a terminal in this repository to record it.";
+
 async fn setup_cvc(args: Value, state: Arc<AppState>) -> Result<Value, JsonRpcError> {
     let layout = bound_layout(&args, &state)?;
     let state_for_store = state.clone();
@@ -537,9 +543,7 @@ async fn setup_cvc(args: Value, state: Arc<AppState>) -> Result<Value, JsonRpcEr
         return Err(tool_failure("Setup failed", e));
     }
 
-    Ok(
-        json!({ "content": [{ "type": "text", "text": "CVC initialized and hooks installed successfully." }] }),
-    )
+    Ok(json!({ "content": [{ "type": "text", "text": SETUP_DONE }] }))
 }
 
 /// Resolve an optional legacy cwd only after proving it is the startup
