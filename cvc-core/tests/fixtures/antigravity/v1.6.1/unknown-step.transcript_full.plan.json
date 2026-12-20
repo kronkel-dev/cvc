@@ -1,0 +1,52 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "18e79db3-9cbf-8878-99af-af713f30d84a",
+      "key": "step:2:5cc85793",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": "Hello.",
+      "start": "Step(2)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Say hello."
+        },
+        {
+          "is_error": false,
+          "kind": "meta",
+          "name": null,
+          "text": "[FUTURE_STEP_KIND]"
+        }
+      ],
+      "timestamp": "2026-12-01T10:40:02+00:00",
+      "tools": [],
+      "unrecorded": [
+        "FUTURE_STEP_KIND"
+      ]
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {
+      "FUTURE_STEP_KIND": 1
+    },
+    "skipped": {
+      "harness_context": 1
+    }
+  },
+  "first_prompt": "Say hello.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 443,
+    "carry_extra": {
+      "recorded_response": true
+    }
+  }
+}

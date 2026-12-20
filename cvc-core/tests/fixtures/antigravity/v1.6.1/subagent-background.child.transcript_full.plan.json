@@ -1,0 +1,100 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "1f34ea66-43c5-848b-9466-13290152f9c0",
+      "key": "step:1:792b2aa7",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Count the lines in notes.txt and reply with just the number."
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:10+00:00",
+      "tools": [
+        {
+          "arguments": "{\"CommandLine\":\"wc -l notes.txt\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Count lines\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "a078c04c-d59e-8d5b-9cd3-ec1a458d6cd3",
+      "key": "step:3:6488b8fe",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "1f34ea66-43c5-848b-9466-13290152f9c0",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(3)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 0.\n\nCommand output:\n3 notes.txt\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:13+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Message\":\"3\",\"Recipient\":\"00000000-0000-4000-8000-000000000301\"}",
+          "name": "send_message",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "11c86198-b51f-872b-9bf9-03e315d1963e",
+      "key": "step:5:400957d5",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "a078c04c-d59e-8d5b-9cd3-ec1a458d6cd3",
+      "reasoning": null,
+      "response": "Sent the answer.",
+      "start": "Step(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "send_message",
+          "text": "Message sent to \"00000000-0000-4000-8000-000000000301\"."
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:16+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 1674,
+    "carry_extra": {
+      "recorded_response": true
+    }
+  }
+}

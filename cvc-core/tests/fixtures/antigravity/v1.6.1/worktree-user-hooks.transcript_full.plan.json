@@ -1,0 +1,72 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "aafeb28c-d1ab-8d4d-81d9-3d40512066fb",
+      "key": "step:1:96cab651",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Run git log --oneline -1 and reply with one short sentence."
+        }
+      ],
+      "timestamp": "2026-12-01T10:30:02+00:00",
+      "tools": [
+        {
+          "arguments": "{\"CommandLine\":\"git log --oneline -1\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Show the latest commit\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Failure"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "3aefc0d0-e32e-8cb0-800e-446b605cab01",
+      "key": "step:3:64e5a177",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "aafeb28c-d1ab-8d4d-81d9-3d40512066fb",
+      "reasoning": null,
+      "response": "git log failed with exit code 128: the worktree's .git file does not point to a repository the command can see.",
+      "start": "Step(3)",
+      "stimulus": [
+        {
+          "is_error": true,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 128.\n\nCommand output:\nfatal: gitfile does not point to a valid repository: /fixture/worktree/.git\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:30:05+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 1
+    }
+  },
+  "first_prompt": "Run git log --oneline -1 and reply with one short sentence.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 1016,
+    "carry_extra": {
+      "recorded_response": true
+    }
+  }
+}

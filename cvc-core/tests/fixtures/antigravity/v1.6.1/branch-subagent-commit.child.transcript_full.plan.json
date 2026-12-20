@@ -1,0 +1,192 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "c4808686-84ba-84c0-920b-809f740b9c31",
+      "key": "step:1:ed607a1c",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Add a function triple(x) returning x * 3 to util.py, then run git commit -am \"add triple\" and reply with the commit hash."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:08+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Path\":\"/fixture/agy-data/worktrees/00000000-0000-4000-8000-000000000401/subagent-Helper-self-0000abcd/util.py\"}",
+          "name": "read_file",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "5760be32-13be-8d42-b28d-55797e4354b5",
+      "key": "step:3:6edee64d",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "c4808686-84ba-84c0-920b-809f740b9c31",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(3)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "read_file",
+          "text": "Showing lines 1-2 of 2\ndef half(x):\n    return x / 2"
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:12+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Path\":\"/fixture/agy-data/worktrees/00000000-0000-4000-8000-000000000401/subagent-Helper-self-0000abcd/util.py\",\"Replacement\":\"def triple(x):\\n    return x * 3\\n\\ndef half(x):\",\"Target\":\"def half(x):\"}",
+          "name": "edit_file",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "9172f3d8-a5bd-87d5-9ed8-aa16cfd7c4ee",
+      "key": "step:5:83fc2ba7",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "5760be32-13be-8d42-b28d-55797e4354b5",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "edit_file",
+          "text": "Made 1 replacement in /fixture/agy-data/worktrees/00000000-0000-4000-8000-000000000401/subagent-Helper-self-0000abcd/util.py starting at line 1 (+3/-0 lines)."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:16+00:00",
+      "tools": [
+        {
+          "arguments": "{\"CommandLine\":\"git commit -am \\\"add triple\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Commit util.py\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Failure"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [
+        "abc1234"
+      ],
+      "context": [],
+      "id": "70cdd128-447c-8bbd-a5cd-490bd3705955",
+      "key": "step:7:6a6dd697",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "9172f3d8-a5bd-87d5-9ed8-aa16cfd7c4ee",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(7)",
+      "stimulus": [
+        {
+          "is_error": true,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 128.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\nfatal: Unable to create '/fixture/worktree/.git/worktrees/subagent-Helper-self-0000abcd/index.lock': Read-only file system\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:20+00:00",
+      "tools": [
+        {
+          "arguments": "{\"BypassSandbox\":true,\"CommandLine\":\"git commit -am \\\"add triple\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Commit util.py\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "83e0765d-0508-847b-bb29-cb3fa84ab9db",
+      "key": "step:9:1cc6bb7e",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "70cdd128-447c-8bbd-a5cd-490bd3705955",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(9)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 0.\n\nCommand output:\n[subagent-Helper-self-0000abcd abc1234] add triple\r\n 1 file changed, 3 insertions(+)\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:36+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Message\":\"Committed triple(x) as abc1234.\",\"Recipient\":\"00000000-0000-4000-8000-000000000401\"}",
+          "name": "send_message",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "8eddca67-5903-8770-a15b-b015098770c9",
+      "key": "step:11:19b81433",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "83e0765d-0508-847b-bb29-cb3fa84ab9db",
+      "reasoning": null,
+      "response": "Done.",
+      "start": "Step(11)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "send_message",
+          "text": "Message sent to \"00000000-0000-4000-8000-000000000401\"."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:39+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {}
+  },
+  "first_prompt": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 4288,
+    "carry_extra": {
+      "recorded_response": true
+    }
+  }
+}
