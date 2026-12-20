@@ -88,7 +88,12 @@
 //! the batch's estimated time: its bytes at the slowest rate this run has
 //! measured, and never faster than one second per MiB (cvc 0.7.0 took about
 //! 0.8 s per MB end to end). A rate is measured only on a batch that closed
-//! responses, over the bytes its window held: a batch that closed nothing
+//! responses, over the bytes its window held, and a window smaller than
+//! [`MIN_WINDOW_BYTES`] counts as that one, both when a rate is measured on
+//! it and when it is estimated: a small batch costs mostly its commit, so a
+//! rate taken over its few bytes would price the family's next window out
+//! of the run, leaving it unread and the backlog flag set though nothing is
+//! left to read (#268). A batch that closed nothing
 //! (a window growing for an open response) tells nothing of the cost of
 //! the window that will close it, so such a window is afforded at the
 //! slowest rate known. A window that does not fit is read smaller, down to
@@ -551,9 +556,10 @@ impl Budget {
         let Some(window) = window else {
             return Some(limit(None));
         };
-        // Saturating: a rate too small to measure affords any window.
+        // Saturating: a rate too small to measure affords any window. A
+        // window smaller than the smallest one costs what that one does.
         let affordable = (spare.as_secs_f64() / (ESTIMATE_MARGIN * self.secs_per_byte)) as u64;
-        if window <= affordable {
+        if window.max(MIN_WINDOW_BYTES) <= affordable {
             Some(limit(Some(window)))
         } else if !grown && affordable >= MIN_WINDOW_BYTES {
             Some(limit(Some(affordable)))
@@ -563,9 +569,13 @@ impl Budget {
     }
 
     /// A batch that closed responses, over a window of `bytes`, took
-    /// `took`. The slowest rate is kept.
+    /// `took`. The slowest rate is kept. A window smaller than
+    /// [`MIN_WINDOW_BYTES`] is counted as that one: what such a batch costs
+    /// is mostly its commit, not its bytes, and a rate taken over a few
+    /// hundred bytes would price every later window out of the run (#268).
     fn spent(&mut self, bytes: u64, took: Duration) {
         if bytes > 0 {
+            let bytes = bytes.max(MIN_WINDOW_BYTES);
             self.secs_per_byte = self.secs_per_byte.max(took.as_secs_f64() / bytes as f64);
         }
     }
@@ -1521,5 +1531,24 @@ mod tests {
             fresh
         };
         assert_eq!(window(&fresh, 10 * mib, true, now), None, "the floor");
+    }
+
+    /// Public issue 268: what a batch costs is mostly its commit, not its
+    /// bytes, when it reads little. A run whose first batch closed one
+    /// step of a few KiB on a slow disk, in half a second, still affords
+    /// the next member's window, instead of leaving the member unread and
+    /// the family's backlog flag set by the final run of a session.
+    #[test]
+    fn a_small_slow_batch_does_not_price_the_next_window_out() {
+        let now = Instant::now();
+        let base = HOOK_BATCH.bytes.unwrap();
+        let mut budget = Budget::new(Some(now + S(20)), now);
+        budget.spent(2 * 1024, MS(500));
+        let next = window(&budget, base, false, now + S(1)).expect("a window still fits");
+        assert!(next >= MIN_WINDOW_BYTES, "{next}");
+        // The estimate is half a second per batch however little it reads,
+        // so a small window still needs twice that beyond the reserve.
+        assert!(window(&budget, 1024, false, now + S(17)).is_some());
+        assert_eq!(window(&budget, 1024, false, now + MS(17_100)), None);
     }
 }

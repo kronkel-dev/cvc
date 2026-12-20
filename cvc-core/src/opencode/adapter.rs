@@ -140,6 +140,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How long each read of a session takes at the least in this crate's
+    /// unit tests, on their own thread: a slow disk.
+    pub(crate) static TEST_READ_DELAY: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 /// The user's plugin file.
 fn user_plugin_file() -> anyhow::Result<plugin::PluginFile> {
     #[cfg(test)]
@@ -497,6 +505,8 @@ impl RecordSource for Adapter {
         from: &MessageCursor,
         context: &ReadContext<'_>,
     ) -> Result<Read<Window, MessageCursor>, OpenCodeIngestError> {
+        #[cfg(test)]
+        std::thread::sleep(TEST_READ_DELAY.with(std::cell::Cell::get));
         // The locator's check, again at every read.
         let (database, store) = open()?;
         if database != source.database {

@@ -35,6 +35,7 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         TEST_HOME.with(|home| *home.borrow_mut() = None);
         TEST_PLUGIN_DIR.with(|dir| *dir.borrow_mut() = None);
+        TEST_READ_DELAY.with(|delay| delay.set(Duration::ZERO));
     }
 }
 
@@ -381,6 +382,50 @@ fn a_childs_hook_ingests_its_whole_family_from_the_root() {
         again.root.inserted + again.members.iter().map(|m| m.inserted).sum::<usize>(),
         0
     );
+}
+
+/// Public issue 268: after a subagent's turn, recorded by the child's own
+/// idle run while the root's step was still running, the root's final idle
+/// run records that step and reads every child, which has nothing new, so
+/// it leaves no backlog flag and no pending rescue, even on a slow disk
+/// where reading the root's one step takes most of a second.
+#[test]
+fn a_childs_idle_run_then_the_roots_final_run_leave_no_backlog() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let last_step = "msg_410000004000A";
+    fixture.write(&format!(
+        "UPDATE message SET data = json_remove(data, '$.time.completed') WHERE id = '{last_step}'"
+    ));
+    let child = fixture.hook(idle(CHILD_ONE, &fixture.root)).unwrap();
+    assert_eq!(child.root.pending, 1, "{child:?}");
+    assert!(!child.backlog && !child.rescue_pending, "{child:?}");
+    // The root's step closes, and its own idle starts its final run.
+    fixture.write(&format!(
+        "UPDATE message SET data = json_set(data, '$.time.completed', {}) WHERE id = '{last_step}'",
+        T + 4_500
+    ));
+    TEST_READ_DELAY.with(|delay| delay.set(Duration::from_millis(400)));
+    let root = fixture.hook(idle(FAMILY_ROOT, &fixture.root)).unwrap();
+    assert_eq!(root.root.inserted, 1, "{root:?}");
+    assert_eq!(root.members.len(), 4, "{root:?}");
+    assert!(
+        root.members.iter().all(|member| member.inserted == 0),
+        "{root:?}"
+    );
+    assert!(
+        !root.cut_short && !root.backlog && !root.rescue_pending,
+        "{root:?}"
+    );
+    let stored = fixture
+        .store
+        .harness_cursor(HarnessId::OpenCode, &format!("opencode:{FAMILY_ROOT}"))
+        .unwrap()
+        .unwrap();
+    let carry = MessageCursor::decode_stored(&stored).unwrap().carry;
+    assert!(!carry.backlog && !carry.rescue_pending, "{carry:?}");
+    assert!(engine::backlog::<Adapter>(&fixture.store)
+        .unwrap()
+        .is_empty());
 }
 
 /// A session that started in another directory (another repository, or no
