@@ -9,8 +9,10 @@
 //! only from the store's own rows:
 //!
 //! * a child's parent is its row's `parent_id`, and only while the parent's
-//!   own row is in the store ([`parent_relation`]); a child whose parent is
-//!   gone is a family of its own, still a subagent (no person typed into it);
+//!   own row is in the store and agrees ([`is_parent_of`]: created no later
+//!   than the child, in the same directory, with no loop in the rows)
+//!   ([`parent_relation`]); a child whose parent is gone is a family of its
+//!   own, still a subagent (no person typed into it);
 //! * a family's members are found by querying for the rows whose `parent_id`
 //!   is a member, level by level ([`Store::family`]), so each member's
 //!   relation is its own row's;
@@ -40,26 +42,61 @@ pub struct Member {
     pub depth: usize,
 }
 
+/// Whether `parent`'s row and `child`'s agree that `child` is its child:
+/// the child's row names it, the child was created no earlier than it, and
+/// both started in the same directory (OpenCode starts a child in its
+/// parent's directory).
+pub fn is_parent_of(parent: &Session, child: &Session) -> bool {
+    child.parent_id.as_deref() == Some(parent.id.as_str())
+        && parent.id != child.id
+        && child.time_created >= parent.time_created
+        && same_directory(&parent.directory, &child.directory)
+}
+
+fn same_directory(a: &str, b: &str) -> bool {
+    let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_owned();
+    trim(a) == trim(b)
+}
+
 impl Store {
-    /// The root of `session`'s family: its parent's, and so on up, for as
-    /// long as each parent's own row is in the store, at most
-    /// [`MAX_RELATION_DEPTH`] levels. A loop in the rows ends the walk.
-    pub fn family_root(&self, session: Session) -> Result<Session, StoreError> {
+    /// The parent `session` is a child of, when the rows agree
+    /// ([`is_parent_of`]).
+    fn parent_of(&self, session: &Session) -> Result<Option<Session>, StoreError> {
+        let Some(parent) = &session.parent_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .session(parent)?
+            .filter(|parent| is_parent_of(parent, session)))
+    }
+
+    /// `session`'s ancestors, nearest first, for as long as each parent's
+    /// own row agrees ([`is_parent_of`]), at most [`MAX_RELATION_DEPTH`]
+    /// levels; `None` when the rows form a loop.
+    fn ancestors(&self, session: &Session) -> Result<Option<Vec<Session>>, StoreError> {
         let mut seen = HashSet::from([session.id.clone()]);
-        let mut current = session;
+        let mut ancestors: Vec<Session> = Vec::new();
         for _ in 0..MAX_RELATION_DEPTH {
-            let Some(parent) = &current.parent_id else {
+            let current = ancestors.last().unwrap_or(session);
+            let Some(parent) = self.parent_of(current)? else {
                 break;
             };
-            if !seen.insert(parent.clone()) {
-                break;
+            if !seen.insert(parent.id.clone()) {
+                return Ok(None);
             }
-            match self.session(parent)? {
-                Some(parent) => current = parent,
-                None => break,
-            }
+            ancestors.push(parent);
         }
-        Ok(current)
+        Ok(Some(ancestors))
+    }
+
+    /// The root of `session`'s family: its farthest ancestor
+    /// ([`Self::ancestors`]). Rows that form a loop make no family: the
+    /// session is then its own root.
+    pub fn family_root(&self, session: Session) -> Result<Session, StoreError> {
+        Ok(match self.ancestors(&session)? {
+            Some(mut ancestors) => ancestors.pop().unwrap_or(session),
+            None => session,
+        })
     }
 
     /// The members of `root`'s family below it, level by level, each level
@@ -85,7 +122,7 @@ impl Store {
                     let Some(child) = self.session(&child)? else {
                         continue;
                     };
-                    if child.parent_id.as_deref() != Some(parent.id.as_str()) {
+                    if !is_parent_of(parent, &child) {
                         continue;
                     }
                     members.push(Member {
@@ -107,14 +144,15 @@ impl Store {
 /// The parent relation `session` is recorded with: its `parent_id`, while
 /// the parent's own row is in the store.
 pub fn parent_relation(store: &Store, session: &Session) -> Result<Option<ParentRef>, StoreError> {
-    let Some(parent) = &session.parent_id else {
+    // Rows whose ancestry loops make no relation.
+    let Some(parent) = store
+        .ancestors(session)?
+        .and_then(|ancestors| ancestors.into_iter().next())
+    else {
         return Ok(None);
     };
-    if parent == &session.id || store.session(parent)?.is_none() {
-        return Ok(None);
-    }
     Ok(Some(ParentRef {
-        agent_id: parent.clone(),
+        agent_id: parent.id,
         kind: RelationKind::Subagent,
         spawn_call_id: None,
         evidence: RelationEvidence::StoreIndex,
@@ -135,7 +173,7 @@ pub fn confirm_children(
         }
         let named = store
             .session(&child.agent_id)?
-            .is_some_and(|row| row.parent_id.as_deref() == Some(session.id.as_str()));
+            .is_some_and(|row| is_parent_of(session, &row));
         if named {
             confirmed.push(child);
         }

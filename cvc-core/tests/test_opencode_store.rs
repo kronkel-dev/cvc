@@ -856,8 +856,11 @@ fn a_child_not_yet_copied_is_still_in_its_family() {
     let fixture = Fixture::with_sql(
         "v2.2.6",
         &["upgraded.json"],
-        "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
-           VALUES ('ses_fixture0000000000000033', 'prj_fixture', 'ses_fixture0000000000000031', 's', '/w', 't', '1.19.6', 1786000007000, 1786000007000);",
+        &format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('ses_fixture0000000000000033', 'prj_fixture', 'ses_fixture0000000000000031', 's', '{}', 't', '1.19.6', 1786000007000, 1786000007000);",
+            root()
+        ),
     );
     let store = fixture.store();
     let parent = store.session(COPIED).unwrap().unwrap();
@@ -1036,4 +1039,90 @@ fn a_running_step_with_only_a_queued_prompt_stays_pending() {
     assert_eq!(keys(&idle), ["msg:msg_0000000000clStep"]);
     let other = plan_with(&window, &from, Finality::Final, false);
     assert!(other.candidates.is_empty());
+}
+
+/// A child's row is taken as its parent's child only when the two rows
+/// agree: created no earlier than its parent, in the same directory, and
+/// with no loop in the rows.
+#[test]
+fn a_family_holds_only_children_whose_rows_agree_with_their_parent() {
+    let row = |id: &str, parent: &str, directory: &str, created: i64| {
+        format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('{id}', 'prj_fixture', '{parent}', 's', '{directory}', 't', '1.19.6', {created}, {created});"
+        )
+    };
+    let sql = [
+        row("ses_fixture0000000000000071", FAMILY_ROOT, root(), T - 1),
+        row(
+            "ses_fixture0000000000000072",
+            FAMILY_ROOT,
+            "/elsewhere",
+            T + 3_000,
+        ),
+        row(
+            "ses_fixture0000000000000073",
+            "ses_fixture0000000000000074",
+            root(),
+            T,
+        ),
+        row(
+            "ses_fixture0000000000000074",
+            "ses_fixture0000000000000073",
+            root(),
+            T,
+        ),
+    ]
+    .concat();
+    let fixture = Fixture::with_sql("v1.19.6", &["children.json"], &sql);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    let members: Vec<String> = store
+        .family(&root_session)
+        .unwrap()
+        .into_iter()
+        .map(|member| member.session.id)
+        .collect();
+    for id in ["ses_fixture0000000000000071", "ses_fixture0000000000000072"] {
+        assert!(!members.contains(&id.to_owned()), "{id}");
+        let session = store.session(id).unwrap().unwrap();
+        assert_eq!(parent_relation(&store, &session).unwrap(), None, "{id}");
+        assert_eq!(store.family_root(session).unwrap().id, id);
+    }
+    let looped = store
+        .session("ses_fixture0000000000000073")
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent_relation(&store, &looped).unwrap(), None);
+    assert_eq!(
+        store.family_root(looped).unwrap().id,
+        "ses_fixture0000000000000073"
+    );
+    // The children that agree are all still there.
+    assert_eq!(members.len(), 4);
+}
+
+/// The children read of one session are capped.
+#[test]
+fn the_children_of_one_session_are_capped() {
+    let mut sql = String::new();
+    for n in 0..(cvc_core::opencode::family::MAX_MEMBERS + 5) {
+        sql.push_str(&format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('ses_cap{n:05}', 'prj_fixture', '{FAMILY_ROOT}', 's', '{}', 't', '1.19.6', {at}, {at});",
+            root(),
+            at = T + 10_000 + n as i64
+        ));
+    }
+    let fixture = Fixture::with_sql("v1.19.6", &["children.json"], &sql);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    assert_eq!(
+        store.children(&root_session).unwrap().len(),
+        cvc_core::opencode::family::MAX_MEMBERS
+    );
+    assert_eq!(
+        store.family(&root_session).unwrap().len(),
+        cvc_core::opencode::family::MAX_MEMBERS
+    );
 }

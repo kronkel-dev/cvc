@@ -107,6 +107,9 @@ pub const MAX_MESSAGES: usize = 5_000;
 pub const MAX_PARTS: usize = 10_000;
 /// The most sessions one listing returns.
 pub const MAX_SESSIONS: usize = 100_000;
+/// The most children of one session that are read (a family's members are
+/// capped the same, [`super::family::MAX_MEMBERS`]).
+pub const MAX_CHILDREN: usize = super::family::MAX_MEMBERS;
 
 /// Why OpenCode's database could not be read. Never quotes a row.
 #[derive(Debug, Error)]
@@ -383,7 +386,7 @@ impl Store {
                 .prepare(sql)
                 .map_err(|error| StoreError::query(layout, error))?;
             let rows = statement
-                .query_map(params![parent.id, MAX_SESSIONS as i64], |row| {
+                .query_map(params![parent.id, MAX_CHILDREN as i64], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
                 })
                 .map_err(|error| StoreError::query(layout, error))?;
@@ -397,7 +400,7 @@ impl Store {
         Ok(children
             .into_iter()
             .map(|(id, _)| id)
-            .take(MAX_SESSIONS)
+            .take(MAX_CHILDREN)
             .collect())
     }
 
