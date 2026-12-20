@@ -1082,3 +1082,502 @@ fn undone_responses_are_never_linked() {
     fixture.ingest(&path, true).unwrap();
     assert!(fixture.links_of_id(&undone.to_string()).is_empty());
 }
+
+// ---- the first live run of Codex 0.177.4 (#190) ------------------------------------
+
+/// A paginated rollout line at `at` (seconds since the epoch).
+fn record_at(ordinal: u64, at: i64, kind: &str, payload: Value) -> String {
+    let at = chrono::DateTime::from_timestamp(at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    json!({"timestamp": at, "ordinal": ordinal, "type": kind, "payload": payload}).to_string()
+}
+
+/// Codex 0.177.4's `session_meta` shape (structure only): paginated, its
+/// own id as `session_id`, the time it was written.
+fn meta_at(thread: &str, at: i64, worktree: &str) -> String {
+    record_at(
+        0,
+        at,
+        "session_meta",
+        json!({"id": thread, "session_id": thread,
+            "timestamp": chrono::DateTime::from_timestamp(at, 0).unwrap().to_rfc3339(),
+            "cwd": worktree, "cli_version": "0.177.4", "source": "cli", "history_mode": "paginated"}),
+    )
+}
+
+fn usage(thread: &str, turn: &str, response: &str) -> Value {
+    json!({"thread_id": thread, "turn_id": turn, "response_id": response})
+}
+
+impl Fixture {
+    /// A commit made now-ish at `at` on top of HEAD, as the person's or an
+    /// agent's `git commit` would.
+    fn commit_at(&self, at: i64) -> String {
+        let repo = self.layout.repository();
+        let signature =
+            Signature::new("Fixture", "fixture@example.invalid", &Time::new(at, 0)).unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "work",
+            &tree,
+            &parents,
+        )
+        .unwrap()
+        .to_string()
+    }
+
+    fn ids_of(&self, thread: &str) -> Vec<String> {
+        self.conn()
+            .prepare("SELECT id FROM interactions WHERE conversation_id=?1 ORDER BY timestamp, id")
+            .unwrap()
+            .query_map(params![format!("codex:{thread}")], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn linked_to(&self, commit: &str) -> Vec<String> {
+        self.conn()
+            .prepare("SELECT interaction_id FROM artifact_links WHERE git_commit_hash=?1 ORDER BY interaction_id")
+            .unwrap()
+            .query_map(params![commit], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+/// Two Codex sessions in one worktree, the second rewound to before its
+/// first prompt (Codex 0.177.4 writes a new rollout, `…-<thread>_<rollout
+/// id>.jsonl`, with no `history_base`) and committing afterwards. The
+/// post-commit linker links no Codex thought: not session A's responses
+/// written after A's own commit, not B's undone response, not B's own
+/// responses (which ingest later). B's next ingest links B's own responses
+/// after the revert, from B's own record, and nothing the revert undid; the
+/// turn after the revert is recorded whole.
+#[test]
+fn a_post_commit_links_no_codex_thought_and_a_revert_loses_nothing() {
+    let fixture = Fixture::new();
+    let worktree = fixture.root.to_str().unwrap().to_owned();
+    let base = chrono::Utc::now().timestamp() - 3600;
+    let a = "00000000-0000-7000-8000-00000000c0c1";
+    let b = "00000000-0000-7000-8000-00000000c0c2";
+    let day = fixture.home.root().join(DAY);
+
+    // Session A commits, then answers once more after its commit.
+    let commit_a = fixture.commit_at(base + 30);
+    let session_a = [
+        meta_at(a, base, &worktree),
+        record_at(
+            1,
+            base + 1,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "a1"}),
+        ),
+        record_at(
+            2,
+            base + 1,
+            "turn_context",
+            json!({"turn_id": "a1", "cwd": worktree, "model": "m"}),
+        ),
+        record_at(3, base + 2, "event_msg", item(a, "a1", user("commit it"))),
+        record_at(
+            4,
+            base + 25,
+            "response_item",
+            json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "git commit -q -m a"}).to_string(), "call_id": "ca"}),
+        ),
+        record_at(
+            5,
+            base + 25,
+            "token_usage_record",
+            usage(a, "a1", "resp_a1"),
+        ),
+        record_at(
+            6,
+            base + 31,
+            "response_item",
+            json!({"type": "function_call_output", "call_id": "ca",
+            "output": format!("Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit {commit_a}.\n")}),
+        ),
+        record_at(7, base + 32, "event_msg", item(a, "a1", agent("committed"))),
+        record_at(
+            8,
+            base + 32,
+            "token_usage_record",
+            usage(a, "a1", "resp_a2"),
+        ),
+        record_at(
+            9,
+            base + 33,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "a1"}),
+        ),
+        record_at(
+            10,
+            base + 40,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "a2"}),
+        ),
+        record_at(
+            11,
+            base + 41,
+            "event_msg",
+            item(a, "a2", user("anything else?")),
+        ),
+        record_at(12, base + 42, "event_msg", item(a, "a2", agent("no, done"))),
+        record_at(
+            13,
+            base + 42,
+            "token_usage_record",
+            usage(a, "a2", "resp_a3"),
+        ),
+        record_at(
+            14,
+            base + 43,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "a2"}),
+        ),
+    ];
+    let path_a = day.join(Fixture::name(a));
+    fs::write(&path_a, session_a.join("\n") + "\n").unwrap();
+    fixture.ingest(&path_a, false).unwrap();
+    let after_own_commit =
+        derived_interaction_id(HarnessId::Codex, &format!("codex:{a}"), "resp:resp_a3");
+    assert!(fixture
+        .links_of_id(&after_own_commit.to_string())
+        .is_empty());
+
+    // Session B's first turn, which the person then rewinds.
+    let original_b = [
+        meta_at(b, base + 60, &worktree),
+        record_at(
+            1,
+            base + 61,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "b1"}),
+        ),
+        record_at(
+            2,
+            base + 61,
+            "turn_context",
+            json!({"turn_id": "b1", "cwd": worktree, "model": "m"}),
+        ),
+        record_at(3, base + 62, "event_msg", item(b, "b1", user("try this"))),
+        record_at(
+            4,
+            base + 63,
+            "event_msg",
+            item(b, "b1", agent("tried, undone")),
+        ),
+        record_at(
+            5,
+            base + 63,
+            "token_usage_record",
+            usage(b, "b1", "resp_b1"),
+        ),
+        record_at(
+            6,
+            base + 64,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "b1"}),
+        ),
+    ];
+    fs::write(day.join(Fixture::name(b)), original_b.join("\n") + "\n").unwrap();
+    fixture.ingest(&day.join(Fixture::name(b)), false).unwrap();
+    let undone = derived_interaction_id(HarnessId::Codex, &format!("codex:{b}"), "resp:resp_b1");
+    assert_eq!(fixture.rows_of(b), 1);
+
+    // B, rewound and asked again, commits; Git's post-commit hook links.
+    let commit_b = fixture.commit_at(base + 115);
+    let linked = crate::linker::link_current_commit_with_policy(
+        fixture.layout.repository(),
+        &fixture.store,
+        crate::linker::LinkPolicy::default(),
+    )
+    .unwrap();
+    assert_eq!(linked, 0, "the post-commit linker links no Codex thought");
+    assert!(fixture.linked_to(&commit_b).is_empty());
+
+    // The revert file: the same thread, a new first line, no `history_base`.
+    let reverted = [
+        meta_at(b, base + 100, &worktree),
+        record_at(
+            1,
+            base + 101,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "b2"}),
+        ),
+        record_at(
+            2,
+            base + 101,
+            "turn_context",
+            json!({"turn_id": "b2", "cwd": worktree, "model": "m"}),
+        ),
+        record_at(
+            3,
+            base + 102,
+            "event_msg",
+            item(b, "b2", user("try this, again")),
+        ),
+        record_at(4, base + 103, "event_msg", item(b, "b2", agent("looking"))),
+        record_at(
+            5,
+            base + 104,
+            "response_item",
+            json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "cat greet.py"}).to_string(), "call_id": "cb0"}),
+        ),
+        record_at(
+            6,
+            base + 104,
+            "token_usage_record",
+            usage(b, "b2", "resp_b2"),
+        ),
+        record_at(
+            7,
+            base + 105,
+            "response_item",
+            json!({"type": "function_call_output", "call_id": "cb0",
+            "output": "Process exited with code 0\nOutput:\nprint(1)\n"}),
+        ),
+        record_at(
+            8,
+            base + 110,
+            "response_item",
+            json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "git commit -q -m b"}).to_string(), "call_id": "cb1"}),
+        ),
+        record_at(
+            9,
+            base + 110,
+            "token_usage_record",
+            usage(b, "b2", "resp_b3"),
+        ),
+        record_at(
+            10,
+            base + 116,
+            "response_item",
+            json!({"type": "function_call_output", "call_id": "cb1",
+            "output": format!("Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit {commit_b}.\n")}),
+        ),
+        record_at(
+            11,
+            base + 117,
+            "event_msg",
+            item(b, "b2", agent("committed")),
+        ),
+        record_at(
+            12,
+            base + 117,
+            "token_usage_record",
+            usage(b, "b2", "resp_b4"),
+        ),
+        record_at(
+            13,
+            base + 118,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "b2"}),
+        ),
+    ];
+    let revert_path = day.join(format!(
+        "rollout-2026-01-01T00-01-40-{b}_00000000-0000-7000-8000-00000000c0c3.jsonl"
+    ));
+    fs::write(&revert_path, reverted.join("\n") + "\n").unwrap();
+    fixture.ingest(&revert_path, false).unwrap();
+
+    assert_eq!(fixture.epoch_of(b), (1, Some("reverted".to_owned())));
+    // The turn after the revert is recorded whole: its prompt opens it.
+    let resubmitted =
+        derived_interaction_id(HarnessId::Codex, &format!("codex:{b}"), "resp:resp_b2");
+    let (author, prompt, parent): (String, String, Option<String>) = fixture
+        .conn()
+        .query_row(
+            "SELECT author, user_prompt, parent_id FROM interactions WHERE id=?1",
+            params![resubmitted.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(author, "human");
+    assert!(prompt.contains("try this, again"), "{prompt}");
+    assert_eq!(parent, None);
+    assert_eq!(
+        fixture.count(&format!(
+            "SELECT COUNT(*) FROM tool_executions WHERE interaction_id='{resubmitted}'"
+        )),
+        1
+    );
+    assert_eq!(fixture.rows_of(b), 4);
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM interactions WHERE user_prompt LIKE '%unknown-tool%'"),
+        0
+    );
+
+    // B's commit links B's own responses after the revert, from B's record.
+    let mut expected: Vec<String> = ["resp:resp_b2", "resp:resp_b3"]
+        .iter()
+        .map(|key| derived_interaction_id(HarnessId::Codex, &format!("codex:{b}"), key).to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(fixture.linked_to(&commit_b), expected);
+    // Nothing of A is linked to B's commit, and nothing undone is linked.
+    for id in fixture.ids_of(a) {
+        assert!(
+            !fixture.links_of_id(&id).contains(&commit_b),
+            "session A's {id} is linked to session B's commit"
+        );
+    }
+    assert!(fixture.links_of_id(&undone.to_string()).is_empty());
+    // A rescan finds nothing new and links nothing more.
+    fixture.ingest(&revert_path, true).unwrap();
+    assert_eq!(fixture.rows_of(b), 4);
+    assert!(fixture.links_of_id(&undone.to_string()).is_empty());
+}
+
+/// A store whose cursor took an empty-prefix revert file for a migrated
+/// rollout (cvc before this fix: the turn after the revert was partly lost)
+/// recovers it with `--rescan`, which reads a revert file from its start.
+#[test]
+fn a_rescan_recovers_a_revert_taken_for_a_migration() {
+    let fixture = Fixture::new();
+    let worktree = fixture.root.to_str().unwrap().to_owned();
+    let base = chrono::Utc::now().timestamp() - 3600;
+    let thread = "00000000-0000-7000-8000-00000000c0c4";
+    let day = fixture.home.root().join(DAY);
+    let turn = |ordinal: u64, at: i64, turn: &str, prompt: &str, response: &str| {
+        vec![
+            record_at(
+                ordinal,
+                at,
+                "event_msg",
+                json!({"type": "task_started", "turn_id": turn}),
+            ),
+            record_at(
+                ordinal + 1,
+                at,
+                "turn_context",
+                json!({"turn_id": turn, "cwd": worktree, "model": "m"}),
+            ),
+            record_at(
+                ordinal + 2,
+                at + 1,
+                "event_msg",
+                item(thread, turn, user(prompt)),
+            ),
+            record_at(
+                ordinal + 3,
+                at + 2,
+                "response_item",
+                json!({"type": "function_call", "name": "exec_command",
+                "arguments": json!({"cmd": "ls"}).to_string(), "call_id": format!("c-{turn}")}),
+            ),
+            record_at(
+                ordinal + 4,
+                at + 2,
+                "token_usage_record",
+                usage(thread, turn, &format!("{response}_call")),
+            ),
+            record_at(
+                ordinal + 5,
+                at + 3,
+                "response_item",
+                json!({"type": "function_call_output",
+                "call_id": format!("c-{turn}"), "output": "Process exited with code 0\nOutput:\nx\n"}),
+            ),
+            record_at(
+                ordinal + 6,
+                at + 4,
+                "event_msg",
+                item(thread, turn, agent("ok")),
+            ),
+            record_at(
+                ordinal + 7,
+                at + 4,
+                "token_usage_record",
+                usage(thread, turn, &format!("{response}_end")),
+            ),
+            record_at(
+                ordinal + 8,
+                at + 5,
+                "event_msg",
+                json!({"type": "task_complete", "turn_id": turn}),
+            ),
+        ]
+    };
+    let mut original = vec![meta_at(thread, base, &worktree)];
+    original.extend(turn(1, base + 1, "t1", "first", "resp_o1"));
+    let plain = day.join(Fixture::name(thread));
+    fs::write(&plain, original.join("\n") + "\n").unwrap();
+    fixture.ingest(&plain, false).unwrap();
+    assert_eq!(fixture.rows_of(thread), 2);
+
+    // The revert file's content where the base file was, as a cvc that did
+    // not know revert files read it: a migration, resumed by ordinal.
+    let mut reverted = vec![meta_at(thread, base + 50, &worktree)];
+    reverted.extend(turn(1, base + 51, "t2", "first, again", "resp_r1"));
+    reverted.extend(turn(10, base + 60, "t3", "and more", "resp_r2"));
+    fs::write(&plain, reverted.join("\n") + "\n").unwrap();
+    fixture.ingest(&plain, false).unwrap();
+    assert_eq!(fixture.epoch_of(thread), (1, Some("migrated".to_owned())));
+    let lost = derived_interaction_id(
+        HarnessId::Codex,
+        &format!("codex:{thread}"),
+        "resp:resp_r1_call",
+    );
+    assert!(fixture
+        .ids_of(thread)
+        .iter()
+        .all(|id| *id != lost.to_string()));
+
+    // Where Codex really keeps it: a revert file. A rescan reads it whole.
+    let revert_path = day.join(format!(
+        "rollout-2026-01-01T00-00-50-{thread}_00000000-0000-7000-8000-00000000c0c5.jsonl"
+    ));
+    fs::rename(&plain, &revert_path).unwrap();
+    fixture.ingest(&revert_path, true).unwrap();
+    assert!(
+        fixture.ids_of(thread).contains(&lost.to_string()),
+        "the rescan recorded the turn after the revert"
+    );
+}
+
+/// Codex's index is read as Codex last checkpointed it, so a thread it has
+/// only just written is missing from it: a scan is the union of the index
+/// and the session directories, one rollout per thread.
+#[test]
+fn a_scan_finds_threads_the_index_has_not_seen_yet() {
+    let fixture = Fixture::new();
+    let indexed = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let unseen = fixture.rollout("v0.160.1/review-without-parent.jsonl", "");
+    let unseen_thread = ThreadMeta::from_first_line(&reader::first_line(&unseen, false).unwrap())
+        .unwrap()
+        .thread_id;
+    write_test_index(
+        &fixture.home,
+        &[(PAGINATED, indexed.as_path(), fixture.root.as_path())],
+        &[],
+    );
+    let scanned: Vec<String> = Adapter
+        .scan(&fixture.layout)
+        .unwrap()
+        .into_iter()
+        .map(|located| located.conversation_id)
+        .collect();
+    assert!(
+        scanned.contains(&format!("codex:{PAGINATED}")),
+        "{scanned:?}"
+    );
+    assert!(
+        scanned.contains(&format!("codex:{unseen_thread}")),
+        "{scanned:?}"
+    );
+    assert_eq!(scanned.len(), 2, "{scanned:?}");
+}

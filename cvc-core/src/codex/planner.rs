@@ -955,10 +955,7 @@ impl Builder<'_> {
             let key = response_key(
                 response,
                 &mut keys,
-                self.meta
-                    .history_base
-                    .as_ref()
-                    .map(|_| &self.meta.file_id.sha256[..16]),
+                self.meta.reverts().then(|| &self.meta.file_id.sha256[..16]),
             );
             let id = derived_interaction_id(self.input.harness, self.input.conversation_id, &key);
             for child in &response.children {

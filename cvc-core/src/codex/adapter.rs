@@ -586,8 +586,11 @@ impl RecordSource for Adapter {
     }
 
     /// Every captured thread that started in this repository and that no
-    /// root's family reaches. Codex's index lists them, else Codex's session
-    /// directories do; each rollout's own first line decides.
+    /// root's family reaches: those Codex's index lists and those Codex's
+    /// session directories hold, one rollout per thread; each rollout's own
+    /// first line decides. The index is only an aid: it is read as Codex
+    /// last checkpointed it, so the threads Codex wrote since are missing
+    /// from it, and the session directories are always searched too.
     fn scan(&self, layout: &RepositoryLayout) -> Result<Vec<Located<Source>>, CodexIngestError> {
         let home = home()?;
         let index = Index::open(&home);
@@ -598,33 +601,42 @@ impl RecordSource for Adapter {
                 .or_insert_with(|| in_repository(Some(directory), layout)),
             None => false,
         };
-        let rollouts: Vec<TrustedRollout> = match &index {
+        let mut rollouts: Vec<(TrustedRollout, bool)> = match &index {
             Some(index) => index
                 .threads()
                 .into_iter()
                 .filter(|thread| here(Some(&thread.cwd)))
                 .filter_map(|thread| home.trusted(&thread.rollout_path).ok())
+                .map(|rollout| (rollout, true))
                 .collect(),
-            None => home.list_rollouts(),
+            None => Vec::new(),
         };
-        // One rollout per thread: a revert file over its base, then the
-        // newest.
-        type Rank = (bool, Option<std::time::SystemTime>);
+        for rollout in home.list_rollouts() {
+            if !rollouts.iter().any(|(known, _)| *known == rollout) {
+                rollouts.push((rollout, false));
+            }
+        }
+        // One rollout per thread: a revert file over its base, then the one
+        // the index names, then the newest.
+        type Rank = (bool, bool, Option<std::time::SystemTime>);
         type Found = (Rank, Option<chrono::DateTime<chrono::Utc>>, Located<Source>);
         let mut found: BTreeMap<String, Found> = BTreeMap::new();
-        for rollout in rollouts {
+        for (rollout, indexed) in rollouts {
             let Ok(meta) = first_meta(&rollout) else {
                 continue;
             };
             if !meta.kind.is_captured() || !here(meta.cwd.as_deref()) {
                 continue;
             }
+            let revert = meta.history_base.is_some()
+                || reader::is_revert_file(&rollout.path.to_string_lossy(), &meta.thread_id);
             let located = located(&meta, rollout, &home, index.as_ref(), None, true)?;
             if located.family_root != located.conversation_id {
                 continue;
             }
             let rank = (
-                meta.history_base.is_some(),
+                revert,
+                indexed,
                 fs::metadata(located.source.path())
                     .and_then(|m| m.modified())
                     .ok(),
