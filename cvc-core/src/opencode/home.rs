@@ -12,9 +12,10 @@
 //! is not a link itself: a database or data directory that resolves anywhere
 //! else is refused. Nothing else in the data directory (`auth.json`, logs,
 //! snapshots, tool output) is opened by this module, and nothing is written
-//! there: the database is opened `immutable=1`, so not even SQLite's `-wal`
-//! and `-shm` files beside it are created or touched
-//! ([`crate::harness::foreign_sqlite`]).
+//! there: the database is opened read-only, its write-ahead log and
+//! shared-memory index read-only too while OpenCode has them, and through a
+//! SQLite file layer that never creates or deletes a file
+//! ([`crate::harness::foreign_sqlite::open_live_allowing`]).
 use crate::harness::adapter::HookEnv;
 use std::fs;
 use std::path::{Path, PathBuf};

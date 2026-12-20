@@ -7,6 +7,7 @@ use cvc_core::harness::candidate::{
     SourcePosition,
 };
 use cvc_core::harness::cursor::CursorCodec;
+use cvc_core::harness::foreign_sqlite::ReadMode;
 use cvc_core::harness::HarnessId;
 use cvc_core::models::{Author, ToolStatus};
 use cvc_core::opencode::family::{confirm_children, parent_relation};
@@ -1260,4 +1261,53 @@ fn a_family_walk_reads_only_what_it_checks_of_rows_that_fail() {
     };
     assert_eq!(store.family_root(session.clone()).unwrap().id, orphaned);
     assert_eq!(parent_relation(&store, &session).unwrap(), None);
+}
+
+/// While OpenCode has its database open, a step it has committed only to
+/// its write-ahead log is read; nothing is created beside the database and
+/// the database file is unchanged.
+#[test]
+fn a_step_only_in_opencodes_log_is_read_while_opencode_runs() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let path = fixture.dir().join(DATABASE);
+    // OpenCode, running: its log not checkpointed.
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(&format!(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             UPDATE message SET data = json_set(data, '$.time.completed', {}) WHERE id = 'msg_0000000000clStep';",
+            T + 42_000
+        ))
+        .unwrap();
+    let digest = |path: &Path| hex::encode(Sha256::digest(fs::read(path).unwrap()));
+    let names = |dir: &Path| {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = (digest(&path), names(fixture.dir()));
+    let store = fixture.store();
+    assert_eq!(store.read_mode(), ReadMode::Live);
+    let from = MessageCursor::after(T + 34_000, "msg_0000000000ajStep", None);
+    let live = plan(
+        &read(&store, ROOT_SESSION, &from),
+        &from,
+        Finality::Incremental,
+    );
+    assert_eq!(keys(&live), ["msg:msg_0000000000clStep"]);
+    drop(store);
+    assert_eq!((digest(&path), names(fixture.dir())), before);
+    drop(writer);
+    // Closed: the log is checkpointed and gone, and the snapshot holds it.
+    let store = fixture.store();
+    assert_eq!(store.read_mode(), ReadMode::Snapshot);
+    let snapshot = plan(
+        &read(&store, ROOT_SESSION, &from),
+        &from,
+        Finality::Incremental,
+    );
+    assert_eq!(keys(&snapshot), ["msg:msg_0000000000clStep"]);
 }
