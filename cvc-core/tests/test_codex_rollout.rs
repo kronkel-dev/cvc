@@ -795,3 +795,104 @@ fn a_code_mode_exec_of_one_literal_command_reports_its_commit() {
         .unwrap();
     assert_eq!(committing.commit_candidates, ["0a1b2c3d4e5f"]);
 }
+
+/// A token split from its parts at run time, so that no token-shaped string
+/// is in the source.
+fn fernet_like() -> String {
+    ["gAAAAA", "Bfixture-opaque-", &"QUJD".repeat(30)].concat()
+}
+
+fn synthetic(lines: &[Value], subagent: bool) -> Vec<u8> {
+    let thread = "00000000-0000-7000-8000-00000000c0e1";
+    let mut meta = json!({"id": thread, "session_id": thread, "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": ROOT, "cli_version": "0.177.4", "source": "exec", "history_mode": "paginated"});
+    if subagent {
+        meta["source"] = json!({"subagent": {"thread_spawn": {"parent_thread_id": "00000000-0000-7000-8000-00000000c0e0", "depth": 1}}});
+        meta["parent_thread_id"] = json!("00000000-0000-7000-8000-00000000c0e0");
+    }
+    let mut text = json!({"timestamp": "2026-01-01T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": meta}).to_string() + "\n";
+    for (n, payload) in lines.iter().enumerate() {
+        let (kind, payload) = (payload["kind"].as_str().unwrap(), &payload["payload"]);
+        text.push_str(&json!({"timestamp": "2026-01-01T00:00:01.000Z", "ordinal": n + 1, "type": kind, "payload": payload}).to_string());
+        text.push('\n');
+    }
+    text.into_bytes()
+}
+
+/// The allow-listed `message` of a delegation tool fails closed: any long
+/// run of base64 characters is taken for an encrypted payload, Fernet or
+/// not; text with white space is kept.
+#[test]
+fn a_delegation_message_that_looks_encoded_is_never_kept() {
+    let encoded =
+        "QWxsIHRoZSB3b3JsZCdzIGEgc3RhZ2UsIGFuZCBhbGwgdGhlIG1lbi_and-women-merely-players+/=";
+    let plain = "Add the greeting to greet.py and run the tests.";
+    let bytes = synthetic(
+        &[
+            json!({"kind": "response_item", "payload": {"type": "function_call", "namespace": "collaboration", "name": "spawn_agent",
+                "arguments": json!({"task_name": "a", "message": encoded}).to_string(), "call_id": "c1"}}),
+            json!({"kind": "response_item", "payload": {"type": "function_call", "namespace": "collaboration", "name": "send_message",
+                "arguments": json!({"target": "/root/a", "message": plain}).to_string(), "call_id": "c2"}}),
+        ],
+        false,
+    );
+    let plan = plan_whole(&bytes, Finality::Final);
+    let arguments: Vec<Value> = plan
+        .candidates
+        .iter()
+        .flat_map(|c| c.tools.iter())
+        .map(|tool| serde_json::from_str(&tool.arguments).unwrap())
+        .collect();
+    assert_eq!(arguments[0]["message"], "[cvc: encrypted, not recorded]");
+    assert_eq!(arguments[0]["task_name"], "a");
+    assert_eq!(arguments[1]["message"], plain);
+}
+
+/// A token inside a larger text (arguments that are not JSON, a tool's
+/// output, a message another agent sent) is replaced, and only the token.
+#[test]
+fn a_token_inside_a_larger_text_is_replaced_and_the_rest_kept() {
+    let token = fernet_like();
+    let root = synthetic(
+        &[
+            json!({"kind": "event_msg", "payload": {"type": "item_completed", "thread_id": "t", "turn_id": "t1",
+                "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "go", "text_elements": []}]}}}),
+            json!({"kind": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                "arguments": format!("not json, but {token} inside"), "call_id": "c1"}}),
+            json!({"kind": "token_usage_record", "payload": {"response_id": "resp_1"}}),
+            json!({"kind": "response_item", "payload": {"type": "function_call_output", "call_id": "c1",
+                "output": format!("Process exited with code 0\nOutput:\nsaw {token}.\n")}}),
+            json!({"kind": "event_msg", "payload": {"type": "item_completed", "thread_id": "t", "turn_id": "t1",
+                "item": {"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": "done"}], "phase": "final_answer"}}}),
+        ],
+        false,
+    );
+    let child = synthetic(
+        &[
+            json!({"kind": "response_item", "payload": {"type": "agent_message", "author": "/root", "recipient": "/root/a",
+                "content": [{"type": "input_text", "text": format!("Message Type: NEW_TASK\nPayload:\n{token} and more")}]}}),
+            json!({"kind": "event_msg", "payload": {"type": "item_completed", "thread_id": "t", "turn_id": "t1",
+                "item": {"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": "ok"}], "phase": "final_answer"}}}),
+        ],
+        true,
+    );
+    let placeholder = "[cvc: encrypted, not recorded]";
+    let root_plan = render(&plan_whole(&root, Finality::Final)).to_string();
+    let child_plan = render(&plan_whole(&child, Finality::Final)).to_string();
+    for rendered in [&root_plan, &child_plan] {
+        assert!(!rendered.contains("gAAAAA"), "{rendered}");
+        assert!(!rendered.contains("fixture-opaque"), "{rendered}");
+    }
+    assert!(
+        root_plan.contains(&format!("not json, but {placeholder} inside")),
+        "{root_plan}"
+    );
+    assert!(
+        root_plan.contains(&format!("saw {placeholder}.")),
+        "{root_plan}"
+    );
+    assert!(
+        child_plan.contains(&format!("Payload:\\n{placeholder} and more")),
+        "{child_plan}"
+    );
+}

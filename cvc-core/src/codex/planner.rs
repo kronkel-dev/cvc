@@ -342,7 +342,7 @@ impl Builder<'_> {
             "response_item" => self.response_item(line),
             "inter_agent_communication" => {
                 self.seal();
-                if let Some(content) = str_field(payload, "content") {
+                if let Some(content) = str_field(payload, "content").map(without_tokens) {
                     let kind = if self.user_kind() == PartKind::Task {
                         PartKind::Task
                     } else {
@@ -352,7 +352,7 @@ impl Builder<'_> {
                         kind,
                         name: None,
                         is_error: false,
-                        text: content.to_owned(),
+                        text: content.into_owned(),
                     });
                 }
             }
@@ -515,7 +515,7 @@ impl Builder<'_> {
             call_id: None,
             name: "command".into(),
             protocol: ToolProtocol::Native,
-            arguments: json!({ "command": command }).to_string(),
+            arguments: without_opaque(json!({ "command": command })).to_string(),
             status: Some(status),
             expects_output: false,
             has_output: true,
@@ -763,7 +763,7 @@ impl Builder<'_> {
         for part in &parts {
             match str_field(part, "type") {
                 Some("input_text" | "output_text" | "text") => {
-                    text.push_str(str_field(part, "text").unwrap_or(""));
+                    text.push_str(&without_tokens(str_field(part, "text").unwrap_or("")));
                 }
                 Some("encrypted_content") => text.push_str(ENCRYPTED),
                 Some("input_image") => text.push_str(IMAGE),
@@ -804,6 +804,7 @@ impl Builder<'_> {
     /// stimulus.
     fn output(&mut self, payload: &Value) {
         let (text, failed, unrecorded) = output_text(payload.get("output"));
+        let text = without_tokens(&text).into_owned();
         for name in &unrecorded {
             self.drift.placeholder(DRIFT.placeholders, name);
         }
@@ -1250,17 +1251,27 @@ fn argument_allow_list(tool: &str) -> Option<&'static [&'static str]> {
 /// values everywhere ([`without_opaque`]), and of every top-level field the
 /// tool's allow-list does not name ([`argument_allow_list`]). A field that
 /// goes keeps its name, with a placeholder for its value.
+///
+/// In a tool of the `collaboration` namespace, a field that carries what is
+/// delegated ([`ENCODED_PAYLOAD_FIELDS`]) fails closed: any value that
+/// [`looks_encoded`] is taken for an encrypted payload, Fernet token or not.
 fn recorded_arguments(tool: &str, arguments: Value) -> Value {
     let arguments = without_opaque(arguments);
+    let delegation = tool.starts_with("collaboration.");
     match (argument_allow_list(tool), arguments) {
-        (Some(allowed), Value::Object(fields)) => Value::Object(
+        (allowed, Value::Object(fields)) if allowed.is_some() || delegation => Value::Object(
             fields
                 .into_iter()
                 .map(|(key, value)| {
-                    if allowed.contains(&key.as_str()) {
-                        (key, value)
+                    if allowed.is_some_and(|allowed| !allowed.contains(&key.as_str())) {
+                        return (key, Value::String(UNLISTED_ARGUMENT.to_owned()));
+                    }
+                    let encoded = ENCODED_PAYLOAD_FIELDS.contains(&key.as_str())
+                        && value.as_str().is_some_and(looks_encoded);
+                    if encoded {
+                        (key, Value::String(ENCRYPTED_ARGUMENT.to_owned()))
                     } else {
-                        (key, Value::String(UNLISTED_ARGUMENT.to_owned()))
+                        (key, value)
                     }
                 })
                 .collect(),
@@ -1269,10 +1280,63 @@ fn recorded_arguments(tool: &str, arguments: Value) -> Value {
     }
 }
 
+/// The fields of a `collaboration` tool's arguments that carry what one
+/// agent delegates to another, and so may carry it encrypted.
+const ENCODED_PAYLOAD_FIELDS: &[&str] = &["message"];
+
+/// Whether `text` looks like an encoded payload rather than words: at least
+/// 64 characters, no white space, and only the characters of base64 and
+/// URL-safe base64. Text a model writes for another agent has spaces; an
+/// encrypted payload has none.
+fn looks_encoded(text: &str) -> bool {
+    text.len() >= 64
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
+        })
+}
+
+/// `text` with every Fernet token in it ([`is_opaque`]) replaced by
+/// [`ENCRYPTED_ARGUMENT`], and the rest kept: a token can sit inside a
+/// larger text (arguments that are not JSON, a tool's output, a message
+/// another agent sent).
+fn without_tokens(text: &str) -> std::borrow::Cow<'_, str> {
+    const PREFIX: &str = "gAAAAA";
+    if !text.contains(PREFIX) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let token_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'=');
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = text[at..].find(PREFIX) {
+        let start = at + found;
+        // A token starts where a run of token characters starts.
+        if start > 0 && token_byte(bytes[start - 1]) {
+            at = start + PREFIX.len();
+            continue;
+        }
+        let end = start
+            + bytes[start..]
+                .iter()
+                .take_while(|byte| token_byte(**byte))
+                .count();
+        if is_opaque(&text[start..end]) {
+            out.push_str(&text[copied..start]);
+            out.push_str(ENCRYPTED_ARGUMENT);
+            copied = end;
+        }
+        at = end.max(start + PREFIX.len());
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// `value` with every encrypted or opaque value replaced by
 /// [`ENCRYPTED_ARGUMENT`]: the value of a field whose name says it is
-/// encrypted, and any string that is a Fernet token (what Codex 0.177.4
-/// records for an encrypted `spawn_agent` message), at any depth.
+/// encrypted, any string that is a Fernet token (what Codex 0.177.4
+/// records for an encrypted `spawn_agent` message), and any such token
+/// inside a string ([`without_tokens`]), at any depth.
 fn without_opaque(value: Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
@@ -1289,6 +1353,7 @@ fn without_opaque(value: Value) -> Value {
         ),
         Value::Array(items) => Value::Array(items.into_iter().map(without_opaque).collect()),
         Value::String(text) if is_opaque(&text) => Value::String(ENCRYPTED_ARGUMENT.to_owned()),
+        Value::String(text) => Value::String(without_tokens(&text).into_owned()),
         other => other,
     }
 }
