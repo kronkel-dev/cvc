@@ -115,7 +115,10 @@ impl Fixture {
                 command.env_remove(name);
             }
         }
-        for name in AGENT_ENV {
+        for name in AGENT_ENV
+            .into_iter()
+            .chain(cvc_core::harness::commit_marker_variables())
+        {
             command.env_remove(name);
         }
         command

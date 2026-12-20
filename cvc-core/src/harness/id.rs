@@ -151,6 +151,52 @@ impl HarnessId {
         }
     }
 
+    /// The variable this harness sets in the environment of the commands its
+    /// agent runs, which Git's hooks inherit, so that the post-commit hook can
+    /// tell that a commit may have come from one of its sessions. `None` for a
+    /// harness whose marker is not confirmed.
+    ///
+    /// A marker only makes the post-commit hook print the line that names the
+    /// commit (`to commit <sha>`), which is evidence for that session's own
+    /// ingest to find in its own tool output. It never links anything: a
+    /// marker that reaches a person's terminal (one opened from an agent's
+    /// session, or an agent's embedded terminal) costs one line of output.
+    /// Attribution trailers such as `Co-authored-by:` are never markers: they
+    /// name no session and people remove them.
+    pub const fn commit_marker(self) -> Option<CommitMarker> {
+        match self {
+            HarnessId::ClaudeCode => Some(CommitMarker::Flag("CLAUDECODE")),
+            // The running thread (a subagent's own id); set since about
+            // Codex 0.100, even under `shell_environment_policy.include_only`.
+            HarnessId::Codex => Some(CommitMarker::Id("CODEX_THREAD_ID")),
+            // OpenCode 2.x sets it for its shell tool; for 1.x, which sets
+            // only the process-wide `OPENCODE=1` (inherited by its embedded
+            // terminal too), CVC's plugin is to inject it (#196).
+            HarnessId::OpenCode => Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
+            // Seen in the Cursor 3.29 application bundle; not documented.
+            HarnessId::Cursor => Some(CommitMarker::Flag("CURSOR_AGENT")),
+            // TODO(#203): `ANTIGRAVITY_AGENT=1` is unconfirmed (literals in
+            // the shipped language server, never observed at runtime). Add
+            // the row once the spike confirms the variable and its value.
+            HarnessId::Antigravity => None,
+        }
+    }
+
+    /// The harnesses whose [`commit_marker`](Self::commit_marker) is set in
+    /// an environment, read through `var` (`std::env::var_os`, or a test's
+    /// own table), in [`HarnessId::ALL`] order. Nested agents (Codex started
+    /// from a Claude Code shell) set several; each is listed.
+    pub fn commit_markers_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<HarnessId> {
+        Self::ALL
+            .into_iter()
+            .filter(|harness| {
+                harness
+                    .commit_marker()
+                    .is_some_and(|marker| marker.is_set(var(marker.variable()).as_deref()))
+            })
+            .collect()
+    }
+
     /// The harness named `name` ([`HarnessId::name`]), exactly.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|h| h.name() == name)
@@ -245,6 +291,50 @@ impl std::fmt::Display for HarnessId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.display())
     }
+}
+
+/// An environment variable an agent sets for the commands it runs (see
+/// [`HarnessId::commit_marker`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitMarker {
+    /// A flag: set only when its value is exactly `1`.
+    Flag(&'static str),
+    /// A session or thread id: set when its value is not empty and not only
+    /// white space. The value is never read further, and never printed.
+    Id(&'static str),
+}
+
+impl CommitMarker {
+    /// The variable's name.
+    pub const fn variable(self) -> &'static str {
+        match self {
+            CommitMarker::Flag(name) | CommitMarker::Id(name) => name,
+        }
+    }
+
+    /// Whether `value`, the variable's value in an environment (`None` when
+    /// it is unset), sets the marker.
+    pub fn is_set(self, value: Option<&std::ffi::OsStr>) -> bool {
+        let Some(value) = value else {
+            return false;
+        };
+        match self {
+            CommitMarker::Flag(_) => value == "1",
+            CommitMarker::Id(_) => value
+                .as_encoded_bytes()
+                .iter()
+                .any(|byte| !byte.is_ascii_whitespace()),
+        }
+    }
+}
+
+/// The variable of every [`HarnessId::commit_marker`] there is, so that a test
+/// that runs `cvc` or Git's hooks can keep the agent it runs in from changing
+/// their output.
+pub fn commit_marker_variables() -> impl Iterator<Item = &'static str> {
+    HarnessId::ALL
+        .into_iter()
+        .filter_map(|harness| harness.commit_marker().map(CommitMarker::variable))
 }
 
 /// The interaction id of the response `response_key` in `conversation_id`
@@ -366,6 +456,123 @@ impl PassiveChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.into())
+    }
+
+    #[test]
+    fn commit_markers_are_pinned() {
+        let pinned = [
+            (
+                HarnessId::ClaudeCode,
+                Some(CommitMarker::Flag("CLAUDECODE")),
+            ),
+            (HarnessId::Codex, Some(CommitMarker::Id("CODEX_THREAD_ID"))),
+            (
+                HarnessId::OpenCode,
+                Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
+            ),
+            (HarnessId::Cursor, Some(CommitMarker::Flag("CURSOR_AGENT"))),
+            // Unconfirmed until #203.
+            (HarnessId::Antigravity, None),
+        ];
+        assert_eq!(pinned.len(), HarnessId::ALL.len());
+        for (harness, marker) in pinned {
+            assert_eq!(harness.commit_marker(), marker, "{harness}");
+        }
+        assert_eq!(
+            commit_marker_variables().collect::<Vec<_>>(),
+            [
+                "CLAUDECODE",
+                "CODEX_THREAD_ID",
+                "OPENCODE_SESSION_ID",
+                "CURSOR_AGENT"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_marker_is_recognised_alone() {
+        for (pairs, expected) in [
+            (vec![("CLAUDECODE", "1")], vec![HarnessId::ClaudeCode]),
+            (
+                vec![("CODEX_THREAD_ID", "019a0000-0000-7000-8000-000000000001")],
+                vec![HarnessId::Codex],
+            ),
+            (
+                vec![("OPENCODE_SESSION_ID", "ses_0000000000000000000000000a")],
+                vec![HarnessId::OpenCode],
+            ),
+            (vec![("CURSOR_AGENT", "1")], vec![HarnessId::Cursor]),
+        ] {
+            assert_eq!(HarnessId::commit_markers_in(env(&pairs)), expected);
+        }
+    }
+
+    #[test]
+    fn empty_or_unknown_marker_values_are_not_markers() {
+        for pairs in [
+            vec![],
+            vec![("CLAUDECODE", "0")],
+            vec![("CLAUDECODE", "")],
+            vec![("CLAUDECODE", "true")],
+            vec![("CLAUDECODE", " 1")],
+            vec![("CURSOR_AGENT", "0")],
+            vec![("CURSOR_AGENT", "yes")],
+            vec![("CURSOR_AGENT", "")],
+            vec![("CODEX_THREAD_ID", "")],
+            vec![("CODEX_THREAD_ID", " \t\n")],
+            vec![("OPENCODE_SESSION_ID", "")],
+            // Variables that are not markers: OpenCode 1.x's process-wide
+            // flags (its embedded terminal inherits them), Codex's root
+            // session and per-call ids, Cursor's ids, and Antigravity's
+            // unconfirmed flag.
+            vec![("OPENCODE", "1"), ("AGENT", "1"), ("AI_AGENT", "opencode")],
+            vec![("CODEX_SESSION_ID", "s"), ("CODEX_TOOL_CALL_ID", "c")],
+            vec![("CURSOR_CONVERSATION_ID", "c"), ("CURSOR_REQUEST_ID", "r")],
+            vec![
+                ("ANTIGRAVITY_AGENT", "1"),
+                ("ANTIGRAVITY_CONVERSATION_ID", "c"),
+            ],
+        ] {
+            assert_eq!(
+                HarnessId::commit_markers_in(env(&pairs)),
+                Vec::<HarnessId>::new(),
+                "{pairs:?}"
+            );
+        }
+    }
+
+    /// An id marker's value is never interpreted: an unfamiliar shape still
+    /// says that the agent ran the command.
+    #[test]
+    fn an_id_marker_accepts_any_non_blank_value() {
+        assert_eq!(
+            HarnessId::commit_markers_in(env(&[("CODEX_THREAD_ID", "not-a-uuid")])),
+            [HarnessId::Codex]
+        );
+        assert!(CommitMarker::Id("X").is_set(Some(std::ffi::OsStr::new(" x "))));
+        assert!(!CommitMarker::Id("X").is_set(None));
+        assert!(!CommitMarker::Flag("X").is_set(None));
+    }
+
+    /// Codex started from a Claude Code shell inherits both markers.
+    #[test]
+    fn nested_agents_list_every_marker() {
+        assert_eq!(
+            HarnessId::commit_markers_in(env(&[
+                ("CLAUDECODE", "1"),
+                ("CODEX_THREAD_ID", "t"),
+                ("CURSOR_AGENT", "1"),
+            ])),
+            [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Cursor]
+        );
+    }
 
     #[test]
     fn claude_code_ids_are_derived_exactly_as_before() {
