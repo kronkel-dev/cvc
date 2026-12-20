@@ -13,9 +13,70 @@
 //! checkpointed from its write-ahead log into the database file is not seen,
 //! and a read that races its checkpoint can fail. Callers treat the database
 //! as a hint that may be out of date, and any SQLite error as "absent".
+//!
+//! # Allow-lists
+//!
+//! A database that holds more than session records (OpenCode's `opencode.db`
+//! keeps accounts and credentials beside every session) is opened through
+//! [`open_allowing`] with the adapter's [`AllowList`]: the tables and columns
+//! it may read and the SQL functions it may call. SQLite asks the connection's
+//! authorizer about every table and column a statement would read while it
+//! prepares the statement, so a statement that names anything else is refused
+//! before it reads a page, and nothing outside the list (a credential table,
+//! a column added later) can be selected by any query the adapter writes,
+//! `SELECT *` included. Statements other than reads (writes, `ATTACH`,
+//! pragmas, schema changes) are refused the same way.
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::Path;
+
+/// What a connection opened with [`open_allowing`] may read. Names are
+/// compared exactly, as SQLite reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowList {
+    /// Each table with the columns that may be read from it.
+    pub tables: &'static [(&'static str, &'static [&'static str])],
+    /// The SQL functions statements may call, in lower case.
+    pub functions: &'static [&'static str],
+}
+
+impl AllowList {
+    /// Whether `column` of `table` may be read. An empty column name is
+    /// SQLite's for a read of the table as a whole (`count(*)`).
+    pub fn allows_column(&self, table: &str, column: &str) -> bool {
+        self.tables.iter().any(|(name, columns)| {
+            *name == table && (column.is_empty() || columns.contains(&column))
+        })
+    }
+
+    /// Whether `function` may be called.
+    pub fn allows_function(&self, function: &str) -> bool {
+        self.functions
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(function))
+    }
+
+    /// What the authorizer answers for `action`: reads of the listed
+    /// columns, calls of the listed functions, the `SELECT` itself and read
+    /// transactions; nothing else.
+    fn authorize(&self, action: &AuthAction<'_>) -> Authorization {
+        let allowed = match action {
+            AuthAction::Select | AuthAction::Recursive | AuthAction::Transaction { .. } => true,
+            AuthAction::Read {
+                table_name,
+                column_name,
+            } => self.allows_column(table_name, column_name),
+            AuthAction::Function { function_name } => self.allows_function(function_name),
+            _ => false,
+        };
+        if allowed {
+            Authorization::Allow
+        } else {
+            Authorization::Deny
+        }
+    }
+}
 
 /// `path` opened read-only (see the module docs), or `None` when it is not a
 /// regular file or SQLite cannot open it so.
@@ -34,6 +95,23 @@ pub fn open_read_only(path: &Path) -> Option<Connection> {
     )
     .ok()?;
     connection.pragma_update(None, "query_only", "ON").ok()?;
+    Some(connection)
+}
+
+/// `path` opened as [`open_read_only`] does, and allowed to read only what
+/// `allow` lists (see [Allow-lists](self#allow-lists)).
+pub fn open_allowing(path: &Path, allow: &'static AllowList) -> Option<Connection> {
+    let connection = open_read_only(path)?;
+    connection.authorizer(Some(move |context: AuthContext<'_>| {
+        // Only the main database: an attached one is never read.
+        if context
+            .database_name
+            .is_some_and(|database| database != "main")
+        {
+            return Authorization::Deny;
+        }
+        allow.authorize(&context.action)
+    }));
     Some(connection)
 }
 
@@ -111,6 +189,80 @@ mod tests {
         assert_eq!(count(&temp.path().join("state.sqlite")), Some(2));
         assert_eq!(state(temp.path()), before, "with the writer closed");
         assert!(open_read_only(&temp.path().join("absent.sqlite")).is_none());
+    }
+
+    static ALLOWED: AllowList = AllowList {
+        tables: &[
+            ("session", &["id", "title"]),
+            ("sqlite_master", &["type", "name"]),
+        ],
+        functions: &["octet_length", "count"],
+    };
+
+    /// A database with a session table and a credential table beside it.
+    fn with_credentials(dir: &Path) -> PathBuf {
+        let path = dir.join("app.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, secret TEXT);
+                 CREATE TABLE credential(id TEXT, value TEXT);
+                 INSERT INTO session VALUES ('s1', 'one', 'hidden');
+                 INSERT INTO credential VALUES ('c1', 'hidden');",
+            )
+            .unwrap();
+        path
+    }
+
+    /// A statement that names a table or column outside the allow-list is
+    /// refused while it is prepared, before it reads anything; only the
+    /// listed columns and functions can be read.
+    #[test]
+    fn a_query_outside_the_allow_list_is_refused_before_it_reads() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = with_credentials(temp.path());
+        let reader = open_allowing(&path, &ALLOWED).unwrap();
+        let title: String = reader
+            .query_row("SELECT title FROM session WHERE id = 's1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(title, "one");
+        let length: i64 = reader
+            .query_row("SELECT octet_length(title) FROM session", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(length, 3);
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        for refused in [
+            "SELECT value FROM credential",
+            "SELECT COUNT(*) FROM credential",
+            "SELECT secret FROM session",
+            "SELECT * FROM session",
+            "SELECT sql FROM sqlite_master",
+            "SELECT upper(title) FROM session",
+            "SELECT id FROM session WHERE secret = 'hidden'",
+            "INSERT INTO session(id) VALUES ('s2')",
+            "PRAGMA query_only = OFF",
+            "ATTACH DATABASE ':memory:' AS other",
+        ] {
+            let error = reader.prepare(refused).map(|_| ()).unwrap_err();
+            let text = error.to_string();
+            assert!(
+                text.contains("not authorized") || text.contains("prohibited"),
+                "{refused}: {error}"
+            );
+        }
+        // Nothing beside the database was created or changed.
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            1,
+            "only the database itself"
+        );
     }
 
     #[cfg(unix)]
