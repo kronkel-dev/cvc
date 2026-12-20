@@ -47,7 +47,7 @@
 //! `CONVERSATION_HISTORY` steps are context Antigravity adds: counted as
 //! `harness_context`, never recorded. A result's own header (`Created At:`,
 //! `Completed At:`) is dropped.
-use super::redact;
+use super::redact::Redactor;
 use super::transcript::{Entry, Step, TranscriptWindow, RECORDED_KEY};
 use crate::claude_code::transcript::{commit_candidates_from_command, worktree_relative};
 use crate::harness::candidate::{
@@ -148,6 +148,8 @@ struct Planning<'a> {
     pending_unrecorded: Vec<String>,
     first_prompt: Option<String>,
     last_time: Option<DateTime<Utc>>,
+    /// Every credential value the window names, and those the reader adds.
+    redactor: Redactor,
 }
 
 impl<'a> Planning<'a> {
@@ -164,6 +166,7 @@ impl<'a> Planning<'a> {
             pending_unrecorded: Vec::new(),
             first_prompt: None,
             last_time: None,
+            redactor: learned(window),
         };
         planning.read();
         planning.finish()
@@ -236,13 +239,13 @@ impl<'a> Planning<'a> {
             "CHECKPOINT" => match step.content.as_deref() {
                 Some(text) if !text.trim().is_empty() => self
                     .pending
-                    .push(StimulusPart::compaction_summary(redacted(text))),
+                    .push(StimulusPart::compaction_summary(self.redactor.text(text))),
                 _ => self.drift.skip("checkpoint"),
             },
             kind if META_TYPES.contains(&kind) => match step.content.as_deref() {
-                Some(text) if !text.trim().is_empty() => {
-                    self.pending.push(StimulusPart::meta(redacted(text)))
-                }
+                Some(text) if !text.trim().is_empty() => self
+                    .pending
+                    .push(StimulusPart::meta(self.redactor.text(text))),
                 _ => self.drift.skip(kind),
             },
             kind if HARNESS_CONTEXT_TYPES.contains(&kind) => self.drift.skip("harness_context"),
@@ -296,11 +299,12 @@ impl<'a> Planning<'a> {
         response.results[slot] = Some(step);
         let answered: &'a Step = response.step;
         let call = &answered.tool_calls[slot];
-        let name = is_valid_name(&call.name).then_some(call.name.as_str());
+        let call_name = self.redactor.text(&call.name);
+        let name = is_valid_name(&call_name).then_some(call_name.as_str());
         let failed = result_status(step) == ToolStatus::Failure;
         let text = match &placeholder {
             Some(placeholder) => placeholder.clone(),
-            None => redacted(&result_body(step)),
+            None => self.redactor.text(&result_body(step)),
         };
         if placeholder.is_some() {
             self.pending_unrecorded.push(style().name(&step.kind));
@@ -321,7 +325,7 @@ impl<'a> Planning<'a> {
         let Some(prompt) = prompt else {
             return;
         };
-        let prompt = redacted(&prompt);
+        let prompt = self.redactor.text(&prompt);
         if self.input.role == ConversationRole::Subagent {
             self.pending.push(StimulusPart::task(prompt));
         } else {
@@ -337,10 +341,10 @@ impl<'a> Planning<'a> {
             Some((Some(sender), text))
                 if self.input.role == ConversationRole::Subagent && !sender.contains('/') =>
             {
-                StimulusPart::task(redacted(&text))
+                StimulusPart::task(self.redactor.text(&text))
             }
-            Some((_, text)) => StimulusPart::meta(redacted(&text)),
-            None => StimulusPart::meta(redacted(content)),
+            Some((_, text)) => StimulusPart::meta(self.redactor.text(&text)),
+            None => StimulusPart::meta(self.redactor.text(content)),
         }
     }
 
@@ -429,12 +433,12 @@ impl<'a> Planning<'a> {
             .content
             .as_deref()
             .filter(|text| !text.trim().is_empty())
-            .map(redacted);
+            .map(|text| self.redactor.text(text));
         let reasoning = step
             .thinking
             .as_deref()
             .filter(|text| !text.trim().is_empty())
-            .map(|text| Reasoning::exposed(redacted(text)));
+            .map(|text| Reasoning::exposed(self.redactor.text(text)));
         let mut tools = Vec::new();
         let mut paths = Vec::new();
         let mut commits: Vec<String> = Vec::new();
@@ -451,8 +455,8 @@ impl<'a> Planning<'a> {
             };
             tools.push(ToolCallRecord {
                 protocol,
-                name: call.name.clone(),
-                arguments: canonical(&redact::json(call.args.clone())),
+                name: self.redactor.text(&call.name),
+                arguments: canonical(&self.redactor.json(call.args.clone())),
                 status,
                 call_id: None,
                 within: None,
@@ -512,7 +516,7 @@ impl<'a> Planning<'a> {
             timestamp: response.timestamp,
             author,
             stimulus: response.stimulus.clone(),
-            model_name: step.model.clone(),
+            model_name: step.model.as_deref().map(|model| self.redactor.text(model)),
             reasoning,
             response: text,
             tools,
@@ -580,8 +584,29 @@ fn canonical(value: &Value) -> String {
     serde_json::to_string(&sorted(value)).unwrap_or_else(|_| "{}".to_owned())
 }
 
-fn redacted(text: &str) -> String {
-    redact::text(text).into_owned()
+/// What the window teaches the redactor: every credential value it names,
+/// in any step's text, reasoning or tool arguments, and the values the
+/// reader added.
+fn learned(window: &TranscriptWindow) -> Redactor {
+    let mut redactor = Redactor::default();
+    for value in &window.withheld {
+        redactor.learn_value(value);
+    }
+    for line in &window.lines {
+        let Entry::Step(step) = &line.entry else {
+            continue;
+        };
+        for text in [&step.content, &step.thinking, &step.error]
+            .into_iter()
+            .flatten()
+        {
+            redactor.learn_text(text);
+        }
+        for call in &step.tool_calls {
+            redactor.learn_json(&call.args);
+        }
+    }
+    redactor
 }
 
 /// How a result step says its call went.

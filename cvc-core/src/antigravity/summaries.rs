@@ -75,6 +75,23 @@ pub fn list(data_dir: &Path) -> Vec<Summary> {
         .collect()
 }
 
+/// The conversation `id` as the index of `data_dir` lists it, if it does.
+pub fn find(data_dir: &Path, id: &str) -> Option<Summary> {
+    let connection = foreign_sqlite::open_allowing(&data_dir.join(SUMMARIES_DB), &ALLOW)?;
+    let (workspaces, parent) = connection
+        .query_row(
+            "SELECT workspace_uris, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?1",
+            [id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .ok()?;
+    Some(Summary {
+        conversation: id.to_owned(),
+        workspaces: workspaces.as_deref().map(workspaces_of).unwrap_or_default(),
+        parent: parent.filter(|parent| is_safe_identifier(parent)),
+    })
+}
+
 /// The local paths `workspace_uris` names: a JSON array of `file://` URIs.
 fn workspaces_of(text: &str) -> Vec<PathBuf> {
     serde_json::from_str::<Vec<String>>(text)

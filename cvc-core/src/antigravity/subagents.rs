@@ -66,7 +66,7 @@ impl Described {
         if let Some(branch) = self.branch(data_dir) {
             title.push_str(&format!(" on branch {branch}"));
         }
-        Some(title)
+        Some(super::redact::text(&title).into_owned())
     }
 }
 
@@ -199,6 +199,14 @@ mod tests {
         fs::write(dir.join("c-4.json"), "not json").unwrap();
         let found = described(&transcript);
         assert_eq!(found.len(), 1);
+        // A label that holds a credential value loses it.
+        let value = ["0f1e2d3c", "-4b5a-", "6978-8796-", "a5b4c3d2e1f0"].concat();
+        let labelled = Described {
+            role: Some(format!("EXAMPLE_TOKEN={value}")),
+            ..found[0].clone()
+        };
+        let title = labelled.title_seed(&data).unwrap();
+        assert!(!title.contains(&value), "{title}");
         assert_eq!(found[0].spawn_step, 2);
         assert_eq!(
             found[0].title_seed(&data).as_deref(),
