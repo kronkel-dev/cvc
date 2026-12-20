@@ -41,6 +41,7 @@ use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, Pla
 use crate::harness::cursor::CursorCodec;
 use crate::harness::drift::DriftRule;
 use crate::harness::family::{Family, UndoneSpan};
+use crate::harness::foreign_sqlite::ReadMode;
 use crate::harness::place::{plain_directory, Place};
 use crate::harness::HarnessId;
 use crate::privacy::is_safe_identifier;
@@ -81,6 +82,10 @@ pub enum OpenCodeIngestError {
     OtherWorktree,
     #[error("the run's time ran out before it could tell which of the session's responses OpenCode undid; their commits are linked by a later run")]
     OutOfTime,
+    #[error(
+        "OpenCode closed its database while this run read it; the rest is read by a later run"
+    )]
+    ReadModeChanged,
     #[error("OpenCode's database changed place since the session was located")]
     DatabaseMoved,
     #[error("{0} is not supported for OpenCode; pass --session <id> or --scan")]
@@ -156,9 +161,29 @@ fn home() -> Result<OpenCodeHome, OpenCodeIngestError> {
     OpenCodeHome::from_process_env().ok_or(OpenCodeIngestError::Home(HomeError::Unknown))
 }
 
+thread_local! {
+    /// How this run has read OpenCode's database so far: once it has read
+    /// OpenCode's write-ahead log, it does not go on reading the database
+    /// file alone, which may hold less.
+    static RUN_MODE: std::cell::Cell<Option<ReadMode>> = const { std::cell::Cell::new(None) };
+}
+
+/// A run starts: it has read nothing yet.
+fn begin_run() {
+    RUN_MODE.with(|mode| mode.set(None));
+}
+
 fn open() -> Result<(TrustedDatabase, Store), OpenCodeIngestError> {
     let database = home()?.database()?;
     let store = Store::open(&database)?;
+    let mode = store.read_mode();
+    RUN_MODE.with(|run| match (run.get(), mode) {
+        (Some(ReadMode::Live), ReadMode::Snapshot) => Err(OpenCodeIngestError::ReadModeChanged),
+        _ => {
+            run.set(Some(mode));
+            Ok(())
+        }
+    })?;
     Ok((database, store))
 }
 
@@ -243,6 +268,7 @@ fn locate_root(
 /// Every family whose root started in this worktree, and how many roots of
 /// this repository started in another of its worktrees.
 fn survey(layout: &RepositoryLayout) -> Result<(Vec<Located<Source>>, usize), OpenCodeIngestError> {
+    begin_run();
     let (database, store) = open()?;
     let mut places: HashMap<String, Place> = HashMap::new();
     let mut roots: BTreeSet<String> = BTreeSet::new();
@@ -279,6 +305,7 @@ impl Adapter {
         request: &HookRequest,
         layout: &RepositoryLayout,
     ) -> Result<Admission<Source>, OpenCodeIngestError> {
+        begin_run();
         let id = request
             .session
             .as_deref()
@@ -430,6 +457,7 @@ impl RecordSource for Adapter {
         id: &str,
         layout: &RepositoryLayout,
     ) -> Result<Located<Source>, OpenCodeIngestError> {
+        begin_run();
         let id = session_id(id).ok_or(OpenCodeIngestError::InvalidSession)?;
         let (database, store) = open()?;
         let session = store.session(id)?.ok_or(OpenCodeIngestError::NotFound)?;
@@ -474,16 +502,21 @@ impl RecordSource for Adapter {
         if database != source.database {
             return Err(OpenCodeIngestError::DatabaseMoved);
         }
-        let session = store
-            .session(&source.session)?
-            .ok_or(OpenCodeIngestError::NotFound)?;
         let start = if context.rescan {
             MessageCursor::start().with_carry(from.carry())
         } else {
             from.clone()
         };
-        let read = store.read_messages(&session, &start, context.limit.bytes)?;
-        let children = store.children(&session.id)?.into_iter().collect();
+        // The session's row, its window and its children from one state of
+        // the database.
+        let (read, children) = store.in_one_read(|store| {
+            let session = store
+                .session(&source.session)?
+                .ok_or(OpenCodeIngestError::NotFound)?;
+            let read = store.read_messages(&session, &start, context.limit.bytes)?;
+            let children: BTreeSet<String> = store.children(&session.id)?.into_iter().collect();
+            Ok::<_, OpenCodeIngestError>((read, children))
+        })?;
         Ok(Read {
             limited: read.limited,
             window_bytes: Some(read.bytes),
@@ -512,47 +545,50 @@ impl RecordSource for Adapter {
     ) -> Result<FamilyRead<Source>, OpenCodeIngestError> {
         let mut family = Family::from_relations(store, HarnessId::OpenCode, &root.family_root)?;
         let (database, opencode) = open()?;
-        let Some(root_session) = opencode.session(&root.source.session)? else {
-            return Ok(FamilyRead {
-                family,
-                members: Vec::new(),
-                unread: false,
-            });
-        };
-        let worktree = fs::canonicalize(&root_session.directory).ok();
-        let mut members = Vec::new();
-        let walk = opencode.family_until(&root_session, root.source.deadline)?;
-        for member in walk.members {
-            let session = member.session;
-            // A child runs in its parent's directory; one that does not is
-            // not this family's here.
-            let same_place = session.directory == root_session.directory
-                || fs::canonicalize(&session.directory).ok() == worktree;
-            if !same_place {
-                continue;
-            }
-            let Ok(conversation_id) = conversation(&session.id) else {
-                continue;
+        // The family's rows from one state of the database.
+        opencode.in_one_read(|opencode| {
+            let Some(root_session) = opencode.session(&root.source.session)? else {
+                return Ok(FamilyRead {
+                    family,
+                    members: Vec::new(),
+                    unread: false,
+                });
             };
-            family.add_member(conversation_id.clone());
-            members.push(Located {
-                conversation_id,
-                family_root: root.family_root.clone(),
-                role: ConversationRole::Subagent,
-                title_seed: agent_title(&session),
-                source: Source {
-                    database: database.clone(),
-                    parent: parent_relation(&opencode, &session)?,
-                    idle_session: root.source.idle_session.clone(),
-                    deadline: root.source.deadline,
-                    session: session.id,
-                },
-            });
-        }
-        Ok(FamilyRead {
-            family,
-            members,
-            unread: !walk.complete,
+            let worktree = fs::canonicalize(&root_session.directory).ok();
+            let mut members = Vec::new();
+            let walk = opencode.family_until(&root_session, root.source.deadline)?;
+            for member in walk.members {
+                let session = member.session;
+                // A child runs in its parent's directory; one that does not is
+                // not this family's here.
+                let same_place = session.directory == root_session.directory
+                    || fs::canonicalize(&session.directory).ok() == worktree;
+                if !same_place {
+                    continue;
+                }
+                let Ok(conversation_id) = conversation(&session.id) else {
+                    continue;
+                };
+                family.add_member(conversation_id.clone());
+                members.push(Located {
+                    conversation_id,
+                    family_root: root.family_root.clone(),
+                    role: ConversationRole::Subagent,
+                    title_seed: agent_title(&session),
+                    source: Source {
+                        database: database.clone(),
+                        parent: parent_relation(opencode, &session)?,
+                        idle_session: root.source.idle_session.clone(),
+                        deadline: root.source.deadline,
+                        session: session.id,
+                    },
+                });
+            }
+            Ok(FamilyRead {
+                family,
+                members,
+                unread: !walk.complete,
+            })
         })
     }
 
@@ -585,11 +621,14 @@ impl RecordSource for Adapter {
             }
             let opencode = opencode.as_ref().expect("opened above");
             // `None`: every response is undone (the session is gone, or too
-            // large to tell).
-            let live = match opencode.session(id)? {
-                Some(session) => opencode.live_message_ids(&session)?,
-                None => None,
-            };
+            // large to tell). The row and its messages from one state of the
+            // database.
+            let live = opencode.in_one_read(|opencode| {
+                Ok::<_, OpenCodeIngestError>(match opencode.session(id)? {
+                    Some(session) => opencode.live_message_ids(&session)?,
+                    None => None,
+                })
+            })?;
             for (key, at) in responses {
                 let message = key.strip_prefix("msg:").unwrap_or_default();
                 if !live.as_ref().is_some_and(|live| live.contains(message)) {
@@ -756,7 +795,7 @@ impl Installer for Adapter {
         }
         if !status.installed.is_empty() {
             status.notes.push(
-                "CVC reads OpenCode's database as OpenCode last checkpointed it, so the newest responses are recorded after OpenCode's next checkpoint: after closing OpenCode, run `cvc ingest opencode --scan` to catch up".to_owned(),
+                "CVC reads OpenCode's database read-only, its write-ahead log too while OpenCode runs; if a session looks incomplete after OpenCode closes, run `cvc ingest opencode --scan` to catch up".to_owned(),
             );
         }
         Ok(status)
