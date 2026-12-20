@@ -28,6 +28,7 @@ use crate::harness::cursor::{CursorCodec, EpochReason};
 use crate::harness::drift::DriftRule;
 use crate::harness::family::Family;
 use crate::harness::HarnessId;
+use crate::privacy::{CoverageGrant, PreparedPolicy};
 use crate::repository::RepositoryLayout;
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -88,6 +89,14 @@ pub struct HookRequest {
     pub subagent: Option<String>,
     /// The workspace roots a multi-root agent names, in its order.
     pub roots: Vec<PathBuf>,
+    /// The adapter's own slice of the payload: exactly the top-level keys its
+    /// [`HookCaller::PAYLOAD_KEYS`] allow-lists, with their values as sent,
+    /// and nothing else. Filled by [`hook_request`], never by the adapter, so
+    /// a key no adapter needs (Cursor's `user_email`, say) is never kept.
+    /// Values are not scrubbed here: an adapter that stores any of them
+    /// (Cursor's spool, through [`RecordSource::record_event`]) scrubs and
+    /// bounds them on write.
+    pub extra: Map<String, Value>,
 }
 
 /// A hook payload this harness cannot use.
@@ -95,8 +104,53 @@ pub struct HookRequest {
 pub enum PayloadError {
     #[error("hook payload is not the JSON {0} delivers on stdin")]
     NotTheShape(&'static str),
+    /// [`PayloadError::NotTheShape`] with what is wrong with it, such as
+    /// ``"`session_id` is an integer, not a string"``. Hook errors reach the
+    /// agent's user, so `detail` is built from the payload's key names and
+    /// JSON types only ([`json_type`]) and must never contain a payload
+    /// value.
+    #[error("hook payload is not the JSON {harness} delivers on stdin: {detail}")]
+    Malformed {
+        harness: &'static str,
+        detail: String,
+    },
     #[error("hook payload has no {0}")]
     Missing(&'static str),
+}
+
+/// The JSON type of `value`, as an error names it ("an integer", "a
+/// string"), never the value itself.
+pub fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(number) if number.is_i64() || number.is_u64() => "an integer",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The request `payload` makes of `caller`: [`HookCaller::request`], with
+/// [`HookRequest::extra`] set to the keys the caller allow-lists
+/// ([`HookCaller::PAYLOAD_KEYS`]) and no others. Every hook run reads its
+/// payload through this.
+pub fn hook_request<C: HookCaller + ?Sized>(
+    caller: &C,
+    payload: Map<String, Value>,
+) -> Result<HookRequest, PayloadError> {
+    let extra: Map<String, Value> = C::PAYLOAD_KEYS
+        .iter()
+        .filter_map(|key| {
+            payload
+                .get(*key)
+                .map(|value| ((*key).to_owned(), value.clone()))
+        })
+        .collect();
+    let mut request = caller.request(payload)?;
+    request.extra = extra;
+    Ok(request)
 }
 
 /// Where a session started, which chooses the repository it is recorded in.
@@ -112,7 +166,17 @@ pub enum StartLocation {
     /// The harness does not say: the payload's working directory, else the
     /// process's own.
     Unknown,
-    /// The start is in the record's first entry (Codex `session_meta.cwd`).
+    /// The start is in the first entry of the record at this path (Codex:
+    /// `session_meta.cwd` in the rollout's first line). The shell reads that
+    /// line, bounded (at most 4 MiB, from a regular file opened without
+    /// following a link), in memory, before the repository is known, and
+    /// hands it to [`HookCaller::start_from_first_entry`]; the bytes are then
+    /// discarded. Only an adapter whose start is there returns this. It fails
+    /// closed: when the line cannot be read (unfinished, over the bound, a
+    /// link, not a regular file, missing) or gives no directory, the start
+    /// cannot be named and the event records nothing, rather than being
+    /// filed by the payload's working directory under another repository; a
+    /// later event catches up from the cursor.
     FromRecordStart(PathBuf),
 }
 
@@ -129,12 +193,28 @@ pub enum OutputContract {
 /// and the environment is injected. No method ever leads to exit status 2,
 /// which every agent treats as blocking.
 pub trait HookCaller {
+    /// The top-level payload keys this adapter needs beyond the shared
+    /// fields of [`HookRequest`], copied into [`HookRequest::extra`] by
+    /// [`hook_request`] (Antigravity: `modelName`; Cursor: `generation_id`
+    /// and the event's own fields). Anything not listed is dropped.
+    const PAYLOAD_KEYS: &'static [&'static str] = &[];
+
     /// Classifies the caller from the payload's top-level keys (never nested
     /// ones: a tool's input can carry any key) and the environment. Runs
     /// before the repository is looked for.
     fn classify(&self, payload: &Map<String, Value>, env: &dyn HookEnv) -> CallerVerdict;
-    /// The request a payload of this harness makes.
+    /// The request a payload of this harness makes. It names what the
+    /// payload holds and refuses only a payload that is not this harness's
+    /// shape; a field a run needs but the payload lacks is
+    /// [`Self::check_complete`]'s to report. Leaves [`HookRequest::extra`]
+    /// empty: [`hook_request`] fills it.
     fn request(&self, payload: Map<String, Value>) -> Result<HookRequest, PayloadError>;
+    /// Whether `request` has what a run needs ([`PayloadError::Missing`]
+    /// otherwise). Runs once the repository is known to be CVC's and before
+    /// the consent check. The default asks for nothing.
+    fn check_complete(&self, _request: &HookRequest) -> Result<(), PayloadError> {
+        Ok(())
+    }
     /// Where the session started.
     fn start(&self, request: &HookRequest, env: &dyn HookEnv) -> StartLocation;
     /// Whether a run for this request records anything. Claude Code: not a
@@ -147,6 +227,13 @@ pub trait HookCaller {
     fn contract(&self, event: Option<&str>) -> OutputContract;
     /// What follows a `consent-required` message: how to stop the hooks.
     fn stop_hint(&self) -> &'static str;
+    /// Where the session started, read from the record's first complete
+    /// line, for an adapter whose [`Self::start`] is
+    /// [`StartLocation::FromRecordStart`]. Pure: `first_line` is all it may
+    /// use. The default does not know.
+    fn start_from_first_entry(&self, _first_line: &[u8]) -> StartLocation {
+        StartLocation::Unknown
+    }
 }
 
 // ---- the record ---------------------------------------------------------------------
@@ -232,6 +319,30 @@ pub enum Sniff {
     Undetermined,
 }
 
+/// What a hook run does with the record its payload names, decided before the
+/// store is opened ([`RecordSource::admit_hook`]).
+#[derive(Debug)]
+pub enum Admission<S> {
+    /// Ingest it.
+    Ingest(Located<S>),
+    /// Do nothing, in silence: the record is not this harness's, as far as
+    /// the run can corroborate.
+    PassOver,
+}
+
+/// What [`RecordSource::record_event`] runs with: the repository, its store,
+/// its `.thoughtignore` snapshot and the coverage grant the hook obtained for
+/// the harness's channel.
+#[derive(Clone, Copy)]
+pub struct HookEvent<'a> {
+    pub layout: &'a RepositoryLayout,
+    pub store: &'a CvcStore,
+    pub policy: &'a PreparedPolicy,
+    /// Held for the whole step: the event is recorded only while the
+    /// acknowledgement covers the harness's channel here.
+    pub grant: &'a CoverageGrant,
+}
+
 /// A family as one run sees it: who is in it, for the commit rescue, and the
 /// members this run ingests after the root, in order.
 #[derive(Debug)]
@@ -272,18 +383,87 @@ pub trait RecordSource {
         path: &Path,
         id: Option<&str>,
     ) -> Result<Located<Self::Source>, Self::Error>;
-    /// A session by the agent's id, where the adapter can find one.
+    /// A session by the agent's id, where the adapter can find one
+    /// ([`Self::locates_sessions`]). Nothing screens what this returns
+    /// before the store opens, so an adapter that offers it screens here as
+    /// [`Self::admit_file`] does.
     fn locate_session(
         &self,
         id: &str,
         layout: &RepositoryLayout,
     ) -> Result<Located<Self::Source>, Self::Error>;
-    /// Every session the adapter can find for this repository.
+    /// Every session the adapter can find for this repository, where it
+    /// can ([`Self::scans`]). As for [`Self::locate_session`], an adapter
+    /// that offers it screens what it returns here.
     fn scan(&self, layout: &RepositoryLayout) -> Result<Vec<Located<Self::Source>>, Self::Error>;
+
+    /// Whether [`Self::locate_session`] can find a session by its id, so
+    /// that `--session` alone is refused before anything is looked at when
+    /// it cannot. The default can.
+    fn locates_sessions(&self) -> bool {
+        true
+    }
+
+    /// Whether [`Self::scan`] can find sessions, as for
+    /// [`Self::locates_sessions`].
+    fn scans(&self) -> bool {
+        true
+    }
 
     /// Is this record this harness's? Bounded and cheap. Runs before the
     /// store is opened.
     fn sniff(&self, source: &Self::Source) -> Sniff;
+
+    /// The record a hook payload names, located and screened: runs after the
+    /// consent check and before the store is opened, and reads no more of
+    /// the record than [`Self::sniff`] does. `foreign_env` is the
+    /// `foreign_env` of [`CallerVerdict::Ours`].
+    ///
+    /// The default locates with [`Self::locate_hook`] and passes the record
+    /// over when another harness's environment corroborates that it is not
+    /// this harness's ([`Sniff::NotOurs`]) or not anyone's yet
+    /// ([`Sniff::NotYet`]); everything else is ingested, so that the
+    /// parser's own checks report what they find.
+    fn admit_hook(
+        &self,
+        request: &HookRequest,
+        layout: &RepositoryLayout,
+        foreign_env: Option<HarnessId>,
+    ) -> Result<Admission<Self::Source>, Self::Error> {
+        let located = self.locate_hook(request, layout)?;
+        Ok(match self.sniff(&located.source) {
+            Sniff::NotOurs | Sniff::NotYet if foreign_env.is_some() => Admission::PassOver,
+            _ => Admission::Ingest(located),
+        })
+    }
+
+    /// An operator's record file, located and screened before the store is
+    /// opened: [`Self::locate_file`], and a record that is positively not
+    /// this harness's is refused. The default only locates, leaving that to
+    /// the parser.
+    fn admit_file(
+        &self,
+        path: &Path,
+        id: Option<&str>,
+    ) -> Result<Located<Self::Source>, Self::Error> {
+        self.locate_file(path, id)
+    }
+
+    /// The one write an adapter makes before the engine: it records the hook
+    /// event itself, when the payload is (part of) the agent's record (Cursor
+    /// spools each event under its conversation and generation). It runs in
+    /// hook mode only, after [`Self::admit_hook`], once the policy is loaded
+    /// and the store is open, while the hook holds the coverage grant for the
+    /// harness's channel; whatever it stores is scrubbed with `event.policy`
+    /// and bounded on write. Nothing else an adapter does before
+    /// [`crate::harness::engine`] writes. The default records nothing.
+    fn record_event(
+        &self,
+        _request: &HookRequest,
+        _event: &HookEvent<'_>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     /// The cursor of a record never read.
     fn initial_cursor(&self, located: &Located<Self::Source>) -> Self::Cursor;
