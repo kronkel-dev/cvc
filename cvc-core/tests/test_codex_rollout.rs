@@ -168,6 +168,8 @@ const SCENARIOS: &[&str] = &[
     "v0.160.1/unanswered-call.jsonl",
     "v0.120.0/unknown-context-tag.jsonl",
     "v0.160.1/review-without-parent.jsonl",
+    "v0.177.4/spawn-root.jsonl",
+    "v0.177.4/spawn-child.jsonl",
 ];
 
 #[test]
@@ -725,4 +727,71 @@ fn inherited_positions_of_different_kinds_are_each_applied() {
             .collect::<Vec<_>>(),
         ["resp:resp_a_2", "resp:resp_a_3"]
     );
+}
+
+/// Codex 0.177.4 encrypts what a subagent is asked (`spawn_agent`'s
+/// `message`, and the encrypted part of the child's `agent_message`): no
+/// call's arguments keep an encrypted or opaque value, or a field the tool's
+/// allow-list does not name; each such field stays, holding a placeholder.
+#[test]
+fn encrypted_and_unlisted_call_arguments_are_never_kept() {
+    let plan = plan_whole(&record("v0.177.4/spawn-root.jsonl"), Finality::Final);
+    let tools: Vec<_> = plan
+        .candidates
+        .iter()
+        .flat_map(|c| c.tools.iter())
+        .collect();
+    let spawn = tools
+        .iter()
+        .find(|tool| tool.name == "collaboration.spawn_agent")
+        .unwrap();
+    let arguments: Value = serde_json::from_str(&spawn.arguments).unwrap();
+    assert_eq!(arguments["task_name"], "greet");
+    assert_eq!(arguments["agent_type"], "worker");
+    assert_eq!(arguments["message"], "[cvc: encrypted, not recorded]");
+    assert_eq!(arguments["fixture_unlisted"], "[cvc: not recorded]");
+    let wait = tools
+        .iter()
+        .find(|tool| tool.name == "collaboration.wait_agent")
+        .unwrap();
+    let arguments: Value = serde_json::from_str(&wait.arguments).unwrap();
+    assert_eq!(arguments["timeout_ms"], 30000);
+    assert_eq!(
+        arguments["fixture_secret"],
+        "[cvc: encrypted, not recorded]"
+    );
+    for scenario in ["v0.177.4/spawn-root.jsonl", "v0.177.4/spawn-child.jsonl"] {
+        let rendered = render(&plan_whole(&record(scenario), Finality::Final)).to_string();
+        assert!(!rendered.contains("gAAAAAB"), "{scenario}");
+    }
+}
+
+/// A Codex 0.177.4 subagent's task is the plain-text part of the
+/// `agent_message` it was sent; the encrypted part is a placeholder.
+#[test]
+fn a_subagents_task_is_the_plain_text_of_the_message_it_was_sent() {
+    let plan = plan_whole(&record("v0.177.4/spawn-child.jsonl"), Finality::Final);
+    let first = &plan.candidates[0];
+    assert_eq!(first.stimulus.len(), 1, "{:?}", first.stimulus);
+    assert_eq!(first.stimulus[0].kind, PartKind::Task);
+    assert_eq!(
+        first.stimulus[0].text,
+        "Message Type: NEW_TASK\nTask name: /root/greet\nSender: /root\nPayload:\n[encrypted]"
+    );
+    assert_eq!(format!("{:?}", first.author), "Human");
+}
+
+/// A code-mode `exec` whose script is exactly one `tools.exec_command` call
+/// with a literal command is that shell command: its output, the command's
+/// own output inside the script's result, names the commit even when no
+/// `CommandExecution` item says so.
+#[test]
+fn a_code_mode_exec_of_one_literal_command_reports_its_commit() {
+    let plan = plan_whole(&record("v0.177.4/spawn-root.jsonl"), Finality::Final);
+    let committing = plan
+        .candidates
+        .iter()
+        .find(|c| c.tools.iter().any(|tool| tool.name == "exec"))
+        .unwrap();
+    assert_eq!(committing.commit_candidates, ["0a1b2c3d4e5f"]);
 }
