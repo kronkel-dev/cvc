@@ -306,3 +306,103 @@ fn write_rollout(fixture: &Fixture, id: &str, output: &str) -> PathBuf {
     fs::write(&path, text).unwrap();
     path
 }
+
+/// Ingests the rollout of a session whose one shell command made commit `id`
+/// and printed `output`, as a `Stop` hook does.
+fn ingest_session(fixture: &Fixture, id: &str, output: &str) {
+    let rollout = write_rollout(fixture, id, output);
+    let payload = json!({
+        "session_id": THREAD,
+        "transcript_path": rollout,
+        "cwd": fixture.repo,
+        "hook_event_name": "Stop",
+    });
+    let mut child = fixture
+        .cvc_command(&["ingest", "codex", "--hook"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    let ingested = child.wait_with_output().unwrap();
+    assert_eq!(ingested.status.code(), Some(0), "{ingested:?}");
+}
+
+/// A commit amended away before the session's ingest runs is no longer
+/// reached: the deferred link attaches nothing to it.
+#[test]
+fn a_commit_amended_away_before_the_ingest_links_nothing() {
+    if !permissions_bind() {
+        eprintln!("skipped: permissions do not bind root");
+        return;
+    }
+    let fixture = acknowledged();
+    let read_only = ReadOnly::new(&cvc_dir(&fixture));
+    let (before, output) = commit(
+        &fixture,
+        &["-q", "-m", "agent"],
+        &[("CODEX_THREAD_ID", THREAD)],
+    );
+    let (after, amended) = commit(
+        &fixture,
+        &["-q", "--amend", "-m", "amended"],
+        &[("CODEX_THREAD_ID", THREAD)],
+    );
+    assert_ne!(before, after);
+    assert!(!amended.contains("Warning"), "{amended}");
+    drop(read_only);
+    ingest_session(&fixture, &before, &output);
+    assert_eq!(links_to(&fixture, &before), 0);
+}
+
+/// Rewriting history while the store is read-only (an amend runs the
+/// post-rewrite hook) writes nothing and warns of nothing.
+#[test]
+fn an_amend_under_a_read_only_store_writes_nothing() {
+    if !permissions_bind() {
+        eprintln!("skipped: permissions do not bind root");
+        return;
+    }
+    let fixture = acknowledged();
+    commit(&fixture, &["-q", "-m", "first"], &[]);
+    let dir = cvc_dir(&fixture);
+    let read_only = ReadOnly::new(&dir);
+    let before = snapshot(&dir);
+    let (_, output) = commit(&fixture, &["-q", "--amend", "-m", "again"], &[]);
+    assert!(!output.contains("Warning"), "{output}");
+    assert!(!output.contains("skipped"), "{output}");
+    assert_eq!(snapshot(&dir), before);
+    drop(read_only);
+}
+
+/// A store whose file can be written but whose directory cannot (where
+/// SQLite keeps its journal and CVC its locks) is read-only too.
+#[test]
+fn a_store_in_a_read_only_directory_is_read_only() {
+    if !permissions_bind() {
+        eprintln!("skipped: permissions do not bind root");
+        return;
+    }
+    let fixture = acknowledged();
+    let dir = cvc_dir(&fixture);
+    let mode = fs::metadata(&dir).unwrap().permissions().mode();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(mode & !0o222)).unwrap();
+    let (id, output) = commit(
+        &fixture,
+        &["-q", "-m", "agent"],
+        &[("CODEX_THREAD_ID", THREAD)],
+    );
+    fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    assert!(
+        output.contains(&format!("nothing linked yet to commit {}.", &id[..12])),
+        "{output}"
+    );
+    assert!(!output.contains("Warning"), "{output}");
+}

@@ -314,6 +314,10 @@ fn observe_pre_push(
 }
 
 pub async fn post_merge(_squash: Option<&str>) -> Result<()> {
+    if current_store_is_read_only() {
+        eprintln!("CVC: the CVC store is read-only here; nothing was pulled or relinked after this merge.");
+        return Ok(());
+    }
     if let Err(e) = crate::commands::sync::pull().await {
         eprintln!("CVC: post-merge pull skipped ({})", warning_text(&e));
     }
@@ -361,6 +365,15 @@ fn replay_inbox(repo: &Repository, store: &mut CvcStore, inbox: &std::path::Path
 
 /// Always succeeds: Git must never be blocked by CVC provenance capture.
 pub async fn post_rewrite(mode: &str) -> Result<()> {
+    if current_store_is_read_only() {
+        // Git's input is read off the pipe all the same.
+        let _ = std::io::copy(
+            &mut std::io::stdin().take((cvc_core::rewrite::MAX_REWRITE_BYTES + 1) as u64),
+            &mut std::io::sink(),
+        );
+        eprintln!("CVC: the CVC store is read-only here; this rewrite was not recorded.");
+        return Ok(());
+    }
     let result = (|| -> Result<()> {
         let cwd = env::current_dir()?;
         let mut raw = Vec::new();
@@ -421,7 +434,7 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     // hook then writes nothing and warns of nothing, and still names the
     // commit where that evidence is wanted: the session's own ingest, which
     // runs outside the sandbox, links it from the agent's record later.
-    if store_is_read_only(&db_path) {
+    if store_is_read_only(&cvc_dir, &db_path) {
         if evidence_wanted {
             match head_short_sha(repo) {
                 Some(short) => println!(
@@ -456,31 +469,67 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether this commit was made from an agent's session in a repository that
-/// has acknowledged capture, so a user-scoped install may be ingesting that
-/// session. Each agent sets its marker for the commands it runs (Claude Code
-/// `CLAUDECODE=1`, Codex `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`,
-/// Cursor `CURSOR_AGENT=1`), and Git's hooks inherit it. An acknowledgement
-/// that cannot be read counts as none: the line is evidence for capture, which
-/// that would refuse anyway.
+/// Whether this commit was made from an agent's session in a repository
+/// whose capture acknowledgement covers that agent's own channel, so a
+/// user-scoped install may be ingesting that session. Each agent sets its
+/// marker for the commands it runs (Claude Code `CLAUDECODE=1`, Codex
+/// `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`, Cursor
+/// `CURSOR_AGENT=1`), and Git's hooks inherit it. Coverage that cannot be
+/// read counts as none: the line is evidence for capture, which that would
+/// refuse anyway.
 fn commit_from_capturing_agent_session(repo: &Repository) -> bool {
-    !HarnessId::commit_markers_in(|name| env::var_os(name)).is_empty()
-        && privacy::capture_acknowledged(repo).unwrap_or(false)
+    HarnessId::commit_markers_in(|name| env::var_os(name))
+        .into_iter()
+        .any(|harness| privacy::capture_covers(repo, harness.channel()).unwrap_or(false))
 }
 
-/// Whether the store at `db_path` exists and this process cannot open it for
-/// writing: a read-only file system, a sandbox that denies the write, or
-/// permissions. Asked by opening the file for appending, which changes
-/// nothing; a store that does not exist is not read-only (opening it reports
-/// what is wrong).
-fn store_is_read_only(db_path: &Path) -> bool {
+/// Whether the CVC store of the repository the hook runs in is read-only
+/// ([`store_is_read_only`]); `false` when that cannot be told, so that the
+/// hook goes on and reports what it finds.
+fn current_store_is_read_only() -> bool {
+    let Ok(cwd) = env::current_dir() else {
+        return false;
+    };
+    let Ok(layout) = RepositoryLayout::discover(&cwd) else {
+        return false;
+    };
+    let dir = layout.cvc_dir();
+    store_is_read_only(&dir, &dir.join("index.db"))
+}
+
+/// Whether the store at `db_path` exists and this process cannot write it or
+/// its directory `cvc_dir` (where SQLite keeps its journal and CVC its
+/// locks): a read-only file system, a sandbox that denies the write, or
+/// permissions. Asked by opening the file for appending and, on Unix, by
+/// `access(W_OK)` on the directory, neither of which changes anything; a
+/// store that does not exist is not read-only (opening it reports what is
+/// wrong).
+fn store_is_read_only(cvc_dir: &Path, db_path: &Path) -> bool {
     if !db_path.is_file() {
         return false;
     }
-    match fs::OpenOptions::new().append(true).open(db_path) {
-        Ok(_) => false,
-        Err(error) => is_read_only_error(&error),
+    if let Err(error) = fs::OpenOptions::new().append(true).open(db_path) {
+        return is_read_only_error(&error);
     }
+    directory_is_read_only(cvc_dir)
+}
+
+#[cfg(unix)]
+fn directory_is_read_only(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the call's duration.
+    if unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0 {
+        return false;
+    }
+    is_read_only_error(&std::io::Error::last_os_error())
+}
+
+#[cfg(not(unix))]
+fn directory_is_read_only(_dir: &Path) -> bool {
+    false
 }
 
 /// Whether `error` says a write was refused, rather than anything else.
