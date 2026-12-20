@@ -55,23 +55,23 @@ cvc ingest <harness> [--hook | --transcript <path> [--session <id>] | --session 
 cvc harness install|uninstall|status <harness>
 ```
 
-`<harness>` is `claude-code`, `codex`, `opencode`, `cursor` or `antigravity`. This build can capture **Claude Code** only (the VS Code extension is a separate channel, with no `cvc ingest` command). The other four are planned (issues [#190](https://github.com/meirka8/volute/issues/190) for Codex, [#194](https://github.com/meirka8/volute/issues/194) for OpenCode, [#198](https://github.com/meirka8/volute/issues/198) for Cursor and [#202](https://github.com/meirka8/volute/issues/202) for Antigravity). Naming one of them is refused, and records nothing:
+`<harness>` is `claude-code`, `codex`, `opencode`, `cursor` or `antigravity`. This build can capture **Claude Code** and **Codex** (the VS Code extension is a separate channel, with no `cvc ingest` command). The other three are planned (issues [#194](https://github.com/meirka8/volute/issues/194) for OpenCode, [#198](https://github.com/meirka8/volute/issues/198) for Cursor and [#202](https://github.com/meirka8/volute/issues/202) for Antigravity). Naming one of them is refused, and records nothing:
 
 ```text
-cvc <version> cannot capture Codex yet
+cvc <version> cannot capture OpenCode yet
 ```
 
 (`<version>` is the version of the `cvc` that printed it.) With `--hook` the refusal still reads the agent's payload off the pipe and writes the output that agent requires, so a hook does not break the agent.
 
 ### Choosing what to read
 
-| Flag | Reads | Claude Code |
-| --- | --- | --- |
-| `--hook` | The hook payload on stdin, then the record it names, from the saved cursor. Silent on success. Cannot be combined with any other flag. | Supported. |
-| `--transcript <path>` | One record file, whole. `--session <id>` names the conversation it is recorded under (default: the file name). | Supported. |
-| `--session <id>` alone | The agent's own session with that id, found through the agent's own store. | Refused: `--session without --transcript is not supported for claude-code; pass --transcript`. |
-| `--scan` | Every session of this repository the agent keeps. | Refused: `--scan is not supported for claude-code; pass --transcript`. |
-| `--rescan` | With a source, reads every record from its start and derives the commit links again (see [Ingestion](#ingestion)). Cannot be combined with `--hook`. | Supported with `--transcript`. |
+| Flag | Reads | Claude Code | Codex |
+| --- | --- | --- | --- |
+| `--hook` | The hook payload on stdin, then the record it names, from the saved cursor. Silent on success. Cannot be combined with any other flag. | Supported. | Supported: the session's root thread and its subagents. |
+| `--transcript <path>` | One record file, whole. `--session <id>` names the conversation it is recorded under (default: the file name). | Supported. | Supported, for one of Codex's own session records (a rollout) only; `--session` must name the rollout's own thread. |
+| `--session <id>` alone | The agent's own session with that id, found through the agent's own store. | Refused: `--session without --transcript is not supported for claude-code; pass --transcript`. | Supported: the thread's rollout, found through Codex's thread index, else by its file name. |
+| `--scan` | Every session of this repository the agent keeps. | Refused: `--scan is not supported for claude-code; pass --transcript`. | Supported: every thread that started in this repository (subagents through their root). |
+| `--rescan` | With a source, reads every record from its start and derives the commit links again (see [Ingestion](#ingestion)). Cannot be combined with `--hook`. | Supported with `--transcript`. | Supported with any source. |
 
 `--rescan` needs a source (`--transcript`, `--session` or `--scan`); without one, `cvc` stops with a usage error. A refusal for a way of finding sessions that the agent does not offer is the same from any directory.
 
@@ -91,8 +91,8 @@ checkout_hooks_installed: yes
 note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
 binary_for_new_worktrees: /opt/cvc/bin/cvc
 capture_covered: true
-capture_covers: VS Code, Claude Code
-capture_unavailable_in_this_cvc: Codex, OpenCode, Cursor, Antigravity
+capture_covers: VS Code, Claude Code, Codex
+capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
 ```
 
 - `harness:` is the agent's name.
@@ -115,7 +115,7 @@ backlog_more: <count>
 
 ### Installing hooks
 
-`cvc harness install <harness>` needs the capture acknowledgement to cover that harness's channel here (a Claude Code install needs the acknowledgement to stand, as before) and refuses, changing nothing, when it does not. It also finishes the one-time database upgrade (see [The one-time database upgrade](#the-one-time-database-upgrade)), so that the hooks it installs can record. `cvc harness uninstall <harness>` removes this checkout's entries; the capture acknowledgement stays.
+`cvc harness install <harness>` needs the capture acknowledgement to cover that harness's channel here (a Claude Code install needs the acknowledgement to stand, as before) and refuses, changing nothing, when it does not. It also finishes the one-time database upgrade (see [The one-time database upgrade](#the-one-time-database-upgrade)), so that the hooks it installs can record. `cvc harness uninstall <harness>` removes this checkout's entries; the capture acknowledgement stays. An agent that offers more than one place for its hooks takes `--scope` (Codex: `project`, the default, or `user`); `cvc harness uninstall` removes CVC's entries from every place they are in, or from the one `--scope` names.
 
 ### Batches and the backlog
 
@@ -138,7 +138,7 @@ Hook runs therefore catch up on a long backlog across a few events instead of ne
 A conversation's id says who recorded it:
 
 - Claude Code's ids are the session id, unprefixed, as in every earlier version.
-- The ids of the planned agents will be `codex:<id>`, `opencode:<id>`, `cursor:<id>` and `antigravity:<id>`.
+- Codex's ids are `codex:<thread id>`, one conversation per thread, a subagent's included. The ids of the planned agents will be `opencode:<id>`, `cursor:<id>` and `antigravity:<id>`.
 - The prefixes `claude-code:`, `codex:`, `opencode:`, `cursor:` and `antigravity:` are **reserved**, in any letter case. Only that agent's own ingestion may create a conversation under one. The MCP `commit_thought` tool, `cvc run` and the VS Code extension are refused if they try.
 
 `cvc conversations` and the interactive view show which agent recorded each conversation (`recorded by Claude Code` in the plain listing, a `recorded by` column in the view), and nest an agent's subagent conversations under their parent, using the parent that the agent's own record named (for Claude Code, the `<session>:agent-<id>` form of the subagent's id). A conversation with thoughts from more than one source, such as a Claude Code session that also holds MCP thoughts, names no agent. In the plain listing a subagent is indented under its parent, in the order the subagents started, and one whose parent is not listed ends with `subagent of <parent id>`. A conversation whose session a hook run left unread to the end is marked `[backlog]` in the plain listing and `backlog` in the view, with `cvc harness status <agent>` named for the catch-up command. The share state stays the last bracket of a plain-listing line:
@@ -165,6 +165,19 @@ If the database was changed by another cvc build and has columns this version do
 ```text
 CVC cannot record <Agent> sessions in this repository: its database was changed by another cvc build and has columns this version does not know, so this version will not upgrade it. Nothing was recorded; a cvc that knows the database can record <Agent> here.
 ```
+
+## Agent harness capture (Codex)
+
+```bash
+cvc harness install codex                # this repository: .codex/hooks.json in the main checkout
+cvc harness install codex --scope user   # every repository you open with Codex: $CODEX_HOME/hooks.json
+cvc harness status codex
+cvc harness uninstall codex [--scope project|user]
+```
+
+`install` writes four hook entries, each running `<absolute path of cvc> ingest codex --hook` (override the path with `--binary`): `PostToolUse` with the matcher `Bash`, `Stop` and `SubagentStop` (30-second timeouts) and `SessionEnd` (3 seconds, Codex's limit). It keeps every other entry of the file as it is, and for the project scope adds `/.codex/hooks.json` to the repository's `info/exclude`, refuses a `.codex/hooks.json` Git tracks and warns when a `.gitignore` rule stops Git ignoring it. It writes no other file: not Codex's `config.toml`, and no sandbox, approval or trust setting. **Codex runs the hooks only once you approve them in `/hooks`** (Settings, Hooks in the app), and a project's hooks only in a project you trust; `install` says so, and `status` notes that cvc cannot see whether you have. `uninstall` removes CVC's entries only, and deletes a file (and a `.codex` directory) it leaves empty.
+
+The hook prints nothing on stdout and never exits with status 2. It ingests the session's root thread (the payload's `session_id`) and its subagents: those its rollouts record spawning, those Codex's thread index records, and the one a `SubagentStop` names. A session is recorded in the repository its root thread started in (the first line of its rollout); a rollout that is not one of Codex's own session records, a run without a rollout (`codex exec --ephemeral`) and Codex's own housekeeping threads record nothing, in silence. Without the capture acknowledgement covering Codex, the hook fails with `consent-required` and says how to stop the hooks. See [Privacy.md](../Privacy.md#codex) for what is read and recorded, and Design.md section 10.5.2 for the details.
 
 ## Agent harness capture (Claude Code)
 
@@ -357,8 +370,8 @@ sharing_consented: false
 auto_push: false
 remote: origin
 destination_fingerprint: <64 hexadecimal digits>
-capture_covers: VS Code, Claude Code
-capture_unavailable_in_this_cvc: Codex, OpenCode, Cursor, Antigravity
+capture_covers: VS Code, Claude Code, Codex
+capture_unavailable_in_this_cvc: OpenCode, Cursor, Antigravity
 ```
 
 - `capture_covers:` lists the channels the acknowledgement covers here (`none` if it covers none).

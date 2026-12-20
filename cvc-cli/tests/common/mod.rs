@@ -78,6 +78,8 @@ impl Fixture {
         {
             command.env_remove(name);
         }
+        // Codex's home follows HOME below, never the developer's own.
+        command.env_remove("CODEX_HOME");
         command
             .current_dir(&self.repo)
             .env("HOME", &self.home)

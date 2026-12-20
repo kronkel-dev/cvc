@@ -583,6 +583,9 @@ pub struct InstallOutcome {
     pub action: InstallAction,
     /// What the person who installed should be told, one sentence each.
     pub warnings: Vec<String>,
+    /// What the person must still do before the hooks run (Codex: approve
+    /// them in `/hooks`), one sentence each.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,6 +603,9 @@ pub struct HarnessStatus {
     pub binary: Option<PathBuf>,
     /// What is wrong with the installation, one sentence each.
     pub problems: Vec<String>,
+    /// What the person should know about it that cvc cannot check, one
+    /// sentence each.
+    pub notes: Vec<String>,
 }
 
 /// Installing a harness's hooks is a separate, explicit act: it starts

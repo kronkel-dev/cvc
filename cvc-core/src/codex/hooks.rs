@@ -1,0 +1,364 @@
+//! Installing CVC's Codex hooks, the way Codex documents them: entries in a
+//! `hooks.json` file, for the project (`.codex/hooks.json` in the main
+//! checkout, which Codex also uses for the repository's linked worktrees) or
+//! for the user (`$CODEX_HOME/hooks.json`).
+//!
+//! Only `hooks.json` is ever written. Codex runs a hook only once the person
+//! has reviewed and approved it in Codex (`/hooks`), and records that
+//! approval in its own `config.toml`, which CVC never opens: CVC never
+//! approves its own hooks, and never changes Codex's sandbox, approval or
+//! trust settings. A project's hooks also load only once the person trusts
+//! the project in Codex.
+//!
+//! The entries observe and never steer: `Stop`, `SubagentStop`,
+//! `PostToolUse` for `Bash` and `SessionEnd`, each running
+//! `<absolute cvc> ingest codex --hook`, which prints nothing and never exits
+//! with status 2.
+use super::home::CodexHome;
+use crate::claude_code::settings::{
+    binary_problem, ensure_exclude_entry, read_settings, shell_quote, write_settings,
+};
+use crate::repository::RepositoryLayout;
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// What identifies CVC's entries in a hooks file.
+pub const HOOK_SIGNATURE: &str = "ingest codex --hook";
+/// The project hooks file, from the main checkout's root.
+pub const PROJECT_HOOKS_RELATIVE_PATH: &str = ".codex/hooks.json";
+const EXCLUDE_LINE: &str = "/.codex/hooks.json";
+/// How long Codex gives each hook, in seconds, above the adapter's budget.
+pub const HOOK_TIMEOUT_SECS: u64 = 30;
+/// Codex gives `SessionEnd` at most three seconds.
+pub const SESSION_END_TIMEOUT_SECS: u64 = 3;
+/// The events CVC's hooks run on: `(event, matcher, timeout)`.
+pub const HOOK_EVENTS: [(&str, Option<&str>, u64); 4] = [
+    // Near-real-time, so that a commit's own linker sees what led to it.
+    ("PostToolUse", Some("Bash"), HOOK_TIMEOUT_SECS),
+    ("Stop", None, HOOK_TIMEOUT_SECS),
+    ("SubagentStop", None, HOOK_TIMEOUT_SECS),
+    ("SessionEnd", None, SESSION_END_TIMEOUT_SECS),
+];
+
+/// A hooks file and the directory it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HooksFile {
+    pub dir: PathBuf,
+    pub path: PathBuf,
+}
+
+/// What an install did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Created,
+    Updated,
+    AlreadyPresent,
+}
+
+/// The shell command an entry runs.
+pub fn hook_command(binary: &Path) -> Result<String> {
+    if let Some(problem) = binary_problem(binary) {
+        bail!("hook binary {problem}");
+    }
+    let text = binary
+        .to_str()
+        .ok_or_else(|| anyhow!("hook binary path is not valid UTF-8"))?;
+    Ok(format!("{} {HOOK_SIGNATURE}", shell_quote(text)))
+}
+
+/// The main checkout's root: Codex reads a repository's project hooks from
+/// there, for its linked worktrees too.
+pub fn main_checkout_root(layout: &RepositoryLayout) -> Result<PathBuf> {
+    let repository = git2::Repository::open(layout.common_git_dir())
+        .context("failed to open the repository's main checkout")?;
+    let root = repository.workdir().ok_or_else(|| {
+        anyhow!("the repository has no main checkout to install project hooks in")
+    })?;
+    Ok(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+}
+
+/// The project hooks file of `layout`'s repository.
+pub fn project_file(layout: &RepositoryLayout) -> Result<HooksFile> {
+    let root = main_checkout_root(layout)?;
+    Ok(HooksFile {
+        dir: root.join(".codex"),
+        path: root.join(PROJECT_HOOKS_RELATIVE_PATH),
+    })
+}
+
+/// The user's hooks file.
+pub fn user_file(home: &CodexHome) -> HooksFile {
+    HooksFile {
+        dir: home.root().to_path_buf(),
+        path: home.hooks_file(),
+    }
+}
+
+/// Whether `dir` may hold the hooks file: a real directory, or nothing yet.
+fn check_dir(dir: &Path) -> Result<bool> {
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            bail!("refusing to write through symlinked {}", dir.display())
+        }
+        Ok(metadata) if !metadata.is_dir() => bail!("{} is not a directory", dir.display()),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", dir.display())),
+    }
+}
+
+/// Prepares the project scope: refuses a hooks file Git tracks in the main
+/// checkout, adds it to `info/exclude`, and says whether Git ignores it
+/// (`false`: a `.gitignore` rule overrides the entry).
+pub fn prepare_project(layout: &RepositoryLayout) -> Result<bool> {
+    let root = main_checkout_root(layout)?;
+    let repository = git2::Repository::open(&root).context("failed to open the main checkout")?;
+    let index = repository.index().context("failed to read the Git index")?;
+    if index
+        .get_path(Path::new(PROJECT_HOOKS_RELATIVE_PATH), 0)
+        .is_some()
+    {
+        bail!(
+            "refusing to install: Git tracks {PROJECT_HOOKS_RELATIVE_PATH}, and CVC's hooks hold a machine-specific path that must not be committed; use `--scope user`"
+        );
+    }
+    drop(index);
+    drop(repository);
+    ensure_exclude_entry(
+        layout,
+        EXCLUDE_LINE,
+        "# CVC: machine-specific Codex hook path, never committed",
+    )?;
+    // Opened again, so that the entry just added is read.
+    let repository = git2::Repository::open(&root).context("failed to open the main checkout")?;
+    Ok(repository
+        .is_path_ignored(PROJECT_HOOKS_RELATIVE_PATH)
+        .unwrap_or(false))
+}
+
+/// Writes CVC's entries into `file`, keeping everything else in it. An
+/// entry of CVC's already there is brought up to date. Idempotent.
+pub fn install(file: &HooksFile, command: &str) -> Result<Action> {
+    let dir_exists = check_dir(&file.dir)?;
+    let mut settings = read_settings(&file.path)?;
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            anyhow!(
+                "refusing to modify {}: \"hooks\" is not an object",
+                file.path.display()
+            )
+        })?;
+    let mut existed = false;
+    let mut changed = false;
+    for (event, matcher, timeout) in HOOK_EVENTS {
+        let groups = hooks
+            .entry(event)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| {
+                anyhow!(
+                    "refusing to modify {}: hooks.{event} is not an array",
+                    file.path.display()
+                )
+            })?;
+        let mut found = false;
+        for group in groups.iter_mut() {
+            let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for handler in handlers.iter_mut() {
+                let Some(existing) = handler.get("command").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !existing.contains(HOOK_SIGNATURE) {
+                    continue;
+                }
+                found = true;
+                existed = true;
+                if existing != command {
+                    handler["command"] = Value::String(command.to_owned());
+                    changed = true;
+                }
+                if handler.get("timeout").and_then(Value::as_u64) != Some(timeout) {
+                    handler["timeout"] = json!(timeout);
+                    changed = true;
+                }
+            }
+        }
+        if !found {
+            let handler = json!({"type": "command", "command": command, "timeout": timeout});
+            groups.push(match matcher {
+                Some(matcher) => json!({"matcher": matcher, "hooks": [handler]}),
+                None => json!({"hooks": [handler]}),
+            });
+            changed = true;
+        }
+    }
+    if changed {
+        if !dir_exists {
+            fs::create_dir_all(&file.dir)
+                .with_context(|| format!("failed to create {}", file.dir.display()))?;
+            check_dir(&file.dir)?;
+        }
+        write_settings(&file.dir, &file.path, &settings)?;
+    }
+    Ok(if !existed {
+        Action::Created
+    } else if changed {
+        Action::Updated
+    } else {
+        Action::AlreadyPresent
+    })
+}
+
+/// Removes every entry of CVC's from `file` and nothing else: a group left
+/// without entries, an event left without groups and a file left empty go
+/// with it. Returns how many entries were removed and whether the file was
+/// deleted.
+pub fn uninstall(file: &HooksFile) -> Result<(usize, bool)> {
+    if !check_dir(&file.dir)? {
+        return Ok((0, false));
+    }
+    let mut settings = read_settings(&file.path)?;
+    let Some(Value::Object(hooks)) = settings.get_mut("hooks") else {
+        return Ok((0, false));
+    };
+    let mut removed = 0;
+    let events: Vec<String> = hooks.keys().cloned().collect();
+    for event in events {
+        let Some(Value::Array(groups)) = hooks.get_mut(&event) else {
+            continue;
+        };
+        let before = removed;
+        groups.retain_mut(|group| {
+            let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let count = handlers.len();
+            handlers.retain(|handler| {
+                !handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|command| command.contains(HOOK_SIGNATURE))
+            });
+            removed += count - handlers.len();
+            !(handlers.is_empty() && count > 0)
+        });
+        if removed > before && groups.is_empty() {
+            hooks.remove(&event);
+        }
+    }
+    if removed == 0 {
+        return Ok((0, false));
+    }
+    if hooks.is_empty() {
+        settings.remove("hooks");
+    }
+    if settings.is_empty() {
+        fs::remove_file(&file.path)
+            .with_context(|| format!("failed to remove {}", file.path.display()))?;
+        return Ok((removed, true));
+    }
+    write_settings(&file.dir, &file.path, &settings)?;
+    Ok((removed, false))
+}
+
+/// Whether `file` holds an entry of CVC's.
+pub fn installed(file: &HooksFile) -> bool {
+    let Ok(settings) = read_settings(&file.path) else {
+        return false;
+    };
+    settings
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|hooks| hooks.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+        .any(|command| command.contains(HOOK_SIGNATURE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(temp: &tempfile::TempDir) -> HooksFile {
+        HooksFile {
+            dir: temp.path().join(".codex"),
+            path: temp.path().join(".codex/hooks.json"),
+        }
+    }
+
+    #[test]
+    fn install_merges_and_uninstall_leaves_only_what_was_there() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = file(&temp);
+        assert_eq!(
+            install(&file, "'/bin/cvc' ingest codex --hook").unwrap(),
+            Action::Created
+        );
+        let written: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(
+            written["hooks"]["PostToolUse"],
+            json!([{"matcher": "Bash", "hooks": [{"type": "command", "command": "'/bin/cvc' ingest codex --hook", "timeout": 30}]}])
+        );
+        assert_eq!(written["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 3);
+        assert!(installed(&file));
+        assert_eq!(
+            install(&file, "'/bin/cvc' ingest codex --hook").unwrap(),
+            Action::AlreadyPresent
+        );
+        assert_eq!(
+            install(&file, "'/opt/cvc' ingest codex --hook").unwrap(),
+            Action::Updated
+        );
+        assert_eq!(uninstall(&file).unwrap(), (4, true));
+        assert!(!file.path.exists());
+        assert!(!installed(&file));
+        assert_eq!(uninstall(&file).unwrap(), (0, false));
+
+        // The person's own hooks stay exactly as they were.
+        let own = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}, "other": 1});
+        fs::write(&file.path, serde_json::to_vec_pretty(&own).unwrap()).unwrap();
+        install(&file, "'/bin/cvc' ingest codex --hook").unwrap();
+        let merged: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(merged["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(uninstall(&file).unwrap(), (4, false));
+        let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(left, own);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_hooks_object_is_left_alone() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = file(&temp);
+        fs::create_dir_all(&file.dir).unwrap();
+        for text in ["[]", "{\"hooks\": []}", "not json"] {
+            fs::write(&file.path, text).unwrap();
+            assert!(
+                install(&file, "'/bin/cvc' ingest codex --hook").is_err(),
+                "{text}"
+            );
+            assert_eq!(fs::read_to_string(&file.path).unwrap(), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_or_file_is_refused() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let elsewhere = temp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, temp.path().join(".codex")).unwrap();
+        assert!(install(&file(&temp), "'/bin/cvc' ingest codex --hook").is_err());
+        assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+    }
+}

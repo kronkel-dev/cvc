@@ -943,8 +943,7 @@ fn a_panic_is_reported_by_cvcs_source_location_only() {
 fn a_harness_without_an_adapter_gets_its_contract_and_its_payload_drained() {
     let length = 8 * 1024 * 1024;
     for (harness, expected) in [
-        (HarnessId::Codex, &b""[..]),
-        (HarnessId::OpenCode, b""),
+        (HarnessId::OpenCode, &b""[..]),
         (HarnessId::Cursor, b"{}"),
         (HarnessId::Antigravity, b"{}"),
     ] {

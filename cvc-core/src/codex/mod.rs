@@ -1,13 +1,19 @@
-//! Codex rollouts: the parser and planner of the Codex adapter (#190).
+//! Codex: the adapter that records Codex sessions from Codex's own rollouts.
 //!
 //! Codex writes each thread's history as a JSONL *rollout* under
-//! `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`. This
-//! module turns a window of one rollout into the engine's planner types
-//! ([`crate::harness::candidate`]); it reads no file and no database, and the
-//! window is built from bytes the caller read ([`rollout::RolloutWindow`]).
-//! Locating rollouts, the hooks, the installer and `cvc ingest codex` arrive
-//! with #190; until then [`crate::harness::HarnessId::Codex`] has no adapter in
-//! the registry, so nothing is recorded under Codex's provenance.
+//! `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`.
+//!
+//! * [`adapter`]: the harness traits ([`Adapter`], registered in
+//!   [`crate::harness`]).
+//! * [`home`]: where the session records are, and the locator's rule that
+//!   only Codex's own session records are read.
+//! * [`index`]: Codex's thread index (`state_5.sqlite`), read-only.
+//! * [`reader`]: opening and reading a rollout (plain or `.jsonl.zst`), and
+//!   placing a cursor in a replaced one.
+//! * [`rollout`] and [`planner`]: pure, over bytes the reader read: a window
+//!   of one rollout becomes the engine's planner types
+//!   ([`crate::harness::candidate`]).
+//! * [`hooks`]: the hooks file the installer writes.
 //!
 //! # Format generations
 //!
@@ -45,9 +51,15 @@
 //! is counted as `harness_context` and never recorded: only the person's
 //! text, a delegating agent's task, tool results and compaction summaries
 //! are a response's stimulus.
+pub mod adapter;
+pub mod home;
+pub mod hooks;
+pub mod index;
 pub mod planner;
+pub mod reader;
 pub mod rollout;
 
+pub use adapter::Adapter;
 pub use planner::plan;
 pub use rollout::{
     CodexError, Generation, HistoryBase, RolloutLine, RolloutWindow, ThreadKind, ThreadMeta,
@@ -76,6 +88,3 @@ pub const DRIFT: DriftRule = DriftRule {
 
 /// The title a Codex conversation gets when nothing better is known.
 pub const DEFAULT_TITLE: &str = "Codex session";
-
-#[cfg(test)]
-mod engine_tests;

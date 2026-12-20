@@ -1,0 +1,762 @@
+//! The Codex adapter through the shared engine and store, against a
+//! synthetic `CODEX_HOME` (public issues 190, 191 and 192).
+//!
+//! Every rollout is one of the synthetic fixtures of `tests/fixtures/codex/`,
+//! written into a temporary Codex home's `sessions/` under the file name
+//! Codex gives it, with `__WORKTREE__` and `__COMMIT__` filled in. Codex's
+//! index, where a test needs one, is a synthetic `state_5.sqlite` with only
+//! the columns the adapter reads. Nothing here reads the real `~/.codex`.
+use super::*;
+use crate::codex::index::write_test_index;
+use crate::harness::adapter::{HookRequest, ReadLimit};
+use crate::harness::engine::{self, EngineError, EngineOptions, EngineReport};
+use crate::harness::{derived_interaction_id, HarnessId};
+use crate::privacy::{self, PreparedPolicy};
+use git2::{Repository, Signature, Time};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use tempfile::TempDir;
+
+/// 2026-01-01T00:00:00Z, the clock of every fixture.
+const T0: i64 = 1_767_225_600;
+const ROOT_THREAD: &str = "00000000-0000-7000-8000-00000000c010";
+const CHILD: &str = "00000000-0000-7000-8000-00000000c011";
+const GRANDCHILD: &str = "00000000-0000-7000-8000-00000000c012";
+const PAGINATED: &str = "00000000-0000-7000-8000-00000000c002";
+const DAY: &str = "sessions/2026/01/01";
+
+struct Fixture {
+    _temp: TempDir,
+    _codex_temp: TempDir,
+    home: CodexHome,
+    layout: RepositoryLayout,
+    store: CvcStore,
+    policy: PreparedPolicy,
+    root: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        TEST_HOME.with(|home| *home.borrow_mut() = None);
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = TempDir::new().unwrap();
+        drop(Repository::init(temp.path()).unwrap());
+        let layout = RepositoryLayout::discover(temp.path()).unwrap();
+        let root = layout.worktree_root().unwrap().to_path_buf();
+        let store = CvcStore::open(layout.db_path()).unwrap();
+        let policy = PreparedPolicy::load(&root).unwrap();
+        privacy::acknowledge_capture_channels(
+            layout.repository(),
+            &[crate::harness::PassiveChannel::Harness(HarnessId::Codex)],
+        )
+        .unwrap();
+        let codex_temp = TempDir::new().unwrap();
+        let home = CodexHome::at(codex_temp.path().join("codex"));
+        fs::create_dir_all(home.root().join(DAY)).unwrap();
+        fs::create_dir_all(home.root().join("archived_sessions")).unwrap();
+        TEST_HOME.with(|test| *test.borrow_mut() = Some(home.clone()));
+        Self {
+            _temp: temp,
+            _codex_temp: codex_temp,
+            home,
+            layout,
+            store,
+            policy,
+            root,
+        }
+    }
+
+    fn fixture_text(&self, scenario: &str, commit: &str) -> String {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/codex")
+            .join(scenario);
+        fs::read_to_string(source)
+            .unwrap()
+            .replace("__WORKTREE__", self.root.to_str().unwrap())
+            .replace("__COMMIT__", commit)
+    }
+
+    /// The rollout file name Codex gives `thread`.
+    fn name(thread: &str) -> String {
+        format!("rollout-2026-01-01T00-00-00-{thread}.jsonl")
+    }
+
+    /// The fixture `scenario` as a live rollout in the Codex home.
+    fn rollout(&self, scenario: &str, commit: &str) -> PathBuf {
+        let text = self.fixture_text(scenario, commit);
+        let (first, _) = super::super::rollout::first_line(text.as_bytes()).unwrap();
+        let thread = ThreadMeta::from_first_line(first).unwrap().thread_id;
+        let path = self.home.root().join(DAY).join(Self::name(&thread));
+        fs::write(&path, text).unwrap();
+        fs::canonicalize(path).unwrap()
+    }
+
+    fn ingest_located(
+        &self,
+        located: Located<Source>,
+        rescan: bool,
+    ) -> Result<EngineReport<JsonlCursor>, EngineError<CodexIngestError>> {
+        engine::ingest(
+            &Adapter,
+            &self.layout,
+            &self.store,
+            &self.policy,
+            located,
+            EngineOptions {
+                lock_wait: Duration::from_secs(5),
+                ..EngineOptions::operator(Finality::Final, rescan)
+            },
+        )
+    }
+
+    fn ingest(
+        &self,
+        path: &Path,
+        rescan: bool,
+    ) -> Result<EngineReport<JsonlCursor>, EngineError<CodexIngestError>> {
+        let located = Adapter.admit_file(path, None).unwrap();
+        self.ingest_located(located, rescan)
+    }
+
+    /// A hook run's admission and ingest for `payload`.
+    fn hook(
+        &self,
+        payload: Value,
+    ) -> Result<Option<EngineReport<JsonlCursor>>, EngineError<CodexIngestError>> {
+        let Value::Object(payload) = payload else {
+            unreachable!()
+        };
+        let request = crate::harness::adapter::hook_request(&Adapter, payload).unwrap();
+        match Adapter.admit_hook(&request, &self.layout, None).unwrap() {
+            Admission::Ingest(located) => self.ingest_located(located, false).map(Some),
+            Admission::PassOver => Ok(None),
+        }
+    }
+
+    fn conn(&self) -> Connection {
+        Connection::open(self.layout.db_path()).unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.conn().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    fn rows_of(&self, thread: &str) -> i64 {
+        self.count(&format!(
+            "SELECT COUNT(*) FROM interactions WHERE conversation_id='codex:{thread}'"
+        ))
+    }
+
+    /// The relation recorded for `thread`, if any.
+    fn parent_of(&self, thread: &str) -> Option<String> {
+        self.relations()
+            .into_iter()
+            .find(|(child, _, _)| *child == format!("codex:{thread}"))
+            .map(|(_, parent, _)| parent)
+    }
+
+    fn relations(&self) -> Vec<(String, String, String)> {
+        self.conn()
+            .prepare(
+                "SELECT child_id, parent_id, evidence FROM conversation_relations ORDER BY child_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn commit(&self, seconds: i64) -> String {
+        let repo = self.layout.repository();
+        let signature = Signature::new(
+            "Fixture",
+            "fixture@example.invalid",
+            &Time::new(T0 + seconds, 0),
+        )
+        .unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        repo.commit(Some("HEAD"), &signature, &signature, "work", &tree, &[])
+            .unwrap()
+            .to_string()
+    }
+
+    fn links_of(&self, thread: &str, key: &str) -> Vec<String> {
+        let id = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), key);
+        self.conn()
+            .prepare("SELECT git_commit_hash FROM artifact_links WHERE interaction_id=?1")
+            .unwrap()
+            .query_map(params![id.as_str()], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn epoch_of(&self, thread: &str) -> (u64, Option<String>) {
+        let stored = self
+            .store
+            .harness_cursor(HarnessId::Codex, &format!("codex:{thread}"))
+            .unwrap()
+            .unwrap();
+        (
+            stored.epoch,
+            stored
+                .state
+                .get("epoch_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )
+    }
+}
+
+#[test]
+fn reingest_with_an_unchanged_cursor_creates_no_duplicates() {
+    let fixture = Fixture::new();
+    let path = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let first = fixture.ingest(&path, false).unwrap();
+    assert_eq!(first.root.inserted, 3);
+    assert_eq!(first.root.conversation_id, format!("codex:{PAGINATED}"));
+    assert_eq!(first.root.unrecorded, ["HologramItem"]);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 3);
+    let sources = fixture.count(
+        "SELECT COUNT(*) FROM interactions WHERE capture_source='codex' AND conversation_id LIKE 'codex:%'",
+    );
+    assert_eq!(sources, 3);
+
+    // Again from the stored cursor: the last response is read again and is
+    // already there; nothing new, and the cursor does not move.
+    let again = fixture.ingest(&path, false).unwrap();
+    assert_eq!(again.root.inserted, 0);
+    assert_eq!(again.root.cursor, first.root.cursor);
+    // From the start: every response is already there.
+    let rescanned = fixture.ingest(&path, true).unwrap();
+    assert_eq!(
+        (rescanned.root.inserted, rescanned.root.already_present),
+        (0, 3)
+    );
+    assert_eq!(rescanned.root.cursor, first.root.cursor);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 3);
+
+    // The reasoning is stored as a provider summary, behind its marker.
+    let id = derived_interaction_id(
+        HarnessId::Codex,
+        &format!("codex:{PAGINATED}"),
+        "resp:resp_fixture_2",
+    );
+    let cot: String = fixture
+        .conn()
+        .query_row(
+            "SELECT model_cot FROM interactions WHERE id=?1",
+            params![id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(matches!(
+        crate::reasoning::read(&id, &cot),
+        crate::reasoning::ReasoningView::Verified {
+            kind: crate::reasoning::ReasoningKind::ProviderSummary,
+            ..
+        }
+    ));
+}
+
+/// #192: the children are related to their own parents, a nested child to
+/// its parent and not the root, and a commit a child made is linked to the
+/// child's response from the child's own record.
+#[test]
+fn a_family_is_related_and_a_commit_made_by_a_child_is_linked() {
+    let fixture = Fixture::new();
+    let commit = fixture.commit(30);
+    let root = fixture.rollout("v0.160.1/family-root.jsonl", &commit);
+    fixture.rollout("v0.160.1/family-child.jsonl", &commit);
+    fixture.rollout("v0.160.1/family-grandchild.jsonl", &commit);
+
+    // The first run knows the child from the root's record; reading the
+    // child names the grandchild, which the next run reads.
+    fixture.ingest(&root, false).unwrap();
+    let report = fixture.ingest(&root, false).unwrap();
+    assert!(!report.rescue_skipped);
+    assert_eq!(
+        fixture
+            .relations()
+            .into_iter()
+            .map(|(child, parent, _)| (child, parent))
+            .collect::<Vec<_>>(),
+        [
+            (format!("codex:{CHILD}"), format!("codex:{ROOT_THREAD}")),
+            (format!("codex:{GRANDCHILD}"), format!("codex:{CHILD}")),
+        ]
+    );
+    // The child's inherited prefix is not recorded under it.
+    assert_eq!(fixture.rows_of(CHILD), 3);
+    // The grandchild's commit links its own committing response.
+    assert_eq!(fixture.links_of(GRANDCHILD, "resp:resp_b_1"), [commit]);
+}
+
+/// Codex's index finds the whole family in one run, through
+/// `thread_spawn_edges`.
+#[test]
+fn the_index_finds_every_descendant_in_one_run() {
+    let fixture = Fixture::new();
+    let root = fixture.rollout("v0.160.1/family-root.jsonl", "");
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    let grandchild = fixture.rollout("v0.160.1/family-grandchild.jsonl", "");
+    write_test_index(
+        &fixture.home,
+        &[
+            (ROOT_THREAD, root.as_path(), fixture.root.as_path()),
+            (CHILD, child.as_path(), fixture.root.as_path()),
+            (GRANDCHILD, grandchild.as_path(), fixture.root.as_path()),
+        ],
+        &[(ROOT_THREAD, CHILD), (CHILD, GRANDCHILD)],
+    );
+    let report = fixture.ingest(&root, false).unwrap();
+    assert_eq!(report.members.len(), 2);
+    assert!(fixture.rows_of(GRANDCHILD) > 0);
+    assert_eq!(fixture.relations().len(), 2);
+}
+
+/// A response larger than a batch: the engine grows the window until it
+/// closes (the planner never closes a response early), and records what one
+/// whole read records.
+#[test]
+fn batches_smaller_than_a_response_still_record_every_response() {
+    let fixture = Fixture::new();
+    let path = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let located = Adapter.admit_file(&path, None).unwrap();
+    let report = engine::ingest(
+        &Adapter,
+        &fixture.layout,
+        &fixture.store,
+        &fixture.policy,
+        located,
+        EngineOptions {
+            lock_wait: Duration::from_secs(5),
+            batch: ReadLimit {
+                bytes: Some(64),
+                units: None,
+            },
+            ..EngineOptions::operator(Finality::Final, false)
+        },
+    )
+    .unwrap();
+    assert_eq!(report.root.inserted, 3);
+    let whole = Fixture::new();
+    let path = whole.rollout("v0.160.1/paginated.jsonl", "");
+    assert_eq!(
+        report.root.cursor.byte_offset,
+        whole.ingest(&path, false).unwrap().root.cursor.byte_offset
+    );
+}
+
+/// The locator reads only Codex's own session records.
+#[test]
+fn the_locator_reads_only_codexs_own_session_records() {
+    let fixture = Fixture::new();
+    let text = fixture.fixture_text("v0.160.1/paginated.jsonl", "");
+    let other_dir = TempDir::new().unwrap();
+    let elsewhere_file = other_dir.path().join(Fixture::name(PAGINATED));
+    fs::write(&elsewhere_file, &text).unwrap();
+    let beside = fixture.home.root().join(Fixture::name(PAGINATED));
+    fs::write(&beside, &text).unwrap();
+    for path in [&elsewhere_file, &beside] {
+        assert!(matches!(
+            Adapter.admit_file(path, None),
+            Err(CodexIngestError::NotASessionRecord(_))
+        ));
+        let request = HookRequest {
+            session: Some(PAGINATED.into()),
+            record: Some(path.clone()),
+            ..HookRequest::default()
+        };
+        assert!(matches!(
+            Adapter.admit_hook(&request, &fixture.layout, None),
+            Err(CodexIngestError::NotASessionRecord(_))
+        ));
+        // The hook's start is not read from it either.
+        let env: HashMap<String, OsString> =
+            [("CODEX_HOME".to_owned(), OsString::from(fixture.home.root()))].into();
+        assert_eq!(Adapter.start(&request, &env), StartLocation::NotNameable);
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_locator_reads_only_codexs_own_session_records_through_links_too() {
+    let fixture = Fixture::new();
+    let other_dir = TempDir::new().unwrap();
+    let elsewhere_file = other_dir.path().join(Fixture::name(PAGINATED));
+    fs::write(
+        &elsewhere_file,
+        fixture.fixture_text("v0.160.1/paginated.jsonl", ""),
+    )
+    .unwrap();
+    let link = fixture.home.root().join(DAY).join(Fixture::name(PAGINATED));
+    std::os::unix::fs::symlink(&elsewhere_file, &link).unwrap();
+    assert!(matches!(
+        Adapter.admit_file(&link, None),
+        Err(CodexIngestError::NotASessionRecord(_))
+    ));
+    // Checked again when it is read.
+    fs::remove_file(&link).unwrap();
+    let path = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let located = Adapter.admit_file(&path, None).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&elsewhere_file, &path).unwrap();
+    assert!(matches!(
+        fixture.ingest_located(located, false),
+        Err(EngineError::Adapter(CodexIngestError::NotASessionRecord(_)))
+    ));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 0);
+}
+
+/// A subagent's parent relation comes from Codex's own session records.
+#[test]
+fn a_childs_parent_relation_comes_from_codexs_own_records() {
+    let fixture = Fixture::new();
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, located.conversation_id);
+    assert_eq!(located.role, ConversationRole::Root);
+    let report = fixture.ingest_located(located, false).unwrap();
+    assert!(report.root.inserted > 0);
+    assert_eq!(fixture.parent_of(CHILD), None);
+    // Its text is still a delegated task, never a person's prompt.
+    let prompts: Vec<String> = fixture
+        .conn()
+        .prepare("SELECT user_prompt FROM interactions")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(prompts
+        .iter()
+        .all(|prompt| !prompt.contains("[prompt ~cvc-")));
+
+    let impostor = fixture
+        .fixture_text("v0.160.1/paginated.jsonl", "")
+        .replace(PAGINATED, ROOT_THREAD);
+    fs::write(
+        fixture
+            .home
+            .root()
+            .join(DAY)
+            .join(Fixture::name(ROOT_THREAD)),
+        impostor,
+    )
+    .unwrap();
+    let again = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(again.family_root, again.conversation_id);
+    fixture.ingest_located(again, false).unwrap();
+    assert_eq!(fixture.parent_of(CHILD), None);
+
+    // With Codex's index.
+    write_test_index(&fixture.home, &[], &[(ROOT_THREAD, CHILD)]);
+    let indexed = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(indexed.family_root, format!("codex:{ROOT_THREAD}"));
+    fixture.ingest_located(indexed, true).unwrap();
+    assert_eq!(
+        fixture.parent_of(CHILD),
+        Some(format!("codex:{ROOT_THREAD}"))
+    );
+}
+
+#[test]
+fn a_relation_the_index_contradicts_is_not_recorded() {
+    let fixture = Fixture::new();
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    write_test_index(&fixture.home, &[], &[(GRANDCHILD, CHILD)]);
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, located.conversation_id);
+    fixture.ingest_located(located, false).unwrap();
+    assert_eq!(fixture.parent_of(CHILD), None);
+}
+
+/// A thread Codex archived is followed through its index to
+/// `archived_sessions/`, and compressed, and read on from its cursor.
+#[test]
+fn an_archived_and_compressed_rollout_is_followed_from_its_cursor() {
+    let fixture = Fixture::new();
+    let live = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let first = fixture.ingest(&live, false).unwrap();
+    assert_eq!(first.root.inserted, 3);
+
+    let archived = fixture
+        .home
+        .root()
+        .join("archived_sessions")
+        .join(format!("{}.zst", Fixture::name(PAGINATED)));
+    let compressed = ruzstd::encoding::compress_to_vec(
+        fs::read(&live).unwrap().as_slice(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    fs::write(&archived, compressed).unwrap();
+    fs::remove_file(&live).unwrap();
+    write_test_index(
+        &fixture.home,
+        &[(PAGINATED, archived.as_path(), fixture.root.as_path())],
+        &[],
+    );
+    let located = Adapter
+        .locate_session(&format!("codex:{PAGINATED}"), &fixture.layout)
+        .unwrap();
+    assert!(located.source.rollout.compressed);
+    let moved = fixture.ingest_located(located, false).unwrap();
+    assert_eq!(moved.root.inserted, 0);
+    assert_eq!(moved.root.cursor.byte_offset, first.root.cursor.byte_offset);
+    assert_eq!(moved.root.cursor.file_id, first.root.cursor.file_id);
+    assert_eq!(fixture.epoch_of(PAGINATED), (0, None));
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 3);
+}
+
+/// A reverted thread's new rollout opens the next epoch and records only
+/// its own history.
+#[test]
+fn a_reverted_rollout_opens_the_next_epoch() {
+    let fixture = Fixture::new();
+    let reverted = fixture.fixture_text("v0.160.1/reverted.jsonl", "");
+    let (first, _) = super::super::rollout::first_line(reverted.as_bytes()).unwrap();
+    let mut meta: Value = serde_json::from_slice(first).unwrap();
+    let thread = meta["payload"]["id"].as_str().unwrap().to_owned();
+    meta["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_base");
+    let original = reverted.replacen(std::str::from_utf8(first).unwrap(), &meta.to_string(), 1);
+    let path = fixture.home.root().join(DAY).join(Fixture::name(&thread));
+    fs::write(&path, &original).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let before = fixture.rows_of(&thread);
+    assert_eq!(fixture.epoch_of(&thread).0, 0);
+
+    fs::write(&path, &reverted).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    assert_eq!(fixture.epoch_of(&thread), (1, Some("reverted".to_owned())));
+    // The inherited prefix was never the thread's own: nothing new comes of
+    // it, and what the revert kept is not recorded twice.
+    assert_eq!(fixture.rows_of(&thread), before);
+}
+
+/// A hook run ingests the session's root, from a child's rollout too, and
+/// the child a `SubagentStop` names.
+#[test]
+fn a_hook_ingests_the_root_and_the_child_it_names() {
+    let fixture = Fixture::new();
+    let root = fixture.rollout("v0.160.1/family-root.jsonl", "");
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    let report = fixture
+        .hook(json!({
+            "session_id": ROOT_THREAD,
+            "transcript_path": root,
+            "cwd": fixture.root,
+            "hook_event_name": "SubagentStop",
+            "agent_id": CHILD,
+            "agent_type": "worker",
+            "agent_transcript_path": child,
+        }))
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.root.conversation_id, format!("codex:{ROOT_THREAD}"));
+    assert_eq!(fixture.rows_of(CHILD), 3);
+
+    // From the child's own rollout: the run is still the root's.
+    let again = fixture
+        .hook(json!({
+            "session_id": ROOT_THREAD,
+            "transcript_path": child,
+            "hook_event_name": "PostToolUse",
+            "agent_id": CHILD,
+        }))
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.root.conversation_id, format!("codex:{ROOT_THREAD}"));
+
+    // Another session's rollout is refused.
+    let request = HookRequest {
+        session: Some("someone-else".into()),
+        record: Some(root.clone()),
+        ..HookRequest::default()
+    };
+    assert!(matches!(
+        Adapter.admit_hook(&request, &fixture.layout, None),
+        Err(CodexIngestError::OtherSession)
+    ));
+}
+
+#[test]
+fn a_subagent_stop_alone_adds_no_child_to_a_family() {
+    let fixture = Fixture::new();
+    let root = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let named = fixture
+        .fixture_text("v0.160.1/family-child.jsonl", "")
+        .replace(ROOT_THREAD, PAGINATED);
+    let child = fixture.home.root().join(DAY).join(Fixture::name(CHILD));
+    fs::write(&child, named).unwrap();
+    fixture
+        .hook(json!({
+            "session_id": PAGINATED,
+            "transcript_path": root,
+            "hook_event_name": "SubagentStop",
+            "agent_id": CHILD,
+            "agent_transcript_path": child,
+        }))
+        .unwrap()
+        .unwrap();
+    assert_eq!(fixture.rows_of(CHILD), 0);
+    assert!(fixture.relations().is_empty());
+}
+
+/// A scan finds the threads that started in this repository and that no
+/// root's family reaches.
+#[test]
+fn a_scan_finds_the_threads_no_root_reaches() {
+    let fixture = Fixture::new();
+    fixture.rollout("v0.160.1/family-root.jsonl", "");
+    fixture.rollout("v0.160.1/family-child.jsonl", "");
+    fixture.rollout("v0.160.1/paginated.jsonl", "");
+    fixture.rollout("v0.160.1/guardian-thread.jsonl", "");
+    // Elsewhere: not this repository's.
+    let other = TempDir::new().unwrap();
+    let elsewhere = fixture
+        .fixture_text("v0.160.1/review-thread.jsonl", "")
+        .replace(
+            fixture.root.to_str().unwrap(),
+            other.path().to_str().unwrap(),
+        );
+    let (first, _) = super::super::rollout::first_line(elsewhere.as_bytes()).unwrap();
+    let thread = ThreadMeta::from_first_line(first).unwrap().thread_id;
+    fs::write(
+        fixture.home.root().join(DAY).join(Fixture::name(&thread)),
+        elsewhere,
+    )
+    .unwrap();
+
+    let found: Vec<String> = Adapter
+        .scan(&fixture.layout)
+        .unwrap()
+        .into_iter()
+        .map(|located| located.conversation_id)
+        .collect();
+    let mut expected = vec![format!("codex:{ROOT_THREAD}"), format!("codex:{PAGINATED}")];
+    expected.sort();
+    let mut sorted = found.clone();
+    sorted.sort();
+    // The child is reached through its root.
+    assert_eq!(sorted, expected);
+}
+
+fn env(pairs: &[(&str, &str)]) -> HashMap<String, OsString> {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.to_string(), OsString::from(value)))
+        .collect()
+}
+
+fn payload(json: Value) -> Map<String, Value> {
+    match json {
+        Value::Object(map) => map,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn the_hook_is_read_as_codex_sends_it() {
+    let adapter = Adapter;
+    let none = env(&[]);
+    assert_eq!(
+        adapter.classify(
+            &payload(json!({"session_id": "s", "transcript_path": "/t", "turn_id": "u"})),
+            &none
+        ),
+        CallerVerdict::Ours { foreign_env: None }
+    );
+    assert_eq!(
+        adapter.classify(&payload(json!({"cursor_version": "1"})), &none),
+        CallerVerdict::Foreign(Some(HarnessId::Cursor))
+    );
+    assert_eq!(
+        adapter.classify(&payload(json!({"hookEventName": "x"})), &none),
+        CallerVerdict::Foreign(Some(HarnessId::Antigravity))
+    );
+    let request = crate::harness::adapter::hook_request(
+        &adapter,
+        payload(json!({
+            "session_id": "s", "transcript_path": null, "cwd": "/w", "hook_event_name": "SessionEnd",
+            "agent_transcript_path": "/a", "user_email": "x", "stop_hook_active": true,
+        })),
+    )
+    .unwrap();
+    assert_eq!(request.record, None);
+    assert_eq!(
+        request.extra.keys().collect::<Vec<_>>(),
+        [AGENT_TRANSCRIPT_KEY]
+    );
+    assert_eq!(
+        adapter.check_complete(&request),
+        Err(PayloadError::Missing("transcript_path"))
+    );
+    // An ephemeral run has no rollout: it started nowhere to record.
+    assert_eq!(adapter.start(&request, &none), StartLocation::NotNameable);
+    assert_eq!(adapter.finality(Some("Stop")), Finality::Final);
+    assert_eq!(adapter.finality(Some("SessionEnd")), Finality::Final);
+    assert_eq!(
+        adapter.finality(Some("SubagentStop")),
+        Finality::Incremental
+    );
+    assert_eq!(adapter.finality(Some("PostToolUse")), Finality::Incremental);
+    assert!(
+        adapter.budget(Some("SessionEnd")) < Duration::from_secs(hooks::SESSION_END_TIMEOUT_SECS)
+    );
+    assert!(adapter.budget(Some("Stop")) < Duration::from_secs(hooks::HOOK_TIMEOUT_SECS));
+    for event in [None, Some("Stop"), Some("SubagentStop")] {
+        assert_eq!(adapter.contract(event), OutputContract::Silent);
+    }
+    // A wrong type is named by key and type, never by value.
+    let error = adapter
+        .request(payload(json!({"agent_transcript_path": ["secret-marker"]})))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.ends_with("`agent_transcript_path` is an array, not a string"),
+        "{error}"
+    );
+    assert!(!error.contains("secret-marker"));
+}
+
+#[test]
+fn the_start_is_the_rollouts_own_start_directory() {
+    let adapter = Adapter;
+    let line = |source: Value, cwd: &str| {
+        json!({"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta", "payload": {
+            "id": "t", "cwd": cwd, "cli_version": "0.160.1", "source": source}})
+        .to_string()
+    };
+    let cwd = if cfg!(windows) { r"C:\w" } else { "/w" };
+    assert_eq!(
+        adapter.start_from_first_entry(format!("{}\n", line(json!("cli"), cwd)).as_bytes()),
+        StartLocation::Directory(PathBuf::from(cwd))
+    );
+    // Codex's housekeeping threads, a relative directory and a line that is
+    // not a rollout's start record nothing.
+    for first in [
+        line(json!({"internal": "guardian"}), cwd),
+        line(json!("cli"), "relative"),
+        "{\"type\":\"response_item\"}".to_owned(),
+    ] {
+        assert_eq!(
+            adapter.start_from_first_entry(first.as_bytes()),
+            StartLocation::NotNameable,
+            "{first}"
+        );
+    }
+}

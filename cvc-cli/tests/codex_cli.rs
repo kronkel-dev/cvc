@@ -1,0 +1,299 @@
+#![cfg(unix)]
+
+//! Codex capture end to end (public issue 190): `cvc ingest codex --hook`
+//! as Codex runs it, the operator's runs, and `cvc harness install|uninstall
+//! codex` for the project and the user.
+//!
+//! Codex's home is `$HOME/.codex` of the fixture's own home directory, so
+//! nothing reads or writes the developer's. The rollouts are the synthetic
+//! fixtures of `cvc-core/tests/fixtures/codex/`.
+mod common;
+
+use common::Fixture;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+
+const ROOT_THREAD: &str = "00000000-0000-7000-8000-00000000c010";
+const CHILD: &str = "00000000-0000-7000-8000-00000000c011";
+const PAGINATED: &str = "00000000-0000-7000-8000-00000000c002";
+
+fn codex_home(fixture: &Fixture) -> PathBuf {
+    fixture.home.join(".codex")
+}
+
+fn initialized() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.cvc_ok(&["init"]);
+    fs::create_dir_all(codex_home(&fixture).join("sessions/2026/01/01")).unwrap();
+    fixture
+}
+
+/// Capture acknowledged as this build's `cvc privacy acknowledge-capture`
+/// records it: covering Codex.
+fn acknowledged() -> Fixture {
+    let fixture = initialized();
+    cvc_core::privacy::acknowledge_capture_channels(
+        &fixture.open_repo(),
+        &[cvc_core::harness::HarnessId::Codex.channel()],
+    )
+    .unwrap();
+    fixture
+}
+
+/// The fixture `scenario` as a live rollout in the fixture's Codex home.
+fn rollout(fixture: &Fixture, scenario: &str, thread: &str) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cvc-core/tests/fixtures/codex")
+        .join(scenario);
+    let text = fs::read_to_string(source)
+        .unwrap()
+        .replace("__WORKTREE__", fixture.repo.to_str().unwrap())
+        .replace("__COMMIT__", "");
+    let path = codex_home(fixture)
+        .join("sessions/2026/01/01")
+        .join(format!("rollout-2026-01-01T00-00-00-{thread}.jsonl"));
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn hook(fixture: &Fixture, payload: serde_json::Value) -> Output {
+    let mut child = fixture
+        .cvc_command(&["ingest", "codex", "--hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn thoughts(fixture: &Fixture) -> i64 {
+    rusqlite::Connection::open(fixture.index_db_path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM interactions WHERE capture_source='codex'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A `Stop` hook records the session's root and its subagents, prints
+/// nothing and exits 0; a second one records nothing new.
+#[test]
+fn a_stop_hook_records_the_session_silently_and_once() {
+    let fixture = acknowledged();
+    let root = rollout(&fixture, "v0.160.1/family-root.jsonl", ROOT_THREAD);
+    rollout(&fixture, "v0.160.1/family-child.jsonl", CHILD);
+    let payload = serde_json::json!({
+        "session_id": ROOT_THREAD,
+        "transcript_path": root,
+        "cwd": fixture.repo,
+        "hook_event_name": "Stop",
+        "model": "m",
+        "turn_id": "u",
+        "permission_mode": "default",
+        "stop_hook_active": false,
+        "last_assistant_message": null,
+    });
+    let output = hook(&fixture, payload.clone());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let recorded = thoughts(&fixture);
+    assert!(recorded > 0);
+    let conversations = fixture.cvc_ok(&["conversations"]);
+    assert!(
+        conversations.contains(&format!("codex:{ROOT_THREAD}")),
+        "{conversations}"
+    );
+    assert!(
+        conversations.contains(&format!("codex:{CHILD}")),
+        "{conversations}"
+    );
+
+    let again = hook(&fixture, payload);
+    assert_eq!(again.status.code(), Some(0));
+    assert!(again.stdout.is_empty() && again.stderr.is_empty());
+    assert_eq!(thoughts(&fixture), recorded);
+}
+
+/// Where nothing is to be recorded, a hook is silent: a rollout that is not
+/// one of Codex's own session records, and an ephemeral run without one.
+#[test]
+fn a_hook_with_nothing_of_this_repository_is_silent() {
+    let fixture = acknowledged();
+    let copied = fixture
+        .temp
+        .path()
+        .join(format!("rollout-2026-01-01T00-00-00-{PAGINATED}.jsonl"));
+    let inside = rollout(&fixture, "v0.160.1/paginated.jsonl", PAGINATED);
+    fs::copy(&inside, &copied).unwrap();
+    fs::remove_file(&inside).unwrap();
+    for record in [serde_json::json!(copied), serde_json::Value::Null] {
+        let output = hook(
+            &fixture,
+            serde_json::json!({"session_id": PAGINATED, "transcript_path": record, "cwd": fixture.repo, "hook_event_name": "Stop"}),
+        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    }
+    assert_eq!(thoughts(&fixture), 0);
+}
+
+/// An acknowledgement that does not cover Codex stops the hook visibly, with
+/// exit status 1 (never 2) and nothing on stdout.
+#[test]
+fn an_acknowledgement_without_codex_stops_the_hook_visibly() {
+    let fixture = initialized();
+    cvc_core::privacy::acknowledge_capture(&fixture.open_repo()).unwrap();
+    let root = rollout(&fixture, "v0.160.1/paginated.jsonl", PAGINATED);
+    let output = hook(
+        &fixture,
+        serde_json::json!({"session_id": PAGINATED, "transcript_path": root, "cwd": fixture.repo, "hook_event_name": "Stop"}),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("consent-required"), "{stderr}");
+    assert!(stderr.contains("cvc harness uninstall codex"), "{stderr}");
+    assert_eq!(thoughts(&fixture), 0);
+}
+
+/// The operator's runs: a rollout file, a thread by id and a scan.
+#[test]
+fn the_operators_runs_record_what_a_hook_would() {
+    let fixture = acknowledged();
+    let path = rollout(&fixture, "v0.160.1/paginated.jsonl", PAGINATED);
+    let report = fixture.cvc_ok(&["ingest", "codex", "--transcript", path.to_str().unwrap()]);
+    assert!(report.contains(&format!("codex:{PAGINATED}")), "{report}");
+    let recorded = thoughts(&fixture);
+    assert_eq!(recorded, 3);
+    fixture.cvc_ok(&["ingest", "codex", "--session", PAGINATED]);
+    fixture.cvc_ok(&["ingest", "codex", "--scan"]);
+    assert_eq!(thoughts(&fixture), recorded);
+    // Only Codex's own session records are read.
+    let copied = fixture.temp.path().join("copy.jsonl");
+    fs::copy(&path, &copied).unwrap();
+    let refused = fixture.cvc(&["ingest", "codex", "--transcript", copied.to_str().unwrap()]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Codex's own session records"),
+        "{refused:?}"
+    );
+}
+
+/// What Git tracks, and every tracked file's content.
+fn tracked_state(fixture: &Fixture) -> (String, Vec<(String, Vec<u8>)>) {
+    let status = fixture
+        .command("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    let listed = fixture.command("git").args(["ls-files"]).output().unwrap();
+    let files = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(|name| (name.to_owned(), fs::read(fixture.repo.join(name)).unwrap()))
+        .collect();
+    (String::from_utf8_lossy(&status.stdout).into_owned(), files)
+}
+
+/// Project scope: the hooks go into `.codex/hooks.json`, which Git ignores
+/// through `info/exclude`; nothing Git tracks changes, the approval step is
+/// printed, and uninstalling leaves the checkout as it was.
+#[test]
+fn project_hooks_install_and_uninstall_leave_nothing_tracked_changed() {
+    let fixture = acknowledged();
+    let before = tracked_state(&fixture);
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    let installed = fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    assert!(
+        installed.contains("Codex hooks installed for this project"),
+        "{installed}"
+    );
+    assert!(installed.contains("/hooks"), "{installed}");
+    let file = fixture.repo.join(".codex/hooks.json");
+    let hooks: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for event in ["PostToolUse", "Stop", "SubagentStop", "SessionEnd"] {
+        let command = hooks["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            command,
+            format!("'{binary}' ingest codex --hook"),
+            "{event}"
+        );
+    }
+    assert_eq!(hooks["hooks"]["PostToolUse"][0]["matcher"], "Bash");
+    assert_eq!(tracked_state(&fixture), before, "Git sees no change");
+    let exclude = fs::read_to_string(fixture.repo.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|line| line == "/.codex/hooks.json"));
+
+    let status = fixture.cvc_ok(&["harness", "status", "codex"]);
+    assert!(
+        status.contains("project_hooks_installed: yes\nuser_hooks_installed: no\n"),
+        "{status}"
+    );
+    assert!(status.contains("capture_covered: true"), "{status}");
+    assert!(
+        status.contains("note: Codex runs these hooks only once you approve them"),
+        "{status}"
+    );
+    // Installing again changes nothing.
+    let again = fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    assert!(again.contains("already present"), "{again}");
+
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "codex"]);
+    assert!(removed.contains("Removed 4 CVC hook entries"), "{removed}");
+    assert!(!file.exists());
+    assert!(!fixture.repo.join(".codex").exists());
+    assert_eq!(tracked_state(&fixture), before);
+    assert!(fixture
+        .cvc_ok(&["harness", "status", "codex"])
+        .contains("project_hooks_installed: no\n"));
+}
+
+/// User scope writes `$CODEX_HOME/hooks.json` only: Codex's own
+/// configuration is never touched, and the person's own hooks are kept.
+#[test]
+fn user_hooks_touch_only_the_hooks_file() {
+    let fixture = acknowledged();
+    let home = codex_home(&fixture);
+    let config = home.join("config.toml");
+    fs::write(&config, "# the person's own configuration\n").unwrap();
+    let own = serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}});
+    fs::write(home.join("hooks.json"), own.to_string()).unwrap();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    let installed = fixture.cvc_ok(&[
+        "harness", "install", "codex", "--scope", "user", "--binary", binary,
+    ]);
+    assert!(installed.contains("for this user"), "{installed}");
+    assert!(
+        installed.contains("every repository you open with Codex"),
+        "{installed}"
+    );
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "# the person's own configuration\n"
+    );
+    assert!(fixture
+        .cvc_ok(&["harness", "status", "codex"])
+        .contains("user_hooks_installed: yes"));
+    fixture.cvc_ok(&["harness", "uninstall", "codex", "--scope", "user"]);
+    let left: serde_json::Value =
+        serde_json::from_slice(&fs::read(home.join("hooks.json")).unwrap()).unwrap();
+    assert_eq!(left, own);
+    // A scope Codex has no place for is refused.
+    let refused = fixture.cvc(&["harness", "install", "codex", "--scope", "checkout"]);
+    assert_eq!(refused.status.code(), Some(1));
+}

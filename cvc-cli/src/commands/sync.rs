@@ -91,7 +91,7 @@ fn capturable_channels() -> Vec<PassiveChannel> {
 /// What acknowledging starts: the channels already installed. It names the
 /// VS Code extension and the Claude Code hooks, the channels this build can
 /// capture through, and must be reworded when a channel is added.
-const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, and Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event.";
+const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, and so do Codex hooks already in place and approved in Codex (`cvc harness install codex`).";
 
 /// What `cvc privacy acknowledge-capture` shows before its phrase: what each
 /// of `channels` reads and records, and what the acknowledgement covers.
@@ -2282,7 +2282,8 @@ mod capture_notice_tests {
             channels,
             [
                 PassiveChannel::Vscode,
-                PassiveChannel::Harness(HarnessId::ClaudeCode)
+                PassiveChannel::Harness(HarnessId::ClaudeCode),
+                PassiveChannel::Harness(HarnessId::Codex),
             ]
         );
         assert!(channels.iter().all(|channel| channel.notice().is_some()));
@@ -2296,11 +2297,16 @@ mod capture_notice_tests {
             "Claude Code: CVC's hooks, and `cvc ingest claude-code`, read the transcript of each Claude Code session started in this repository, with its subagents' transcripts and their .meta.json descriptions, and record each response: prompts, the tool output Claude read (file contents, command output), responses, the reasoning the transcript exposes, tool calls with their arguments, the paths they touched and the session's title. A session is recorded whole, including its work in other folders and repositories."
         );
         assert_eq!(
+            PassiveChannel::Harness(HarnessId::Codex).notice().unwrap(),
+            "Codex: CVC's hooks, and `cvc ingest codex`, read Codex's own session records: the rollout of each Codex session started in this repository, with its subagents' rollouts (and Codex's thread index, for where each rollout is and which thread spawned which), and record each response: prompts, subagents' tasks, the tool output Codex read (file contents, command output), responses, Codex's summaries of the model's reasoning, tool calls with their arguments and the paths they touched. Codex's instructions and the context it adds (AGENTS.md files, environment details) and encrypted reasoning are not stored, and Codex's configuration, credential and log files are never opened. A session is recorded whole, including its work in other folders and repositories."
+        );
+        assert_eq!(
             capture_notice(&channels),
             format!(
-                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\nThis acknowledgement covers VS Code and Claude Code, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, and Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event.",
+                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\n  {}\nThis acknowledgement covers VS Code, Claude Code and Codex, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, and so do Codex hooks already in place and approved in Codex (`cvc harness install codex`).",
                 PassiveChannel::Vscode.notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::ClaudeCode).notice().unwrap(),
+                PassiveChannel::Harness(HarnessId::Codex).notice().unwrap(),
             )
         );
     }

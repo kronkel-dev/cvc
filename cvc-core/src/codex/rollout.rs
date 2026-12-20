@@ -417,30 +417,25 @@ impl RolloutWindow {
         limit: Option<u64>,
     ) -> Result<Self, CodexError> {
         let (first, first_end) = first_line(record).ok_or(CodexError::Incomplete)?;
-        let meta = ThreadMeta::from_first_line(first)?;
-        if from
-            .file_id
-            .as_ref()
-            .is_some_and(|known| *known != meta.file_id)
-        {
-            return Err(CodexError::OtherRollout);
-        }
+        let len = record.len() as u64;
         let start = from.byte_offset;
-        if start > record.len() as u64 {
-            return Err(CodexError::CursorPastEnd);
+        if start > len {
+            // Checked by `from_parts` after the rollout's identity.
+            return Self::from_parts(WindowParts {
+                first_line: first,
+                record_len: len,
+                from,
+                turn_context: None,
+                body: &[],
+                limited: false,
+            });
         }
-        let turn_context = from
-            .carry
-            .extra
-            .as_ref()
-            .and_then(|extra| extra.get(TURN_CONTEXT_CARRY))
-            .and_then(Value::as_u64)
+        let turn_context = turn_context_offset(from)
             .filter(|offset| *offset >= first_end && *offset < start)
             .and_then(|offset| {
                 let tail = &record[offset as usize..];
                 let newline = tail.iter().position(|b| *b == b'\n')?;
-                let line = parse_line(&tail[..newline], offset, meta.generation).ok()?;
-                TurnContext::from_line(&line)
+                Some((offset, &tail[..newline]))
             });
         let limited_stop = limit.map_or(record.len(), |limit| {
             record
@@ -459,6 +454,52 @@ impl RolloutWindow {
             Some(first) => limited_stop.max(first),
             None => limited_stop,
         };
+        let body = &record[start as usize..stop];
+        let end = start as usize
+            + body
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |at| at + 1);
+        Self::from_parts(WindowParts {
+            first_line: first,
+            record_len: len,
+            from,
+            turn_context,
+            body,
+            limited: stop < record.len() && record[end..].contains(&b'\n'),
+        })
+    }
+
+    /// The window of a rollout the caller read in parts, so that a reader
+    /// need not hold the whole rollout: what [`Self::from_record`] makes of
+    /// the whole, given the same parts of it (see [`WindowParts`]).
+    pub fn from_parts(parts: WindowParts<'_>) -> Result<Self, CodexError> {
+        let WindowParts {
+            first_line,
+            record_len,
+            from,
+            turn_context,
+            body,
+            limited,
+        } = parts;
+        let meta = ThreadMeta::from_first_line(first_line)?;
+        if from
+            .file_id
+            .as_ref()
+            .is_some_and(|known| *known != meta.file_id)
+        {
+            return Err(CodexError::OtherRollout);
+        }
+        let start = from.byte_offset;
+        if start > record_len {
+            return Err(CodexError::CursorPastEnd);
+        }
+        let turn_context = turn_context
+            .filter(|(offset, _)| *offset >= meta.first_line_end && *offset < start)
+            .and_then(|(offset, line)| {
+                let line = parse_line(line, offset, meta.generation).ok()?;
+                TurnContext::from_line(&line)
+            });
         let mut window = Self {
             meta,
             turn_context,
@@ -468,23 +509,54 @@ impl RolloutWindow {
             malformed: 0,
             limited: false,
         };
-        let mut offset = start as usize;
-        while let Some(newline) = record[offset..stop].iter().position(|b| *b == b'\n') {
-            let bytes = &record[offset..offset + newline];
+        let mut offset = 0usize;
+        while let Some(newline) = body[offset..].iter().position(|b| *b == b'\n') {
+            let bytes = &body[offset..offset + newline];
+            let at = start + offset as u64;
             if bytes.len() > MAX_LINE_BYTES {
                 window.malformed += 1;
             } else {
-                match parse_line(bytes, offset as u64, window.meta.generation) {
+                match parse_line(bytes, at, window.meta.generation) {
                     Ok(line) => window.lines.push(line),
                     Err(()) => window.malformed += 1,
                 }
             }
             offset += newline + 1;
         }
-        window.end = offset as u64;
-        window.limited = stop < record.len() && record[offset..].contains(&b'\n');
+        window.end = start + offset as u64;
+        window.limited = limited;
         Ok(window)
     }
+}
+
+/// The parts of a rollout a window is made from ([`RolloutWindow::from_parts`]).
+#[derive(Debug, Clone, Copy)]
+pub struct WindowParts<'a> {
+    /// The rollout's first line, without its newline.
+    pub first_line: &'a [u8],
+    /// How long the (decoded) rollout is.
+    pub record_len: u64,
+    /// The cursor the window is read from.
+    pub from: &'a JsonlCursor,
+    /// The line at the cursor's carried `turn_context` position
+    /// ([`turn_context_offset`]), without its newline, with its offset.
+    pub turn_context: Option<(u64, &'a [u8])>,
+    /// The rollout's bytes from the cursor on, up to where the window stops:
+    /// its complete lines are the window's, and whatever follows the last
+    /// newline is left for the next read.
+    pub body: &'a [u8],
+    /// The window stopped at its limit and a complete line follows it.
+    pub limited: bool,
+}
+
+/// The offset of the `turn_context` line a cursor carries, if it carries one.
+pub fn turn_context_offset(cursor: &JsonlCursor) -> Option<u64> {
+    cursor
+        .carry
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get(TURN_CONTEXT_CARRY))
+        .and_then(Value::as_u64)
 }
 
 /// One line, or `Err` when it is not a record of `generation`.

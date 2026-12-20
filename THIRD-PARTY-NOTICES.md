@@ -4,7 +4,7 @@
 
 Imported evidence preserves substantive text. For deterministic output only, CRLF is normalized to LF, trailing spaces and tabs are removed from each line, and each evidence text has exactly one terminal newline.
 
-Coverage: 268 Rust packages; 21 production npm packages; 155 unique evidence texts.
+Coverage: 270 Rust packages; 21 production npm packages; 157 unique evidence texts.
 
 ## Package inventory
 
@@ -169,6 +169,7 @@ Coverage: 268 Rust packages; 21 production npm packages; 155 unique evidence tex
 | Rust | rustc_version@0.4.1 | MIT OR Apache-2.0 | https&#58;//github.com/djc/rustc-version-rs |
 | Rust | rustix@1.1.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https&#58;//github.com/bytecodealliance/rustix |
 | Rust | rustversion@1.0.22 | MIT OR Apache-2.0 | https&#58;//github.com/dtolnay/rustversion |
+| Rust | ruzstd@0.9.1 | MIT | https&#58;//github.com/KillingSpark/zstd-rs |
 | Rust | ryu@1.0.23 | Apache-2.0 OR BSL-1.0 | https&#58;//github.com/dtolnay/ryu |
 | Rust | same-file@1.0.6 | Unlicense/MIT | https&#58;//github.com/BurntSushi/same-file |
 | Rust | scopeguard@1.2.0 | MIT OR Apache-2.0 | https&#58;//github.com/bluss/scopeguard |
@@ -217,6 +218,7 @@ Coverage: 268 Rust packages; 21 production npm packages; 155 unique evidence tex
 | Rust | tracing-core@0.1.36 | MIT | https&#58;//github.com/tokio-rs/tracing |
 | Rust | tracing-log@0.2.0 | MIT | https&#58;//github.com/tokio-rs/tracing |
 | Rust | tracing-subscriber@0.3.22 | MIT | https&#58;//github.com/tokio-rs/tracing |
+| Rust | twox-hash@2.1.5 | MIT | https&#58;//github.com/shepmaster/twox-hash |
 | Rust | typenum@1.19.0 | MIT OR Apache-2.0 | https&#58;//github.com/paholg/typenum |
 | Rust | unicode-ident@1.0.23 | &#40;MIT OR Apache-2.0&#41; AND Unicode-3.0 | https&#58;//github.com/dtolnay/unicode-ident |
 | Rust | unicode-segmentation@1.13.3 | MIT OR Apache-2.0 | https&#58;//github.com/unicode-rs/unicode-segmentation |
@@ -8946,6 +8948,36 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 
+### Evidence SHA-256: d715eb0d9cfe1cc0cc22577e387436aa568b31ca272a7c837004dc0cdde925b5
+
+Exact package/file provenance:
+- Rust&#58; ruzstd@0.9.1 — MIT — LICENSE
+
+```text
+MIT License
+
+Copyright (c) 2019 Moritz Borcherding
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
 ### Evidence SHA-256: da28ccc6b158fc2d8cccc74e99794b1cff1d29bd7bbeb019442fcf0c04c6cad9
 
 Exact package/file provenance:
@@ -10319,6 +10351,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+```
+
+### Evidence SHA-256: f59bcb1c02654665f78a5f290bae76b6358137675f6459f51e6d474a4623d8ea
+
+Exact package/file provenance:
+- Rust&#58; twox-hash@2.1.5 — MIT — LICENSE.txt
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 Jake Goulding
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ```
 

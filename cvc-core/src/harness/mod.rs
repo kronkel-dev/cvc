@@ -33,6 +33,7 @@ pub mod drift;
 pub mod engine;
 pub mod family;
 pub mod fields;
+pub mod foreign_sqlite;
 pub mod id;
 pub mod lock;
 pub mod record;
@@ -88,7 +89,7 @@ macro_rules! harnesses {
 
 harnesses! {
     ClaudeCode => crate::claude_code::Adapter,
-    // Codex => crate::codex::Adapter,             (#190)
+    Codex => crate::codex::Adapter,
     // OpenCode => crate::opencode::Adapter,       (#194)
     // Cursor => crate::cursor::Adapter,           (#198)
     // Antigravity => crate::antigravity::Adapter, (#202)
