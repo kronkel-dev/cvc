@@ -338,8 +338,10 @@ impl CursorCodec for JsonlCursor {
     }
 }
 
-/// A `(time_updated, id)` watermark over a SQLite store's rows (OpenCode
-/// 1.x, and the watermark of a scan).
+/// A `(time_updated, id)` watermark over a SQLite store's rows, for a scan
+/// of a store. OpenCode's sessions resume from their own
+/// [`MessageCursor`](crate::opencode::MessageCursor), which serves both of
+/// its layouts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SqliteWatermark {
@@ -389,7 +391,7 @@ impl CursorCodec for SqliteWatermark {
     }
 }
 
-/// A sequence number into a SQLite store's event log (OpenCode 2.x).
+/// A sequence number into a SQLite store's event log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeqCursor {

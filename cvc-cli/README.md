@@ -57,23 +57,23 @@ cvc ingest <harness> [--hook | --transcript <path> [--session <id>] | --session 
 cvc harness install|uninstall|status <harness>
 ```
 
-`<harness>` is `claude-code`, `codex`, `opencode`, `cursor` or `antigravity`. This build can capture **Claude Code** and **Codex** (the VS Code extension is a separate channel, with no `cvc ingest` command). The other three are planned (issues [#194](https://github.com/meirka8/volute/issues/194) for OpenCode, [#198](https://github.com/meirka8/volute/issues/198) for Cursor and [#202](https://github.com/meirka8/volute/issues/202) for Antigravity). Naming one of them is refused, and records nothing:
+`<harness>` is `claude-code`, `codex`, `opencode`, `cursor` or `antigravity`. This build can capture **Claude Code**, **Codex** and **OpenCode** (the VS Code extension is a separate channel, with no `cvc ingest` command). The other two are planned (issues [#198](https://github.com/meirka8/volute/issues/198) for Cursor and [#202](https://github.com/meirka8/volute/issues/202) for Antigravity). Naming one of them is refused, and records nothing:
 
 ```text
-cvc <version> cannot capture OpenCode yet
+cvc <version> cannot capture Cursor yet
 ```
 
 (`<version>` is the version of the `cvc` that printed it.) With `--hook` the refusal still reads the agent's payload off the pipe and writes the output that agent requires, so a hook does not break the agent.
 
 ### Choosing what to read
 
-| Flag | Reads | Claude Code | Codex |
-| --- | --- | --- | --- |
-| `--hook` | The hook payload on stdin, then the record it names, from the saved cursor. Silent on success. Cannot be combined with any other flag. | Supported. | Supported: the session's root thread and its subagents. |
-| `--transcript <path>` | One record file, whole. `--session <id>` names the conversation it is recorded under (default: the file name). | Supported. | Supported, for one of Codex's own session records (a rollout) only; `--session` must name the rollout's own thread. |
-| `--session <id>` alone | The agent's own session with that id, found through the agent's own store. | Refused: `--session without --transcript is not supported for claude-code; pass --transcript`. | Supported: the thread's rollout, found through Codex's thread index, else by its file name. |
-| `--scan` | Every session of this repository the agent keeps. | Refused: `--scan is not supported for claude-code; pass --transcript`. | Supported: every thread that started in this repository (subagents through their root). |
-| `--rescan` | With a source, reads every record from its start and derives the commit links again (see [Ingestion](#ingestion)). Cannot be combined with `--hook`. | Supported with `--transcript`. | Supported with any source. |
+| Flag | Reads | Claude Code | Codex | OpenCode |
+| --- | --- | --- | --- | --- |
+| `--hook` | The hook payload on stdin, then the record it names, from the saved cursor. Silent on success. Cannot be combined with any other flag. | Supported. | Supported: the session's root thread and its subagents. | Supported: the payload of CVC's plugin or post-commit hook, then the session's root and its child sessions. |
+| `--transcript <path>` | One record file, whole. `--session <id>` names the conversation it is recorded under (default: the file name). | Supported. | Supported, for one of Codex's own session records (a rollout) only; `--session` must name the rollout's own thread. | Refused: OpenCode's record is its database (`--transcript is not supported for OpenCode; pass --session <id> or --scan`). |
+| `--session <id>` alone | The agent's own session with that id, found through the agent's own store. | Refused: `--session without --transcript is not supported for claude-code; pass --transcript`. | Supported: the thread's rollout, found through Codex's thread index, else by its file name. | Supported: the session (`ses_…` or `opencode:ses_…`) and its family, from its root, when the root started in this repository. |
+| `--scan` | Every session of this repository the agent keeps. | Refused: `--scan is not supported for claude-code; pass --transcript`. | Supported: every thread that started in this repository (subagents through their root). | Supported: every session whose root started in this repository, from OpenCode's own session rows. |
+| `--rescan` | With a source, reads every record from its start and derives the commit links again (see [Ingestion](#ingestion)). Cannot be combined with `--hook`. | Supported with `--transcript`. | Supported with any source. | Supported with `--session` or `--scan`. |
 
 `--rescan` needs a source (`--transcript`, `--session` or `--scan`); without one, `cvc` stops with a usage error. A refusal for a way of finding sessions that the agent does not offer is the same from any directory.
 
@@ -140,7 +140,7 @@ Hook runs therefore catch up on a long backlog across a few events instead of ne
 A conversation's id says who recorded it:
 
 - Claude Code's ids are the session id, unprefixed, as in every earlier version.
-- Codex's ids are `codex:<thread id>`, one conversation per thread, a subagent's included. The ids of the planned agents will be `opencode:<id>`, `cursor:<id>` and `antigravity:<id>`.
+- Codex's ids are `codex:<thread id>`, one conversation per thread, a subagent's included. OpenCode's ids are `opencode:<session id>`, one conversation per session, a child session's included. The ids of the planned agents will be `cursor:<id>` and `antigravity:<id>`.
 - The prefixes `claude-code:`, `codex:`, `opencode:`, `cursor:` and `antigravity:` are **reserved**, in any letter case. Only that agent's own ingestion may create a conversation under one. The MCP `commit_thought` tool, `cvc run` and the VS Code extension are refused if they try.
 
 `cvc conversations` and the interactive view show which agent recorded each conversation (`recorded by Claude Code` in the plain listing, a `recorded by` column in the view), and nest an agent's subagent conversations under their parent, using the parent that the agent's own record named (for Claude Code, the `<session>:agent-<id>` form of the subagent's id). A conversation with thoughts from more than one source, such as a Claude Code session that also holds MCP thoughts, names no agent. In the plain listing a subagent is indented under its parent, in the order the subagents started, and one whose parent is not listed ends with `subagent of <parent id>`. A conversation whose session a hook run left unread to the end is marked `[backlog]` in the plain listing and `backlog` in the view, with `cvc harness status <agent>` named for the catch-up command. The share state stays the last bracket of a plain-listing line:

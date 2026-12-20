@@ -1,0 +1,353 @@
+{
+ "about": "A synthetic database upgraded from OpenCode 1.x to 2.2.6 while OpenCode copies the 1.x sessions: one session is copied (same ids and creation times), one is still only in the 1.x tables.",
+ "project": [
+  {
+   "id": "prj_fixture",
+   "worktree": "__WORKTREE__"
+  }
+ ],
+ "session": [
+  {
+   "id": "ses_fixture0000000000000031",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Copied session",
+   "version": "1.19.6",
+   "time_created": 1786000000000,
+   "time_updated": 1786000006000
+  },
+  {
+   "id": "ses_fixture0000000000000032",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Not yet copied",
+   "version": "1.19.6",
+   "time_created": 1786000000000,
+   "time_updated": 1786000003000
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_m00000000001User",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_m00000000002Step",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_m00000000001User",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000003000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_m00000000003User",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000004000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_m00000000004Step",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000005000,
+   "time_updated": 1786000005000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_m00000000003User",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000005000,
+     "completed": 1786000006000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_n00000000001User",
+   "session_id": "ses_fixture0000000000000032",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_n00000000002Step",
+   "session_id": "ses_fixture0000000000000032",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_n00000000001User",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000003000
+    },
+    "finish": "stop"
+   }
+  }
+ ],
+ "part": [
+  {
+   "id": "prt_m0000000011",
+   "message_id": "msg_m00000000001User",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000001100,
+   "time_updated": 1786000001100,
+   "data": {
+    "type": "text",
+    "text": "First question."
+   }
+  },
+  {
+   "id": "prt_m0000000021",
+   "message_id": "msg_m00000000002Step",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "text",
+    "text": "First answer."
+   }
+  },
+  {
+   "id": "prt_m0000000031",
+   "message_id": "msg_m00000000003User",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000004100,
+   "time_updated": 1786000004100,
+   "data": {
+    "type": "text",
+    "text": "Second question."
+   }
+  },
+  {
+   "id": "prt_m0000000041",
+   "message_id": "msg_m00000000004Step",
+   "session_id": "ses_fixture0000000000000031",
+   "time_created": 1786000005100,
+   "time_updated": 1786000005100,
+   "data": {
+    "type": "text",
+    "text": "Second answer."
+   }
+  },
+  {
+   "id": "prt_n0000000011",
+   "message_id": "msg_n00000000001User",
+   "session_id": "ses_fixture0000000000000032",
+   "time_created": 1786000001100,
+   "time_updated": 1786000001100,
+   "data": {
+    "type": "text",
+    "text": "Not copied yet."
+   }
+  },
+  {
+   "id": "prt_n0000000021",
+   "message_id": "msg_n00000000002Step",
+   "session_id": "ses_fixture0000000000000032",
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "text",
+    "text": "Still in the 1.x tables."
+   }
+  }
+ ],
+ "session_v2": [
+  {
+   "id": "ses_fixture0000000000000031",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Copied session",
+   "version": "1.19.6",
+   "time_created": 1786000000000,
+   "time_updated": 1786000006000
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_m00000000001User",
+   "session_id": "ses_fixture0000000000000031",
+   "type": "user",
+   "seq": 0,
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "text": "First question.",
+    "time": {
+     "created": 1786000001000
+    }
+   }
+  },
+  {
+   "id": "msg_m00000000002Step",
+   "session_id": "ses_fixture0000000000000031",
+   "type": "assistant",
+   "seq": 1,
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "First answer."
+     }
+    ],
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000003000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_m00000000003User",
+   "session_id": "ses_fixture0000000000000031",
+   "type": "user",
+   "seq": 2,
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "text": "Second question.",
+    "time": {
+     "created": 1786000004000
+    }
+   }
+  },
+  {
+   "id": "msg_m00000000004Step",
+   "session_id": "ses_fixture0000000000000031",
+   "type": "assistant",
+   "seq": 3,
+   "time_created": 1786000005000,
+   "time_updated": 1786000005000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Second answer."
+     }
+    ],
+    "time": {
+     "created": 1786000005000,
+     "completed": 1786000006000
+    },
+    "finish": "stop"
+   }
+  }
+ ],
+ "kv": [
+  {
+   "key": "migration.v1-v2",
+   "value": {
+    "phase": "sessions",
+    "cursor": "ses_fixture0000000000000031"
+   }
+  }
+ ]
+}

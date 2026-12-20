@@ -1,0 +1,372 @@
+{
+ "about": "A synthetic OpenCode 2.2.6 session: harness context, parts in session_part rows and inline, a commit, an idle marker, a compaction, an unfamiliar message type and an open step.",
+ "project": [
+  {
+   "id": "prj_fixture",
+   "worktree": "__WORKTREE__"
+  }
+ ],
+ "session_v2": [
+  {
+   "id": "ses_fixture0000000000000021",
+   "project_id": "prj_fixture",
+   "directory": "__WORKTREE__",
+   "title": "Add a greeting",
+   "version": "2.2.6",
+   "agent": "build",
+   "time_created": 1786000000000,
+   "time_updated": 1786000013000
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_v2000000000001",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "agent-switched",
+   "seq": 0,
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "agent": "build",
+    "time": {
+     "created": 1786000001000
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000002",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "system",
+   "seq": 1,
+   "time_created": 1786000001100,
+   "time_updated": 1786000001100,
+   "data": {
+    "text": "Reminder from the harness.",
+    "time": {
+     "created": 1786000001100
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000003",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "user",
+   "seq": 2,
+   "time_created": 1786000001200,
+   "time_updated": 1786000001200,
+   "data": {
+    "text": "Add a greeting to hello.txt and commit it.",
+    "files": [
+     {
+      "mime": "image/png",
+      "uri": "data:image/png;base64,AAAA",
+      "name": "shot.png"
+     }
+    ],
+    "time": {
+     "created": 1786000001200
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000004",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "assistant",
+   "seq": 3,
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [],
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000003000
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_v2000000000005",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "assistant",
+   "seq": 4,
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "tool",
+      "id": "call_commit",
+      "name": "bash",
+      "state": {
+       "status": "completed",
+       "input": {
+        "command": "git commit -qam greeting"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "CVC: Linked 0 thought(s) to commit abc1234def56.\n"
+        }
+       ],
+       "metadata": {
+        "exit": 0
+       }
+      },
+      "time": {
+       "created": 0
+      }
+     }
+    ],
+    "time": {
+     "created": 1786000004000,
+     "completed": 1786000005000
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_v2000000000006",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "assistant",
+   "seq": 5,
+   "time_created": 1786000006000,
+   "time_updated": 1786000006000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Committed.",
+      "native": {
+       "anthropic": {
+        "signature": "SIGNED-FIXTURE"
+       }
+      }
+     }
+    ],
+    "time": {
+     "created": 1786000006000,
+     "completed": 1786000007000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_v2000000000007",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "idle",
+   "seq": 6,
+   "time_created": 1786000008000,
+   "time_updated": 1786000008000,
+   "data": {
+    "outcome": "succeeded",
+    "time": {
+     "created": 1786000008000
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000008",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "compaction",
+   "seq": 7,
+   "time_created": 1786000009000,
+   "time_updated": 1786000009000,
+   "data": {
+    "status": "completed",
+    "reason": "auto",
+    "summary": "Summary: a greeting was committed.",
+    "time": {
+     "created": 1786000009000
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000009",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "synthetic",
+   "seq": 8,
+   "time_created": 1786000009100,
+   "time_updated": 1786000009100,
+   "data": {
+    "text": "Continue if you have next steps.",
+    "time": {
+     "created": 1786000009100
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000010",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "future-thing",
+   "seq": 9,
+   "time_created": 1786000009200,
+   "time_updated": 1786000009200,
+   "data": {
+    "beam": "unrecorded",
+    "time": {
+     "created": 1786000009200
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000011",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "assistant",
+   "seq": 10,
+   "time_created": 1786000010000,
+   "time_updated": 1786000010000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "Nothing is left.",
+      "native": {
+       "openai": {
+        "itemId": "rs_fixture"
+       }
+      }
+     },
+     {
+      "type": "text",
+      "text": "All done."
+     }
+    ],
+    "time": {
+     "created": 1786000010000,
+     "completed": 1786000011000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_v2000000000012",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "user",
+   "seq": 11,
+   "time_created": 1786000012000,
+   "time_updated": 1786000012000,
+   "data": {
+    "text": "And the docs?",
+    "time": {
+     "created": 1786000012000
+    }
+   }
+  },
+  {
+   "id": "msg_v2000000000013",
+   "session_id": "ses_fixture0000000000000021",
+   "type": "assistant",
+   "seq": 12,
+   "time_created": 1786000013000,
+   "time_updated": 1786000013000,
+   "data": {
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "id": "fixture-model",
+     "variant": "default"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Stream"
+     }
+    ],
+    "time": {
+     "created": 1786000013000
+    }
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_v2000000000004",
+   "session_id": "ses_fixture0000000000000021",
+   "ordinal": 0,
+   "type": "reasoning",
+   "call_id": null,
+   "time_created": 1786000002100,
+   "time_updated": 1786000002100,
+   "data": {
+    "type": "reasoning",
+    "text": "Write the file first."
+   }
+  },
+  {
+   "message_id": "msg_v2000000000004",
+   "session_id": "ses_fixture0000000000000021",
+   "ordinal": 1,
+   "type": "tool",
+   "call_id": "call_write",
+   "time_created": 1786000002200,
+   "time_updated": 1786000002200,
+   "data": {
+    "type": "tool",
+    "id": "call_write",
+    "name": "write",
+    "state": {
+     "status": "completed",
+     "input": {
+      "filePath": "__WORKTREE__/hello.txt",
+      "content": "hello"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Wrote file successfully."
+      }
+     ],
+     "metadata": {}
+    },
+    "time": {
+     "created": 0
+    }
+   }
+  },
+  {
+   "message_id": "msg_v2000000000004",
+   "session_id": "ses_fixture0000000000000021",
+   "ordinal": 2,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1786000002300,
+   "time_updated": 1786000002300,
+   "data": {
+    "type": "text",
+    "text": "Wrote it."
+   }
+  }
+ ],
+ "kv": [
+  {
+   "key": "migration.v1-v2",
+   "value": {
+    "phase": "completed"
+   }
+  }
+ ]
+}

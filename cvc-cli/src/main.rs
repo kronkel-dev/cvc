@@ -171,6 +171,7 @@ impl ValueEnum for HarnessArg {
         let help = match self.0 {
             HarnessId::ClaudeCode => "Claude Code (Anthropic's CLI agent)".to_owned(),
             HarnessId::Codex => "Codex (OpenAI's coding agent)".to_owned(),
+            HarnessId::OpenCode => "OpenCode (the open-source coding agent)".to_owned(),
             harness if harness.available() => harness.display().to_owned(),
             harness => format!("{} (not available in this build)", harness.display()),
         };
@@ -183,9 +184,9 @@ impl ValueEnum for HarnessArg {
 enum ScopeArg {
     /// One checkout's own settings (Claude Code)
     Checkout,
-    /// The repository's project settings, shared by its worktrees (Codex)
+    /// The project's settings (Codex: shared by the repository's worktrees; OpenCode: this checkout's)
     Project,
-    /// The user's settings: every repository the agent opens (Codex)
+    /// The user's settings: every repository the agent opens (Codex, OpenCode)
     User,
 }
 
@@ -217,6 +218,12 @@ enum HarnessCommands {
     /// Codex's /hooks; cvc never changes Codex's sandbox, approval or trust
     /// settings.
     ///
+    /// OpenCode: writes CVC's plugin into this checkout's
+    /// .opencode/plugins/cvc-capture.js (kept out of Git through
+    /// info/exclude), or with --scope user into
+    /// ~/.config/opencode/plugins/. The plugin only starts cvc when a session
+    /// goes idle and after a git commit; OpenCode loads it when it starts.
+    ///
     /// Requires the capture acknowledgement to cover the agent. A harness this
     /// build cannot capture yet is refused.
     Install {
@@ -224,7 +231,7 @@ enum HarnessCommands {
         /// Absolute path of the cvc binary the hooks run (default: this executable, or ~/.cvc/bin/cvc when this is the npm launcher's versioned cache copy and that file is at least as new)
         #[arg(long)]
         binary: Option<PathBuf>,
-        /// Where the hooks go, for an agent that offers more than one place (Codex: `project`, the default, or `user`, which runs them in every repository you open with Codex)
+        /// Where the hooks go, for an agent that offers more than one place (Codex and OpenCode: `project`, the default, or `user`, which runs them in every repository you open with the agent)
         #[arg(long, value_enum)]
         scope: Option<ScopeArg>,
     },
@@ -233,7 +240,8 @@ enum HarnessCommands {
     /// Other worktrees keep theirs and keep capturing (they are listed; run
     /// this in each), and the capture acknowledgement is not withdrawn. For
     /// Codex, removes CVC's entries from the project's hooks file, or with
-    /// --scope user from the user's (which needs no repository).
+    /// --scope user from the user's (which needs no repository); for OpenCode,
+    /// CVC's plugin file, and only CVC's own.
     Uninstall {
         harness: HarnessArg,
         /// Remove the hooks from this place only

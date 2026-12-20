@@ -653,11 +653,12 @@ fn run<A: HarnessAdapter>(
     let root = root.report;
     // Whatever happens to the members, the root is in the store now, so the
     // family is rescued before the outcome is returned.
-    let (family, members, mut failure) = match adapter.family(&located, store) {
-        Ok(read) => (read.family, read.members, None),
+    let (family, members, unread, mut failure) = match adapter.family(&located, store) {
+        Ok(read) => (read.family, read.members, read.unread, None),
         Err(error) => (
             Family::new(A::ID, located.family_root.clone()),
             Vec::new(),
+            false,
             Some(EngineError::Adapter(error)),
         ),
     };
@@ -674,7 +675,9 @@ fn run<A: HarnessAdapter>(
             }
         }
     }
-    let cut_short = root.cut_short || reports.iter().any(|report| report.cut_short);
+    // Members the adapter could not find in time are left unread, as a
+    // record the deadline cut is.
+    let cut_short = root.cut_short || unread || reports.iter().any(|report| report.cut_short);
     let inserted = root.inserted + reports.iter().map(|report| report.inserted).sum::<usize>();
 
     // The rescue is due when this run read a commit, or (on the gated path)
@@ -696,7 +699,7 @@ fn run<A: HarnessAdapter>(
     let left_unread = cut_short || (replays && failure.is_some());
     let rescue_skipped = uncovered || (due && left_unread);
     let rescued = if due && !rescue_skipped {
-        Some(match adapter.undone(store, &family) {
+        Some(match adapter.undone(store, &family, run.options.deadline) {
             Ok(undone) => rescue(&run, A::ID, &family, &commit_bearing, replay, &undone),
             Err(error) => Err(EngineError::Adapter(error)),
         })

@@ -1,0 +1,949 @@
+{
+ "about": "Synthetic OpenCode 1.19.6 subagent sessions: parallel children, a child resumed by a later task call, a child no task part names, a grandchild, a task part naming another family's child, and a child whose parent is gone.",
+ "project": [
+  {
+   "id": "prj_fixture",
+   "worktree": "__WORKTREE__"
+  }
+ ],
+ "session": [
+  {
+   "id": "ses_fixture0000000000000041",
+   "project_id": "prj_fixture",
+   "parent_id": null,
+   "directory": "__WORKTREE__",
+   "title": "Review the module",
+   "version": "1.19.6",
+   "agent": "build",
+   "time_created": 1786000000000,
+   "time_updated": 1786000009000
+  },
+  {
+   "id": "ses_fixture0000000000000042",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000041",
+   "directory": "__WORKTREE__",
+   "title": "Read the module (@explore subagent)",
+   "version": "1.19.6",
+   "agent": "explore",
+   "time_created": 1786000002000,
+   "time_updated": 1786000011000
+  },
+  {
+   "id": "ses_fixture0000000000000043",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000041",
+   "directory": "__WORKTREE__",
+   "title": "Check the tests (@explore subagent)",
+   "version": "1.19.6",
+   "agent": "explore",
+   "time_created": 1786000002001,
+   "time_updated": 1786000011001
+  },
+  {
+   "id": "ses_fixture0000000000000044",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000041",
+   "directory": "__WORKTREE__",
+   "title": "Unreferenced helper (@general subagent)",
+   "version": "1.19.6",
+   "agent": "general",
+   "time_created": 1786000002500,
+   "time_updated": 1786000011500
+  },
+  {
+   "id": "ses_fixture0000000000000045",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000042",
+   "directory": "__WORKTREE__",
+   "title": "Count the lines (@general subagent)",
+   "version": "1.19.6",
+   "agent": "general",
+   "time_created": 1786000004000,
+   "time_updated": 1786000013000
+  },
+  {
+   "id": "ses_fixture0000000000000047",
+   "project_id": "prj_fixture",
+   "parent_id": null,
+   "directory": "__WORKTREE__",
+   "title": "Another root",
+   "version": "1.19.6",
+   "agent": "build",
+   "time_created": 1786000000000,
+   "time_updated": 1786000009000
+  },
+  {
+   "id": "ses_fixture0000000000000046",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000047",
+   "directory": "__WORKTREE__",
+   "title": "Someone else's child (@explore subagent)",
+   "version": "1.19.6",
+   "agent": "explore",
+   "time_created": 1786000001000,
+   "time_updated": 1786000010000
+  },
+  {
+   "id": "ses_fixture0000000000000048",
+   "project_id": "prj_fixture",
+   "parent_id": "ses_fixture0000000000000049",
+   "directory": "__WORKTREE__",
+   "title": "Orphaned child (@explore subagent)",
+   "version": "1.19.6",
+   "agent": "explore",
+   "time_created": 1786000001000,
+   "time_updated": 1786000010000
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_410000001000U",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "build",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_410000002000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_410000001000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000002500
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_410000003000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000003000,
+   "time_updated": 1786000003500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_410000001000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000003000,
+     "completed": 1786000003500
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_410000004000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_410000001000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "build",
+    "agent": "build",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000004000,
+     "completed": 1786000004500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_420000002000U",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000002000
+    },
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_420000003000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000003000,
+   "time_updated": 1786000003500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_420000002000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000003000,
+     "completed": 1786000003500
+    },
+    "finish": "tool-calls"
+   }
+  },
+  {
+   "id": "msg_420000004000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_420000002000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000004000,
+     "completed": 1786000004500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_420000008000U",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000008000,
+   "time_updated": 1786000008000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000008000
+    },
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_420000009000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000009000,
+   "time_updated": 1786000009500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_420000008000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000009000,
+     "completed": 1786000009500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_430000002001U",
+   "session_id": "ses_fixture0000000000000043",
+   "time_created": 1786000002001,
+   "time_updated": 1786000002001,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000002001
+    },
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_430000003001A",
+   "session_id": "ses_fixture0000000000000043",
+   "time_created": 1786000003001,
+   "time_updated": 1786000003501,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_430000002001U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000003001,
+     "completed": 1786000003501
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_440000002500U",
+   "session_id": "ses_fixture0000000000000044",
+   "time_created": 1786000002500,
+   "time_updated": 1786000002500,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000002500
+    },
+    "agent": "general",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_440000003500A",
+   "session_id": "ses_fixture0000000000000044",
+   "time_created": 1786000003500,
+   "time_updated": 1786000004000,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_440000002500U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "general",
+    "agent": "general",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000003500,
+     "completed": 1786000004000
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_450000004000U",
+   "session_id": "ses_fixture0000000000000045",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000004000
+    },
+    "agent": "general",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_450000005000A",
+   "session_id": "ses_fixture0000000000000045",
+   "time_created": 1786000005000,
+   "time_updated": 1786000005500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_450000004000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "general",
+    "agent": "general",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000005000,
+     "completed": 1786000005500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_460000001000U",
+   "session_id": "ses_fixture0000000000000046",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_460000002000A",
+   "session_id": "ses_fixture0000000000000046",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_460000001000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000002500
+    },
+    "finish": "stop"
+   }
+  },
+  {
+   "id": "msg_480000001000U",
+   "session_id": "ses_fixture0000000000000048",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1786000001000
+    },
+    "agent": "explore",
+    "model": {
+     "providerID": "fixture",
+     "modelID": "fixture-model"
+    }
+   }
+  },
+  {
+   "id": "msg_480000002000A",
+   "session_id": "ses_fixture0000000000000048",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002500,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_480000001000U",
+    "modelID": "fixture-model",
+    "providerID": "fixture",
+    "mode": "explore",
+    "agent": "explore",
+    "path": {
+     "cwd": "__WORKTREE__",
+     "root": "__WORKTREE__"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 1,
+     "output": 1,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "time": {
+     "created": 1786000002000,
+     "completed": 1786000002500
+    },
+    "finish": "stop"
+   }
+  }
+ ],
+ "part": [
+  {
+   "id": "prt_410000001000U1",
+   "message_id": "msg_410000001000U",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "type": "text",
+    "text": "Review the module with two reviewers."
+   }
+  },
+  {
+   "id": "prt_410000002000A0",
+   "message_id": "msg_410000002000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "tool",
+    "callID": "call_c1",
+    "tool": "task",
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "Read the module",
+      "prompt": "Read the module and list its functions.",
+      "subagent_type": "explore"
+     },
+     "output": "<task id=\"ses_fixture0000000000000042\" state=\"completed\">done</task>",
+     "title": "Read the module",
+     "metadata": {
+      "sessionId": "ses_fixture0000000000000042",
+      "parentSessionId": "ignored",
+      "model": {
+       "providerID": "fixture",
+       "modelID": "fixture-model"
+      }
+     },
+     "time": {
+      "start": 0,
+      "end": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_410000002000A1",
+   "message_id": "msg_410000002000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "tool",
+    "callID": "call_c2",
+    "tool": "task",
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "Check the tests",
+      "prompt": "Check that the tests pass.",
+      "subagent_type": "explore"
+     },
+     "output": "<task id=\"ses_fixture0000000000000043\" state=\"completed\">done</task>",
+     "title": "Check the tests",
+     "metadata": {
+      "sessionId": "ses_fixture0000000000000043",
+      "parentSessionId": "ignored",
+      "model": {
+       "providerID": "fixture",
+       "modelID": "fixture-model"
+      }
+     },
+     "time": {
+      "start": 0,
+      "end": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_410000002000A2",
+   "message_id": "msg_410000002000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "tool",
+    "callID": "call_other",
+    "tool": "task",
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "Borrowed",
+      "prompt": "Not ours.",
+      "subagent_type": "explore"
+     },
+     "output": "<task id=\"ses_fixture0000000000000046\" state=\"completed\">done</task>",
+     "title": "Borrowed",
+     "metadata": {
+      "sessionId": "ses_fixture0000000000000046",
+      "parentSessionId": "ignored",
+      "model": {
+       "providerID": "fixture",
+       "modelID": "fixture-model"
+      }
+     },
+     "time": {
+      "start": 0,
+      "end": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_410000003000A0",
+   "message_id": "msg_410000003000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000003000,
+   "time_updated": 1786000003000,
+   "data": {
+    "type": "tool",
+    "callID": "call_c1_again",
+    "tool": "task",
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "Count the lines",
+      "prompt": "Also count the lines.",
+      "subagent_type": "explore",
+      "task_id": "ses_fixture0000000000000042"
+     },
+     "output": "<task id=\"ses_fixture0000000000000042\" state=\"completed\">done</task>",
+     "title": "Count the lines",
+     "metadata": {
+      "sessionId": "ses_fixture0000000000000042",
+      "parentSessionId": "ignored",
+      "model": {
+       "providerID": "fixture",
+       "modelID": "fixture-model"
+      }
+     },
+     "time": {
+      "start": 0,
+      "end": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_410000004000A0",
+   "message_id": "msg_410000004000A",
+   "session_id": "ses_fixture0000000000000041",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "type": "text",
+    "text": "Both reviews are in."
+   }
+  },
+  {
+   "id": "prt_420000002000U1",
+   "message_id": "msg_420000002000U",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "text",
+    "text": "Read the module and list its functions."
+   }
+  },
+  {
+   "id": "prt_420000003000A0",
+   "message_id": "msg_420000003000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000003000,
+   "time_updated": 1786000003000,
+   "data": {
+    "type": "tool",
+    "callID": "call_g",
+    "tool": "task",
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "Count the lines",
+      "prompt": "Count the lines of the module.",
+      "subagent_type": "general"
+     },
+     "output": "<task id=\"ses_fixture0000000000000045\" state=\"completed\">done</task>",
+     "title": "Count the lines",
+     "metadata": {
+      "sessionId": "ses_fixture0000000000000045",
+      "parentSessionId": "ignored",
+      "model": {
+       "providerID": "fixture",
+       "modelID": "fixture-model"
+      }
+     },
+     "time": {
+      "start": 0,
+      "end": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_420000004000A0",
+   "message_id": "msg_420000004000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "type": "text",
+    "text": "It has two functions."
+   }
+  },
+  {
+   "id": "prt_420000008000U1",
+   "message_id": "msg_420000008000U",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000008000,
+   "time_updated": 1786000008000,
+   "data": {
+    "type": "text",
+    "text": "Also count the lines."
+   }
+  },
+  {
+   "id": "prt_420000009000A0",
+   "message_id": "msg_420000009000A",
+   "session_id": "ses_fixture0000000000000042",
+   "time_created": 1786000009000,
+   "time_updated": 1786000009000,
+   "data": {
+    "type": "text",
+    "text": "Forty lines."
+   }
+  },
+  {
+   "id": "prt_430000002001U1",
+   "message_id": "msg_430000002001U",
+   "session_id": "ses_fixture0000000000000043",
+   "time_created": 1786000002001,
+   "time_updated": 1786000002001,
+   "data": {
+    "type": "text",
+    "text": "Check that the tests pass."
+   }
+  },
+  {
+   "id": "prt_430000003001A0",
+   "message_id": "msg_430000003001A",
+   "session_id": "ses_fixture0000000000000043",
+   "time_created": 1786000003001,
+   "time_updated": 1786000003001,
+   "data": {
+    "type": "text",
+    "text": "The tests pass."
+   }
+  },
+  {
+   "id": "prt_440000002500U1",
+   "message_id": "msg_440000002500U",
+   "session_id": "ses_fixture0000000000000044",
+   "time_created": 1786000002500,
+   "time_updated": 1786000002500,
+   "data": {
+    "type": "text",
+    "text": "Help with the review."
+   }
+  },
+  {
+   "id": "prt_440000003500A0",
+   "message_id": "msg_440000003500A",
+   "session_id": "ses_fixture0000000000000044",
+   "time_created": 1786000003500,
+   "time_updated": 1786000003500,
+   "data": {
+    "type": "text",
+    "text": "Helped."
+   }
+  },
+  {
+   "id": "prt_450000004000U1",
+   "message_id": "msg_450000004000U",
+   "session_id": "ses_fixture0000000000000045",
+   "time_created": 1786000004000,
+   "time_updated": 1786000004000,
+   "data": {
+    "type": "text",
+    "text": "Count the lines of the module."
+   }
+  },
+  {
+   "id": "prt_450000005000A0",
+   "message_id": "msg_450000005000A",
+   "session_id": "ses_fixture0000000000000045",
+   "time_created": 1786000005000,
+   "time_updated": 1786000005000,
+   "data": {
+    "type": "text",
+    "text": "Forty."
+   }
+  },
+  {
+   "id": "prt_460000001000U1",
+   "message_id": "msg_460000001000U",
+   "session_id": "ses_fixture0000000000000046",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "type": "text",
+    "text": "Not ours."
+   }
+  },
+  {
+   "id": "prt_460000002000A0",
+   "message_id": "msg_460000002000A",
+   "session_id": "ses_fixture0000000000000046",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "text",
+    "text": "Another family's work."
+   }
+  },
+  {
+   "id": "prt_480000001000U1",
+   "message_id": "msg_480000001000U",
+   "session_id": "ses_fixture0000000000000048",
+   "time_created": 1786000001000,
+   "time_updated": 1786000001000,
+   "data": {
+    "type": "text",
+    "text": "Left behind."
+   }
+  },
+  {
+   "id": "prt_480000002000A0",
+   "message_id": "msg_480000002000A",
+   "session_id": "ses_fixture0000000000000048",
+   "time_created": 1786000002000,
+   "time_updated": 1786000002000,
+   "data": {
+    "type": "text",
+    "text": "Orphaned work."
+   }
+  }
+ ]
+}

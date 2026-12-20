@@ -163,9 +163,9 @@ pub enum SourcePosition {
     Byte(u64),
     /// A record ordinal (Codex's paginated rollouts).
     Ordinal(u64),
-    /// A SQLite row, by its `(time_updated, id)` watermark (OpenCode 1.x).
+    /// A SQLite row, by its `(time_created, id)` place (OpenCode 1.x).
     Row { time_ms: i64, id: String },
-    /// A sequence number (OpenCode 2.x).
+    /// A sequence number (OpenCode 2.x `session_message.seq`).
     Seq(u64),
     /// A spool row (Cursor).
     Spool(u64),

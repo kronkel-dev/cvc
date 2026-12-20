@@ -5,6 +5,7 @@ pub mod db;
 pub mod git;
 pub mod harness;
 pub mod models;
+pub mod opencode;
 pub mod privacy;
 pub mod reasoning;
 pub mod repository;
