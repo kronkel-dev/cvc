@@ -157,6 +157,28 @@ struct Columns {
     fork: bool,
 }
 
+/// What a family check reads of a session row: its id, parent, creation
+/// time and directory, and nothing else of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub time_created: i64,
+    pub directory: String,
+}
+
+impl Link {
+    /// The same fields of a row already read whole.
+    pub fn of(session: &Session) -> Self {
+        Self {
+            id: session.id.clone(),
+            parent_id: session.parent_id.clone(),
+            time_created: session.time_created,
+            directory: session.directory.clone(),
+        }
+    }
+}
+
 /// An open database.
 pub struct Store {
     connection: Connection,
@@ -296,6 +318,41 @@ impl Store {
         })
     }
 
+    /// The fields of `id`'s row that a family check needs ([`Link`]), from
+    /// the same layout [`Self::session`] reads, and no others.
+    pub fn link(&self, id: &str) -> Result<Option<Link>, StoreError> {
+        let mut found: Option<(Link, i64)> = None;
+        for layout in self.layouts() {
+            let sql = match layout {
+                Layout::V1 => "SELECT id, parent_id, time_created, directory, time_updated FROM session WHERE id = ?1",
+                Layout::V2 => "SELECT id, parent_id, time_created, directory, time_updated FROM session_v2 WHERE id = ?1",
+            };
+            let row = self
+                .connection
+                .query_row(sql, params![id], |row| {
+                    Ok((
+                        Link {
+                            id: row.get(0)?,
+                            parent_id: row.get(1)?,
+                            time_created: row.get(2)?,
+                            directory: row.get(3)?,
+                        },
+                        row.get::<_, i64>(4)?,
+                    ))
+                })
+                .optional()
+                .map_err(|error| StoreError::query(layout, error))?;
+            // Layouts come newest first: a 1.x row wins only when it was
+            // updated later.
+            if let Some((link, updated)) = row {
+                if found.as_ref().is_none_or(|(_, held)| updated > *held) {
+                    found = Some((link, updated));
+                }
+            }
+        }
+        Ok(found.map(|(link, _)| link))
+    }
+
     fn session_in(&self, layout: Layout, id: &str) -> Result<Option<Session>, StoreError> {
         let (table, columns) = match layout {
             Layout::V1 => ("session", self.v1),
@@ -374,7 +431,7 @@ impl Store {
     /// The sessions whose row names `parent` as their parent, oldest first,
     /// from every layout present (a child may not be copied into the 2.x
     /// tables yet when its parent is), each once.
-    pub fn children(&self, parent: &Session) -> Result<Vec<String>, StoreError> {
+    pub fn children(&self, parent: &str) -> Result<Vec<String>, StoreError> {
         let mut found: std::collections::BTreeMap<String, i64> = Default::default();
         for layout in self.layouts() {
             let sql = match layout {
@@ -386,7 +443,7 @@ impl Store {
                 .prepare(sql)
                 .map_err(|error| StoreError::query(layout, error))?;
             let rows = statement
-                .query_map(params![parent.id, MAX_CHILDREN as i64], |row| {
+                .query_map(params![parent, MAX_CHILDREN as i64], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
                 })
                 .map_err(|error| StoreError::query(layout, error))?;
