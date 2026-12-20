@@ -866,7 +866,12 @@ mod tests {
         let harnesses: Vec<HarnessId> = read.unreadable.iter().map(|(h, _)| *h).collect();
         assert_eq!(
             harnesses,
-            vec![HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::OpenCode]
+            vec![
+                HarnessId::ClaudeCode,
+                HarnessId::Codex,
+                HarnessId::OpenCode,
+                HarnessId::Antigravity
+            ]
         );
         let words = backlog_unreadable_words(HarnessId::ClaudeCode, "bad\u{1b}[2J\nsecond line");
         assert_eq!(

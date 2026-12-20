@@ -87,18 +87,9 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
     }
     if !is_null_oid(previous) {
         // A branch switch: the branch now checked out may un-ignore the
-        // Codex project hooks file, which holds the path of `cvc`.
-        let outcome = env::current_dir()
-            .context("Failed to get current directory")
-            .and_then(|cwd| recheck_codex_hooks_file(&cwd));
-        match outcome {
-            Ok(Some(line)) => eprintln!("{line}"),
-            Ok(None) => {}
-            Err(error) => eprintln!(
-                "CVC: post-checkout: {}",
-                warning_text(&format!("{error:#}"))
-            ),
-        }
+        // Codex or Antigravity project hooks file, which holds the path of
+        // `cvc`.
+        recheck_project_hooks_files();
         return Ok(());
     }
     let outcome = env::current_dir()
@@ -137,20 +128,148 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
             warning_text(&format!("{error:#}"))
         ),
     }
-    // Leaving an unborn branch looks the same to Git as a new worktree, and
-    // the branch now checked out may un-ignore the Codex hooks file too.
     let outcome = env::current_dir()
         .context("Failed to get current directory")
-        .and_then(|cwd| recheck_codex_hooks_file(&cwd));
+        .and_then(|cwd| propagate_antigravity_harness(&cwd));
     match outcome {
-        Ok(Some(line)) => eprintln!("{line}"),
-        Ok(None) => {}
+        Ok(Propagation::Nothing) => {}
+        Ok(Propagation::Installed) => println!(
+            "CVC: installed the Antigravity capture hook in this worktree ({}); Antigravity runs it once you trust this folder",
+            cvc_core::antigravity::hooks::PROJECT_HOOKS_RELATIVE_PATH
+        ),
+        Ok(Propagation::Declined(reason)) => eprintln!(
+            "CVC: Antigravity hook not installed in this worktree: {}",
+            warning_text(&reason)
+        ),
         Err(error) => eprintln!(
             "CVC: post-checkout: {}",
             warning_text(&format!("{error:#}"))
         ),
     }
+    // Leaving an unborn branch looks the same to Git as a new worktree, and
+    // the branch now checked out may un-ignore the hooks files too.
+    recheck_project_hooks_files();
     Ok(())
+}
+
+/// After a checkout, the Codex and Antigravity project hooks files of the
+/// current checkout checked against the branch now checked out, each
+/// outcome on one line.
+fn recheck_project_hooks_files() {
+    for recheck in [recheck_codex_hooks_file, recheck_antigravity_hooks_file] {
+        let outcome = env::current_dir()
+            .context("Failed to get current directory")
+            .and_then(|cwd| recheck(&cwd));
+        match outcome {
+            Ok(Some(line)) => eprintln!("{line}"),
+            Ok(None) => {}
+            Err(error) => eprintln!(
+                "CVC: post-checkout: {}",
+                warning_text(&format!("{error:#}"))
+            ),
+        }
+    }
+}
+
+/// [`recheck_codex_hooks_file`] for Antigravity's `.agents/hooks.json`
+/// ([`cvc_core::antigravity::hooks::recheck_after_checkout`]).
+fn recheck_antigravity_hooks_file(cwd: &Path) -> Result<Option<String>> {
+    use cvc_core::antigravity::hooks::{
+        recheck_after_checkout, Recheck, PROJECT_HOOKS_RELATIVE_PATH as FILE,
+    };
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(root) = layout.worktree_root() else {
+        return Ok(None);
+    };
+    if !layout.cvc_dir().is_dir() {
+        return Ok(None);
+    }
+    let why = |unknown: bool| {
+        if unknown {
+            "Git could not say whether it ignores the file on this branch"
+        } else {
+            "Git does not ignore the file on this branch"
+        }
+    };
+    Ok(match recheck_after_checkout(root)? {
+        Recheck::Nothing => None,
+        Recheck::Tracked => Some(format!(
+            "CVC: warning: Git tracks {FILE} on this branch and it holds CVC's machine-specific Antigravity hook path; CVC left it as it is"
+        )),
+        Recheck::RemovedFile { ignore_unknown } => Some(format!(
+            "CVC: removed {FILE} from this worktree: {}, and it held only CVC's Antigravity hook with a machine-specific path (run \"cvc harness install antigravity\" on a branch that ignores it to restore it)",
+            why(ignore_unknown)
+        )),
+        Recheck::RemovedHook { ignore_unknown } => Some(format!(
+            "CVC: removed CVC's Antigravity hook from {FILE} in this worktree: {}; your own hooks in it stay",
+            why(ignore_unknown)
+        )),
+        Recheck::Unreadable {
+            reason,
+            ignore_unknown,
+        } => Some(format!(
+            "CVC: warning: could not check {FILE} in this worktree for CVC's machine-specific Antigravity hook path ({}), and {}; check it before you commit",
+            warning_text(&reason).replace('\n', " "),
+            why(ignore_unknown)
+        )),
+    })
+}
+
+/// Installs CVC's Antigravity project hook into the new linked worktree at
+/// `cwd` when the repository's Antigravity record asks for it (a project
+/// install): Antigravity loads a worktree's own `.agents/hooks.json` only.
+/// The same rules as for Codex: the record's checks, the acknowledgement
+/// covering Antigravity, and create-only, where Git is known to ignore the
+/// file.
+fn propagate_antigravity_harness(cwd: &Path) -> Result<Propagation> {
+    use cvc_core::antigravity::hooks;
+    let layout = match RepositoryLayout::discover(cwd) {
+        Ok(layout) => layout,
+        Err(RepositoryLayoutError::NotRepository) => return Ok(Propagation::Nothing),
+        Err(error) => return Err(error.into()),
+    };
+    if matches!(
+        layout.worktree_root(),
+        Err(RepositoryLayoutError::BareRepository)
+    ) || !layout.cvc_dir().is_dir()
+        || !layout.is_linked_worktree()
+    {
+        return Ok(Propagation::Nothing);
+    }
+    let binary = match cvc_core::harness::record::read_record(&layout, HarnessId::Antigravity) {
+        Ok(Some(binary)) => binary,
+        Ok(None) => return Ok(Propagation::Nothing),
+        Err(error) => return Ok(Propagation::Declined(format!("{error:#}"))),
+    };
+    let command = match hooks::hook_command(&binary) {
+        Ok(command) => command,
+        Err(error) => {
+            return Ok(Propagation::Declined(format!(
+                "{error:#}; run `cvc harness install antigravity` here"
+            )))
+        }
+    };
+    if !privacy::capture_covers(layout.repository(), HarnessId::Antigravity.channel())? {
+        return Ok(Propagation::Declined(
+            "local capture is not acknowledged for Antigravity in this repository".into(),
+        ));
+    }
+    if let Ok(root) = layout.worktree_root() {
+        if hooks::installed(&hooks::checkout_file(root)) {
+            return Ok(Propagation::Nothing);
+        }
+    }
+    match hooks::create_in_worktree(&layout, &command) {
+        Ok(()) => Ok(Propagation::Installed),
+        Err(error) if error.is::<hooks::CreateRefused>() => {
+            Ok(Propagation::Declined(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// After a branch switch in the checkout at `cwd`: the one line to print
@@ -648,7 +767,8 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
 /// ingest: only for a commit made from an agent's session, recognised by the
 /// marker each agent sets for the commands it runs (Claude Code
 /// `CLAUDECODE=1`, Codex `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`,
-/// Cursor `CURSOR_AGENT=1`), which Git's hooks inherit (`markers`), and then
+/// Cursor `CURSOR_AGENT=1`, Antigravity `ANTIGRAVITY_AGENT=1`), which Git's
+/// hooks inherit (`markers`), and then
 /// only where that agent may be recorded here: the capture acknowledgement
 /// covers its channel (`covers`; coverage that cannot be read counts as
 /// none), or, for Claude Code, this checkout's own harness is installed

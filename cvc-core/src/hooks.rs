@@ -42,28 +42,33 @@ pub struct HookInstallOutcome {
 /// The managed `post-checkout` hook, appended to (or written as) the hook file.
 ///
 /// It exists to propagate the harnesses whose hooks live in each checkout
-/// (Claude Code, and Codex's project hooks) into a new worktree, so it
+/// (Claude Code, and Codex's and Antigravity's project hooks) into a new
+/// worktree, so it
 /// stays out of the way of every other checkout: Git runs `post-checkout` as
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
 /// is relevant. The `case` filters on exactly that without starting `cvc`, so
 /// file checkouts, and `git checkout`/`git switch` in a checkout without a
-/// `.codex/hooks.json`, pay for a shell pattern match and nothing else. The
+/// `.codex/hooks.json` or `.agents/hooks.json`, pay for a shell pattern match
+/// and nothing else. The
 /// binary it runs narrows this further: it acts only inside a linked
 /// worktree.
 ///
 /// The one other case is a branch switch (a real previous ref, flag 1) in a
-/// checkout that has a `.codex/hooks.json`: the branch now checked out may
-/// have a `.gitignore` that un-ignores it, and CVC's entries in it hold the
-/// machine-specific path of `cvc`. The block then runs only the binary of
-/// the Codex record, which removes CVC's entries if Git no longer ignores the
-/// file ([`crate::codex::hooks::recheck_after_checkout`]); a record or binary
-/// it cannot use there is reported on one line.
+/// checkout that has a `.codex/hooks.json` or an `.agents/hooks.json`: the
+/// branch now checked out may have a `.gitignore` that un-ignores it, and
+/// CVC's entries in it hold the machine-specific path of `cvc`. The block
+/// then runs only the binary of the record of each harness whose file is
+/// there, which removes CVC's entries if Git no longer ignores the file
+/// ([`crate::codex::hooks::recheck_after_checkout`],
+/// [`crate::antigravity::hooks::recheck_after_checkout`]); a record or
+/// binary it cannot use there is reported on one line.
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
-/// [`crate::claude_code::harness_record`]) and in `codex.path`, each record
-/// on its own, so that a record naming an older cvc, which knows no Codex,
+/// [`crate::claude_code::harness_record`]), in `codex.path` and in
+/// `antigravity.path`, each record on its own, so that a record naming an
+/// older cvc, which knows no Codex or Antigravity,
 /// does not keep the other from running; a binary both name runs once. Each
 /// binary installs every harness it knows whose record is there, and
 /// creates only what is not there yet. Nothing else runs:
@@ -106,11 +111,11 @@ macro_rules! post_checkout_block {
     ($absolute:literal) => {
         concat!(
             r#"
-# CVC Hook: post-checkout begin (v3)
+# CVC Hook: post-checkout begin (v4)
 cvc_status=$?
 cvc_mode=
 case "${3:-}:${1:-}" in
-1:*[!0]*) [ ! -f .codex/hooks.json ] || cvc_mode=switch ;;
+1:*[!0]*) if [ -f .codex/hooks.json ] || [ -f .agents/hooks.json ]; then cvc_mode=switch; fi ;;
 1:) ;;
 1:*) cvc_mode=new ;;
 esac
@@ -119,14 +124,15 @@ if [ -n "$cvc_mode" ]; then
     cvc_dir="$cvc_common/cvc/harness"
     cvc_stop=
     cvc_ran=
-    for cvc_harness in claude-code codex; do
+    for cvc_harness in claude-code codex antigravity; do
         [ -z "$cvc_stop" ] || break
-        # After a branch switch only Codex's file is checked.
-        [ "$cvc_mode" = new ] || [ "$cvc_harness" = codex ] || continue
         case "$cvc_harness" in
-        claude-code) cvc_agent='Claude Code' ;;
-        *) cvc_agent=Codex ;;
+        claude-code) cvc_agent='Claude Code' cvc_file= ;;
+        codex) cvc_agent=Codex cvc_file=.codex/hooks.json ;;
+        *) cvc_agent=Antigravity cvc_file=.agents/hooks.json ;;
         esac
+        # After a branch switch only a hooks file that is there is checked.
+        [ "$cvc_mode" = new ] || { [ -n "$cvc_file" ] && [ -f "$cvc_file" ]; } || continue
         cvc_record="$cvc_dir/$cvc_harness.path"
         cvc_bin=
         cvc_more=
@@ -179,7 +185,7 @@ if [ -n "$cvc_mode" ]; then
         *[[:cntrl:]]*) cvc_show_bin='(a path with control characters)' ;;
         esac
         if [ -n "$cvc_problem" ] && [ "$cvc_mode" = switch ]; then
-            printf 'CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see "cvc harness status codex"\n' >&2 || :
+            printf 'CVC: %s was not checked against this branch: the %s harness record or the cvc it names is unusable; see "cvc harness status %s"\n' "$cvc_file" "$cvc_agent" "$cvc_harness" >&2 || :
         else
             case "$cvc_problem" in
             record)
@@ -204,7 +210,7 @@ fi
 
 /// The version of the managed `post-checkout` block this build writes, which
 /// [`POST_CHECKOUT_HOOK`]'s begin line says (tied by a test).
-pub const POST_CHECKOUT_VERSION: u32 = 3;
+pub const POST_CHECKOUT_VERSION: u32 = 4;
 
 #[cfg(windows)]
 pub const POST_CHECKOUT_HOOK: &str = post_checkout_block!(r"/*|[A-Za-z]:/*|[A-Za-z]:\\*");

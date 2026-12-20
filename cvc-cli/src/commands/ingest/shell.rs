@@ -66,6 +66,12 @@
 //!    is making progress, and the next event catches up from the cursor. A
 //!    run the deadline stopped between batches exits 0 too, and the next
 //!    event goes on from the cursors.
+//!
+//! For an agent that waits for each hook to finish (Antigravity, whose
+//! adapter gives a [`HookCaller::detached_payload`]), step 9 is not run in
+//! the hook: [`DetachCapture`] starts the same command again, detached, with
+//! that allow-listed payload, and returns. That run decides everything again
+//! and ingests.
 use super::{explain, load_policy};
 use anyhow::{anyhow, bail, Context, Result};
 use cvc_core::db::CvcStore;
@@ -132,17 +138,94 @@ impl AdapterVisitor for Hook {
     type Output = Result<()>;
 
     fn visit<A: HarnessAdapter>(self, adapter: &A) -> Result<()> {
-        run_hook_with(
-            adapter,
-            A::ID,
-            &EngineCapture,
-            HookIo {
-                stdin: &mut io::stdin().lock(),
-                stdout: &mut io::stdout(),
-            },
-            &ProcessEnv,
-            self.started,
-        )
+        // A run this hook started detached ingests itself; the hook of an
+        // agent that waits for its hooks starts one and returns.
+        let detached = env::var_os(DETACHED_ENV).is_some_and(|value| value == "1");
+        let io = HookIo {
+            stdin: &mut io::stdin().lock(),
+            stdout: &mut io::stdout(),
+        };
+        if detached {
+            run_hook_with(
+                adapter,
+                A::ID,
+                &EngineCapture,
+                io,
+                &ProcessEnv,
+                self.started,
+            )
+        } else {
+            run_hook_with(
+                adapter,
+                A::ID,
+                &DetachCapture,
+                io,
+                &ProcessEnv,
+                self.started,
+            )
+        }
+    }
+}
+
+/// Set, to `1`, in the environment of an ingest a hook started detached
+/// ([`DetachCapture`]): that run ingests in its own process. Only a mode:
+/// the run makes every decision a hook makes, consent included, again.
+pub(crate) const DETACHED_ENV: &str = "CVC_HOOK_DETACHED";
+
+/// For an adapter that gives a payload for a detached run
+/// ([`HookCaller::detached_payload`], an agent that waits for its hooks):
+/// once the run has decided to record (the repository, the payload and the
+/// consent check all passed), it starts `cvc ingest <harness> --hook` again
+/// in a process of its own, with that payload on stdin, nothing on stdout or
+/// stderr, and its own process group (so that the agent's timeout, which
+/// ends the hook's group, does not end it), and returns without waiting.
+/// Any other adapter's run ingests itself ([`EngineCapture`]).
+pub(crate) struct DetachCapture;
+
+impl<A: HarnessAdapter> Capture<A> for DetachCapture {
+    fn capture(&self, adapter: &A, run: CaptureRun<'_>) -> Result<Captured> {
+        let Some(payload) = adapter.detached_payload(run.request) else {
+            return EngineCapture.capture(adapter, run);
+        };
+        // The record is screened here too, so that a payload naming
+        // something that is not the agent's record starts nothing.
+        if let Admission::PassOver = adapter.admit_hook(run.request, run.layout, run.foreign_env)? {
+            return Ok(Captured::PassedOver);
+        }
+        drop(run.grant);
+        let binary = env::current_exe().context("cannot tell which cvc is running")?;
+        let directory = run
+            .layout
+            .worktree_root()
+            .map(Path::to_path_buf)
+            .context("the repository has no working tree")?;
+        let mut command = std::process::Command::new(binary);
+        command
+            .args(["ingest", run.harness.name(), "--hook"])
+            .env(DETACHED_ENV, "1")
+            .current_dir(directory)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        }
+        let mut child = command
+            .spawn()
+            .context("could not start the detached ingest")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(Value::Object(payload).to_string().as_bytes());
+        }
+        Ok(Captured::Recorded)
     }
 }
 

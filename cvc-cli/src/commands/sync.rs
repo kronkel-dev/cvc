@@ -92,7 +92,7 @@ fn capturable_channels() -> Vec<PassiveChannel> {
 /// VS Code extension, the Claude Code and Codex hooks and the OpenCode
 /// plugin, the channels this build can capture through, and must be reworded
 /// when a channel is added.
-const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, and so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`).";
+const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), and so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`).";
 
 /// What `cvc privacy acknowledge-capture` shows before its phrase: what each
 /// of `channels` reads and records, and what the acknowledgement covers.
@@ -2286,6 +2286,7 @@ mod capture_notice_tests {
                 PassiveChannel::Harness(HarnessId::ClaudeCode),
                 PassiveChannel::Harness(HarnessId::Codex),
                 PassiveChannel::Harness(HarnessId::OpenCode),
+                PassiveChannel::Harness(HarnessId::Antigravity),
             ]
         );
         assert!(channels.iter().all(|channel| channel.notice().is_some()));
@@ -2305,11 +2306,12 @@ mod capture_notice_tests {
         assert_eq!(
             capture_notice(&channels),
             format!(
-                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\n  {}\n  {}\nThis acknowledgement covers VS Code, Claude Code, Codex and OpenCode, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, and so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`).",
+                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\n  {}\n  {}\n  {}\nThis acknowledgement covers VS Code, Claude Code, Codex, OpenCode and Antigravity, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), and so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`).",
                 PassiveChannel::Vscode.notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::ClaudeCode).notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::Codex).notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::OpenCode).notice().unwrap(),
+                PassiveChannel::Harness(HarnessId::Antigravity).notice().unwrap(),
             )
         );
     }

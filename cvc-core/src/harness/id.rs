@@ -175,10 +175,9 @@ impl HarnessId {
             HarnessId::OpenCode => Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
             // Seen in the Cursor 3.29 application bundle; not documented.
             HarnessId::Cursor => Some(CommitMarker::Flag("CURSOR_AGENT")),
-            // TODO(#203): `ANTIGRAVITY_AGENT=1` is unconfirmed (literals in
-            // the shipped language server, never observed at runtime). Add
-            // the row once the spike confirms the variable and its value.
-            HarnessId::Antigravity => None,
+            // Every shell Antigravity's agent runs, sandboxed or not, and
+            // the Git hooks its commands run (#203, Antigravity CLI 1.6.1).
+            HarnessId::Antigravity => Some(CommitMarker::Flag("ANTIGRAVITY_AGENT")),
         }
     }
 
@@ -473,7 +472,10 @@ impl PassiveChannel {
             PassiveChannel::Harness(HarnessId::OpenCode) => Some(
                 "OpenCode: CVC's OpenCode plugin, and `cvc ingest opencode`, read OpenCode's own database (opencode.db, read-only, only its session, message and part tables), and record each response of each OpenCode session started in this repository, with its child (subagent) sessions: prompts, subagents' tasks, the tool output OpenCode recorded (file contents, command output), responses, the reasoning the database holds, tool calls with their arguments and the paths they touched. Of every other session only its id and start directory are read, to tell where it started (and, of the child sessions of a session recorded here, their ids and creation times). OpenCode's account, credential, share and permission tables, its auth.json and its other files are never opened, and encrypted reasoning, signatures and attachment data are not stored. A session is recorded whole, including its work in other folders and repositories.",
             ),
-            PassiveChannel::Harness(HarnessId::Cursor | HarnessId::Antigravity) => None,
+            PassiveChannel::Harness(HarnessId::Antigravity) => Some(
+                "Antigravity: CVC's hook, and `cvc ingest antigravity`, read the transcript of each Antigravity conversation started in this repository (transcript_full.jsonl, or transcript.jsonl, in Antigravity's brain directory), and record each response: prompts, the tool output Antigravity recorded (file contents, command output), responses, the reasoning the transcript exposes, tool calls with their arguments and the paths they touched. To find this repository's conversations, a scan also reads, from Antigravity's conversation index, each conversation's id, workspaces and parent. The context Antigravity adds to prompts and the environment values of credential-named variables are not stored, and Antigravity's settings, credential, log and conversation database files are never opened. A conversation is recorded whole, including its work in other folders and repositories.",
+            ),
+            PassiveChannel::Harness(HarnessId::Cursor) => None,
         }
     }
 }
@@ -503,8 +505,10 @@ mod tests {
                 Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
             ),
             (HarnessId::Cursor, Some(CommitMarker::Flag("CURSOR_AGENT"))),
-            // Unconfirmed until #203.
-            (HarnessId::Antigravity, None),
+            (
+                HarnessId::Antigravity,
+                Some(CommitMarker::Flag("ANTIGRAVITY_AGENT")),
+            ),
         ];
         assert_eq!(pinned.len(), HarnessId::ALL.len());
         for (harness, marker) in pinned {
@@ -516,7 +520,8 @@ mod tests {
                 "CLAUDECODE",
                 "CODEX_THREAD_ID",
                 "OPENCODE_SESSION_ID",
-                "CURSOR_AGENT"
+                "CURSOR_AGENT",
+                "ANTIGRAVITY_AGENT"
             ]
         );
     }
@@ -534,6 +539,10 @@ mod tests {
                 vec![HarnessId::OpenCode],
             ),
             (vec![("CURSOR_AGENT", "1")], vec![HarnessId::Cursor]),
+            (
+                vec![("ANTIGRAVITY_AGENT", "1")],
+                vec![HarnessId::Antigravity],
+            ),
         ] {
             assert_eq!(HarnessId::commit_markers_in(env(&pairs)), expected);
         }
@@ -555,15 +564,16 @@ mod tests {
             vec![("OPENCODE_SESSION_ID", "")],
             // Variables that are not markers: OpenCode 1.x's process-wide
             // flags (its embedded terminal inherits them), Codex's root
-            // session and per-call ids, Cursor's ids, and Antigravity's
-            // unconfirmed flag.
+            // session and per-call ids, Cursor's ids, and Antigravity's ids
+            // (a hook process has its conversation id and no agent flag).
             vec![("OPENCODE", "1"), ("AGENT", "1"), ("AI_AGENT", "opencode")],
             vec![("CODEX_SESSION_ID", "s"), ("CODEX_TOOL_CALL_ID", "c")],
             vec![("CURSOR_CONVERSATION_ID", "c"), ("CURSOR_REQUEST_ID", "r")],
             vec![
-                ("ANTIGRAVITY_AGENT", "1"),
                 ("ANTIGRAVITY_CONVERSATION_ID", "c"),
+                ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "r"),
             ],
+            vec![("ANTIGRAVITY_AGENT", "0")],
         ] {
             assert_eq!(
                 HarnessId::commit_markers_in(env(&pairs)),
@@ -771,6 +781,7 @@ mod tests {
                 PassiveChannel::Harness(HarnessId::ClaudeCode),
                 PassiveChannel::Harness(HarnessId::Codex),
                 PassiveChannel::Harness(HarnessId::OpenCode),
+                PassiveChannel::Harness(HarnessId::Antigravity),
             ]
         );
         for channel in noticed {
