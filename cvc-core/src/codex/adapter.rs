@@ -35,7 +35,7 @@ use crate::harness::adapter::{
     UninstallOutcome,
 };
 use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, PlanInput};
-use crate::harness::cursor::JsonlCursor;
+use crate::harness::cursor::{CursorCodec, JsonlCursor};
 use crate::harness::drift::DriftRule;
 use crate::harness::family::Family;
 use crate::harness::HarnessId;
@@ -689,6 +689,16 @@ impl RecordSource for Adapter {
 
     /// The root's recorded subagents, recursively; the children Codex's
     /// index records for it; and the child a `SubagentStop` named.
+    /// Undone responses are never linked: the spans a revert undid, from
+    /// the family's cursors.
+    fn undone(
+        &self,
+        store: &CvcStore,
+        family: &Family,
+    ) -> Result<Vec<crate::harness::family::UndoneSpan>, CodexIngestError> {
+        Ok(undone_spans(store, family)?)
+    }
+
     fn family(
         &self,
         root: &Located<Source>,
@@ -781,6 +791,31 @@ impl RecordSource for Adapter {
         }
         Ok(FamilyRead { family, members })
     }
+}
+
+/// The spans in which `family`'s threads had responses undone by a revert,
+/// from their stored cursors.
+fn undone_spans(
+    store: &CvcStore,
+    family: &Family,
+) -> Result<Vec<crate::harness::family::UndoneSpan>, DbError> {
+    let mut spans = Vec::new();
+    for conversation_id in std::iter::once(family.root()).chain(family.members()) {
+        let Some(stored) = store.harness_cursor(HarnessId::Codex, conversation_id)? else {
+            continue;
+        };
+        let Ok(cursor) = JsonlCursor::decode_stored(&stored) else {
+            continue;
+        };
+        for (from, to) in reader::undone_spans_of(&cursor) {
+            spans.push(crate::harness::family::UndoneSpan {
+                conversation_id: conversation_id.to_owned(),
+                from,
+                to,
+            });
+        }
+    }
+    Ok(spans)
 }
 
 impl Planner for Adapter {
