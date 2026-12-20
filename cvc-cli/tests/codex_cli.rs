@@ -560,3 +560,35 @@ fn a_project_install_where_the_main_checkout_is_bare_fails_cleanly() {
     assert!(!worktree.join(".codex").exists());
     assert!(!bare.join(".codex").exists());
 }
+
+/// A scan that finds nothing says so, instead of printing nothing.
+#[test]
+fn a_scan_that_finds_nothing_says_so() {
+    let fixture = acknowledged();
+    let printed = fixture.cvc_ok(&["ingest", "codex", "--scan"]);
+    assert_eq!(
+        printed.trim(),
+        "CVC: no Codex session of this repository was found to record."
+    );
+}
+
+/// `cvc log` lists thoughts by time, newest first, not by id.
+#[test]
+fn the_log_is_in_time_order() {
+    let fixture = acknowledged();
+    const SPAWN_ROOT: &str = "00000000-0000-7000-8000-00000000c020";
+    const SPAWN_CHILD: &str = "00000000-0000-7000-8000-00000000c021";
+    rollout(&fixture, "v0.177.4/spawn-child.jsonl", SPAWN_CHILD);
+    let root = rollout(&fixture, "v0.177.4/spawn-root.jsonl", SPAWN_ROOT);
+    fixture.cvc_ok(&["ingest", "codex", "--transcript", root.to_str().unwrap()]);
+    assert!(thoughts(&fixture) >= 5);
+    let log = fixture.cvc_ok(&["log"]);
+    let times: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("Time: "))
+        .collect();
+    assert_eq!(times.len() as i64, thoughts(&fixture), "{log}");
+    let mut sorted = times.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(times, sorted, "{log}");
+}

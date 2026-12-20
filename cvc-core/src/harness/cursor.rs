@@ -83,7 +83,8 @@ pub trait CursorCodec: Clone + Sized {
     fn decode(version: u32, epoch: u64, state: &serde_json::Value) -> Result<Self, CursorError>;
     /// How `self` compares with `previous` (same key).
     fn progress(&self, previous: &Self) -> Progress;
-    /// The position in words, for reports: `byte 123`, `ordinal 88`.
+    /// The position in words, for reports: `byte 123`, `ordinal 88 (byte
+    /// 4096)`. Each figure names its unit.
     fn describe(&self) -> String;
     /// The epoch the cursor is in. Kinds without epochs are always in 0.
     fn epoch(&self) -> u64 {
@@ -307,7 +308,7 @@ impl CursorCodec for JsonlCursor {
 
     fn describe(&self) -> String {
         match self.last_ordinal {
-            Some(ordinal) => format!("ordinal {ordinal}"),
+            Some(ordinal) => format!("ordinal {ordinal} (byte {})", self.byte_offset),
             None => format!("byte {}", self.byte_offset),
         }
     }

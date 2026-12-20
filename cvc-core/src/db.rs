@@ -4602,8 +4602,11 @@ impl CvcStore {
         Ok(summaries)
     }
 
+    /// Every interaction's id, newest first (`cvc log`'s order), ties by id.
     pub fn get_all_interaction_ids(&self) -> Result<Vec<InteractionId>> {
-        let mut stmt = self.conn.prepare("SELECT id FROM interactions")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM interactions ORDER BY timestamp DESC, id")?;
         let rows = stmt.query_map([], |row| {
             let s: String = row.get(0)?;
             s.parse().map_err(|e| {

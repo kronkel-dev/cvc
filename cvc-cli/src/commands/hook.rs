@@ -518,11 +518,20 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
 
     let count = linker::link_current_commit_to_floating_nodes(repo, &store)?;
 
-    if count > 0 || evidence_wanted {
-        match head_short_sha(repo) {
-            Some(short) => println!("CVC: Linked {count} thought(s) to commit {short}."),
-            None => println!("CVC: Linked {count} thought(s) to this commit."),
-        }
+    // An agent session's thoughts are ingested after its commit, so the
+    // linker here usually finds none of them: the line then says that the
+    // session's next ingest links them. It still ends `to commit <sha>.`,
+    // the evidence that ingest reads.
+    match (count, head_short_sha(repo)) {
+        (0, _) if !evidence_wanted => {}
+        (0, Some(short)) => println!(
+            "CVC: nothing linked here yet; an agent session's next ingest links its thoughts to commit {short}."
+        ),
+        (0, None) => println!(
+            "CVC: nothing linked here yet; an agent session's next ingest links its thoughts to this commit."
+        ),
+        (count, Some(short)) => println!("CVC: Linked {count} thought(s) to commit {short}."),
+        (count, None) => println!("CVC: Linked {count} thought(s) to this commit."),
     }
     let exact =
         cvc_core::squash::scan_for(repo, &mut store, true, std::time::Duration::from_secs(5))?;
