@@ -25,7 +25,7 @@ fn test_install_creates_hooks() -> anyhow::Result<()> {
     // install() must report outcomes to the caller rather than print/log
     // directly -- it's shared by cvc-lsp and cvc-mcp, both stdio JSON-RPC
     // servers where unframed stdout output corrupts the protocol stream.
-    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes.len(), 4);
     for outcome in &outcomes {
         assert_eq!(outcome.action, HookAction::Created);
     }
@@ -303,7 +303,7 @@ fn only_init_and_harness_install_add_post_checkout() -> anyhow::Result<()> {
     let outcomes = hooks::install_layout(&layout)?;
     assert_eq!(
         reported(&outcomes),
-        ["post-commit", "pre-push", "post-merge"]
+        ["post-commit", "pre-push", "post-merge", "post-rewrite"]
     );
     for name in ["post-commit", "pre-push", "post-merge", "post-rewrite"] {
         assert!(hooks_dir.join(name).exists(), "{name}");
@@ -331,7 +331,13 @@ fn only_init_and_harness_install_add_post_checkout() -> anyhow::Result<()> {
     let outcomes = hooks::install_all(&layout)?;
     assert_eq!(
         reported(&outcomes),
-        ["post-commit", "pre-push", "post-merge", "post-checkout"]
+        [
+            "post-commit",
+            "pre-push",
+            "post-merge",
+            "post-rewrite",
+            "post-checkout"
+        ]
     );
     assert!(outcomes
         .iter()

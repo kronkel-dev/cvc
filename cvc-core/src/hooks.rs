@@ -263,8 +263,7 @@ const LEGACY_POST_REWRITE: &str = "# CVC Hook\ncvc hook post-rewrite \"$@\" || :
 
 /// The hooks CVC has always managed: they observe commits, pushes, merges and
 /// rewrites, with the arguments each passes on and its legacy one-line block.
-/// `post-rewrite` is an internal companion that is not reported unless it had
-/// to be skipped.
+/// Each is reported like any other (`post-rewrite` too, #209).
 const CORE_HOOKS: [(&str, &str, &str); 4] = [
     ("post-commit", "", LEGACY_POST_COMMIT),
     ("pre-push", " \"$@\"", LEGACY_PRE_PUSH),
@@ -768,8 +767,8 @@ fn replace_file(path: &Path, content: &str) -> Result<()> {
 }
 
 /// Installs one managed hook into `hooks_dir`. `None` means the hook is not
-/// reported (`post-rewrite` that went in without incident, and in
-/// [`Mode::UpgradeOnly`] anything that was not brought up to date).
+/// reported: in [`Mode::UpgradeOnly`], anything that was not brought up to
+/// date.
 fn install_hook(
     hooks_dir: &Path,
     hook_name: &'static str,
@@ -838,11 +837,6 @@ fn install_hook(
         fs::set_permissions(&hook_path, perms)?;
     }
 
-    // post-rewrite is an internal companion hook, installed with the same
-    // safety guarantees as the reported hooks but not reported.
-    if hook_name == "post-rewrite" && action != HookAction::Updated {
-        return Ok(None);
-    }
     Ok(Some(outcome(hook_path, action)))
 }
 
