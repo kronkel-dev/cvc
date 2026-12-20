@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
 
 const here = new URL(".", import.meta.url);
 const template = readFileSync(new URL("cvc-capture.js", here), "utf8");
@@ -26,13 +27,16 @@ async function load(binary) {
   const out = join(dir, "out");
   const fake = binary ?? join(dir, "cvc");
   if (!binary) {
-    writeFileSync(fake, `#!/bin/sh\n[ "$*" = "ingest opencode --hook" ] || exit 1\ncat > "${out}.$$.part" && mv "${out}.$$.part" "${out}.$$"\n`);
+    writeFileSync(
+      fake,
+      `#!/bin/sh\n[ "$*" = "ingest opencode --hook" ] || exit 1\nenv > "${dir}/env.$$"\ncat > "${out}.$$.part" && mv "${out}.$$.part" "${out}.$$"\n`,
+    );
     chmodSync(fake, 0o755);
   }
   const file = join(dir, "cvc-capture.js");
   writeFileSync(file, template.replace("__CVC_BINARY__", JSON.stringify(fake)));
   const plugin = (await import(pathToFileURL(file).href)).default;
-  return { plugin, payloads: () => readPayloads(dir) };
+  return { plugin, payloads: () => readPayloads(dir), dir, file };
 }
 
 function readPayloads(dir) {
@@ -168,4 +172,51 @@ test("a cvc that is not there, or a payload that is not OpenCode's, never throws
   cleanup();
   await wait(100);
   assert.deepEqual(payloads(), []);
+});
+
+for (const ending of ["returns", "calls process.exit"]) {
+  test(`an OpenCode that exits right after a session goes idle (${ending}) starts exactly one ingest`, async () => {
+    const { payloads, dir, file } = await load();
+    const script = join(dir, "opencode-run.mjs");
+    writeFileSync(
+      script,
+      `const { default: plugin } = await import(${JSON.stringify(pathToFileURL(file).href)});
+const hooks = await plugin.server({ directory: "/work/repo" });
+await hooks.event({ event: { type: "session.idle", properties: { sessionID: ${JSON.stringify(SESSION)} } } });
+if (process.argv[2] === "exit") process.exit(0);
+`,
+    );
+    execFileSync(process.execPath, [script, ending === "returns" ? "return" : "exit"]);
+    assert.deepEqual(await settled(payloads, 1), [
+      { session_id: SESSION, hook_event_name: "idle", cwd: "/work/repo" },
+    ]);
+    assert.deepEqual(
+      readdirSync(tmpdir()).filter((name) => name.startsWith(`cvc-opencode-`) && name.endsWith(".json")),
+      [],
+      "the payload file is removed",
+    );
+  });
+}
+
+test("cvc is started with only the environment it needs", async () => {
+  const { plugin, payloads, dir } = await load();
+  const secret = ["fixture", "provider", "value"].join("-");
+  process.env.OPENAI_API_KEY = secret;
+  process.env.OPENCODE_SERVER_PASSWORD = secret;
+  process.env.XDG_DATA_HOME = "/data";
+  try {
+    const hooks = await plugin.server({ directory: "/work/repo" });
+    await hooks["tool.execute.after"]({ tool: "bash", sessionID: SESSION, args: { command: "git commit" } }, {});
+    await settled(payloads, 1);
+    const [envFile] = readdirSync(dir).filter((name) => name.startsWith("env."));
+    const env = readFileSync(join(dir, envFile), "utf8");
+    assert.ok(!env.includes(secret), "no provider key or server password");
+    assert.ok(!env.includes("OPENAI_API_KEY"));
+    assert.ok(env.includes("XDG_DATA_HOME=/data"));
+    assert.ok(env.includes(`HOME=${process.env.HOME}`));
+  } finally {
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENCODE_SERVER_PASSWORD;
+    delete process.env.XDG_DATA_HOME;
+  }
 });

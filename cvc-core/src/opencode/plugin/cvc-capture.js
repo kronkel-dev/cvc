@@ -4,7 +4,8 @@
 //
 // It observes and never steers. It starts `cvc ingest opencode --hook` when a
 // session goes idle and after a shell command that ran `git commit`, without
-// waiting for it, and it gives OpenCode 1.x's shell commands the session's id
+// waiting for it (with only the environment variables cvc needs), and it adds
+// one variable to OpenCode 1.x's shell commands, the session's id
 // (OPENCODE_SESSION_ID, which OpenCode 2.x sets itself), so that CVC's
 // post-commit hook can tell a commit came from an OpenCode session. It reads
 // no session data: cvc reads OpenCode's database, read-only. Every handler
@@ -13,43 +14,134 @@
 // One file serves both plugin APIs: OpenCode 1.x calls `server`, 2.x calls
 // `setup`.
 import { spawn } from "node:child_process";
+import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const CVC = __CVC_BINARY__;
 const IDLE_DEBOUNCE_MS = 1500;
 const SESSION_ID = /^ses_[A-Za-z0-9]{1,200}$/;
 const COMMIT = /\bgit\b[^\n]*\bcommit\b/;
 
+// What cvc is started with of OpenCode's environment: where the person's
+// home, OpenCode's data and Git are, and what the system needs to start a
+// program. Never provider keys, tokens or OpenCode's server password.
+const PASSED_ENV = [
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "XDG_DATA_HOME",
+  "XDG_CONFIG_HOME",
+  "OPENCODE_DB",
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "windir",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+];
+
+function environment() {
+  const env = {};
+  for (const name of PASSED_ENV) {
+    const value = process.env[name];
+    if (typeof value === "string") env[name] = value;
+  }
+  return env;
+}
+
+// Pending idle ingests, by session: the timer and the directory.
 const idle = new Map();
 
-function ingest(event, sessionID, directory) {
-  if (typeof sessionID !== "string" || !SESSION_ID.test(sessionID)) return;
+function payloadOf(event, sessionID, directory) {
+  if (typeof sessionID !== "string" || !SESSION_ID.test(sessionID)) return undefined;
   const payload = { session_id: sessionID, hook_event_name: event };
   if (typeof directory === "string" && directory.length > 0) payload.cwd = directory;
+  return JSON.stringify(payload);
+}
+
+function ingest(event, sessionID, directory) {
+  const payload = payloadOf(event, sessionID, directory);
+  if (payload === undefined) return;
   try {
     const child = spawn(CVC, ["ingest", "opencode", "--hook"], {
       detached: true,
       stdio: ["pipe", "ignore", "ignore"],
       windowsHide: true,
+      env: environment(),
     });
     child.on("error", () => {});
     child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify(payload));
+    child.stdin.end(payload);
     child.unref();
   } catch {
     // cvc is not where it was installed: nothing to do.
   }
 }
 
+// At exit the process cannot wait for a pipe to drain, so the payload goes
+// to cvc through a file it reads as its standard input; the file is removed
+// once cvc holds it open.
+function ingestAtExit(event, sessionID, directory) {
+  const payload = payloadOf(event, sessionID, directory);
+  if (payload === undefined) return;
+  const file = join(
+    tmpdir(),
+    `cvc-opencode-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
+  );
+  let fd;
+  try {
+    writeFileSync(file, payload, { mode: 0o600, flag: "wx" });
+    fd = openSync(file, "r");
+    const child = spawn(CVC, ["ingest", "opencode", "--hook"], {
+      detached: true,
+      stdio: [fd, "ignore", "ignore"],
+      windowsHide: true,
+      env: environment(),
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch {
+    // Nothing to do.
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    try {
+      unlinkSync(file);
+    } catch {}
+  }
+}
+
 function idleSoon(sessionID, directory) {
   if (typeof sessionID !== "string") return;
-  clearTimeout(idle.get(sessionID));
+  clearTimeout(idle.get(sessionID)?.timer);
   const timer = setTimeout(() => {
     idle.delete(sessionID);
     ingest("idle", sessionID, directory);
   }, IDLE_DEBOUNCE_MS);
+  // The timer keeps no process alive; one that exits first starts what was
+  // pending as it exits (`opencode run` exits right after its session goes
+  // idle).
   timer.unref?.();
-  idle.set(sessionID, timer);
+  idle.set(sessionID, { timer, directory });
 }
+
+process.once?.("exit", () => {
+  for (const [sessionID, pending] of idle) {
+    clearTimeout(pending.timer);
+    ingestAtExit("idle", sessionID, pending.directory);
+  }
+  idle.clear();
+});
 
 function commits(tool, args) {
   return tool === "bash" && typeof args?.command === "string" && COMMIT.test(args.command);
