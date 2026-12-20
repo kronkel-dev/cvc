@@ -138,24 +138,41 @@ impl CodexHome {
         if !is_safe_identifier(thread) {
             return None;
         }
-        let mut found: Vec<PathBuf> = Vec::new();
+        // Each candidate with whether it is a revert file
+        // (`…-<thread>_<rollout id>.jsonl`).
+        let mut found: Vec<(PathBuf, bool)> = Vec::new();
         self.walk(&mut |path| {
-            if path
+            if let Some((named, revert)) = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .and_then(named_thread)
-                .is_some_and(|named| named == thread)
             {
-                found.push(path.to_path_buf());
+                if named == thread {
+                    found.push((path.to_path_buf(), revert.is_some()));
+                }
             }
         });
+        // A revert file holds the thread's current history: the newest one
+        // is the thread's rollout. Without one, the base file.
+        let reverts: Vec<&PathBuf> = found
+            .iter()
+            .filter(|(_, revert)| *revert)
+            .map(|(path, _)| path)
+            .collect();
+        if !reverts.is_empty() {
+            let newest = reverts
+                .into_iter()
+                .max_by_key(|path| (modified(path), is_plain(path), (*path).clone()))?;
+            return self.trusted(newest).ok();
+        }
         let plain_files: Vec<&PathBuf> = found
             .iter()
-            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .map(|(path, _)| path)
+            .filter(|path| is_plain(path))
             .collect();
         let chosen = match (plain_files.as_slice(), found.as_slice()) {
             ([one], _) => (*one).clone(),
-            ([], [one]) => one.clone(),
+            ([], [(one, _)]) => one.clone(),
             _ => return None,
         };
         self.trusted(&chosen).ok()
@@ -209,9 +226,12 @@ fn walk_dir(dir: &Path, depth: usize, budget: &mut usize, visit: &mut dyn FnMut(
     }
 }
 
-/// The thread a rollout's file name names: `rollout-<local time>-<thread>`
-/// with `.jsonl` or `.jsonl.zst`, the time being `YYYY-MM-DDTHH-MM-SS`.
-fn named_thread(name: &str) -> Option<&str> {
+/// The thread a rollout's file name names, and the rollout id of a revert
+/// file: `rollout-<local time>-<thread>` or
+/// `rollout-<local time>-<thread>_<rollout id>`, with `.jsonl` or
+/// `.jsonl.zst`, the time being `YYYY-MM-DDTHH-MM-SS`. Thread ids hold no
+/// `_`.
+fn named_thread(name: &str) -> Option<(&str, Option<&str>)> {
     let rest = name.strip_prefix("rollout-")?;
     let stem = rest
         .strip_suffix(".jsonl.zst")
@@ -222,8 +242,21 @@ fn named_thread(name: &str) -> Option<&str> {
         10 => byte == b'T',
         _ => byte.is_ascii_digit(),
     });
-    let thread = stem.get(19..)?.strip_prefix('-')?;
-    (looks_like_time && !thread.is_empty()).then_some(thread)
+    let named = stem.get(19..)?.strip_prefix('-')?;
+    let (thread, rollout) = match named.split_once('_') {
+        Some((thread, rollout)) => (thread, Some(rollout)),
+        None => (named, None),
+    };
+    (looks_like_time && !thread.is_empty() && rollout.is_none_or(|id| !id.is_empty()))
+        .then_some((thread, rollout))
+}
+
+fn is_plain(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "jsonl")
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::symlink_metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Whether `path` is named as a rollout: `Some(compressed)`, or `None`.
@@ -400,8 +433,13 @@ mod tests {
         assert_eq!(home.find_rollout("1"), None);
         assert_eq!(
             named_thread("rollout-2026-01-01T00-00-00-a-b.jsonl"),
-            Some("a-b")
+            Some(("a-b", None))
         );
+        assert_eq!(
+            named_thread("rollout-2026-01-01T00-00-00-a-b_r1.jsonl.zst"),
+            Some(("a-b", Some("r1")))
+        );
+        assert_eq!(named_thread("rollout-2026-01-01T00-00-00-a_.jsonl"), None);
         assert_eq!(named_thread("rollout-2026-01-01T00-00-00-.jsonl"), None);
         assert_eq!(named_thread("rollout-2026-01-01-00-00-00-a.jsonl"), None);
         assert_eq!(home.find_rollout("../t1"), None);

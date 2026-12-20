@@ -895,3 +895,35 @@ fn a_reverted_rollouts_new_responses_are_not_taken_for_the_undone_ones() {
         .unwrap();
     assert!(text.contains("two, undone"), "{text}");
 }
+
+/// A thread's base rollout and its revert file side by side, with no index:
+/// the revert file is the thread's rollout, and a scan reads it once.
+#[test]
+fn a_revert_file_is_the_threads_rollout_without_an_index() {
+    let fixture = Fixture::new();
+    let reverted = fixture.fixture_text("v0.160.1/reverted.jsonl", "");
+    let (first, _) = super::super::rollout::first_line(reverted.as_bytes()).unwrap();
+    let mut meta: Value = serde_json::from_slice(first).unwrap();
+    let thread = meta["payload"]["id"].as_str().unwrap().to_owned();
+    meta["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_base");
+    let base = reverted.replacen(std::str::from_utf8(first).unwrap(), &meta.to_string(), 1);
+    let day = fixture.home.root().join(DAY);
+    fs::write(day.join(Fixture::name(&thread)), base).unwrap();
+    let revert = day.join(format!(
+        "rollout-2026-01-01T00-00-00-{thread}_00000000-0000-7000-8000-00000000c0ff.jsonl"
+    ));
+    fs::write(&revert, &reverted).unwrap();
+    let found = fixture.home.find_rollout(&thread).unwrap();
+    assert_eq!(found.path, fs::canonicalize(&revert).unwrap());
+    let scanned: Vec<_> = Adapter
+        .scan(&fixture.layout)
+        .unwrap()
+        .into_iter()
+        .filter(|located| located.conversation_id == format!("codex:{thread}"))
+        .collect();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].source.path(), found.path);
+}

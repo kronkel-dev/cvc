@@ -568,8 +568,11 @@ impl RecordSource for Adapter {
                 .collect(),
             None => home.list_rollouts(),
         };
-        let mut found: BTreeMap<(Option<chrono::DateTime<chrono::Utc>>, String), Located<Source>> =
-            BTreeMap::new();
+        // One rollout per thread: a revert file over its base, then the
+        // newest.
+        type Rank = (bool, Option<std::time::SystemTime>);
+        type Found = (Rank, Option<chrono::DateTime<chrono::Utc>>, Located<Source>);
+        let mut found: BTreeMap<String, Found> = BTreeMap::new();
         for rollout in rollouts {
             let Ok(meta) = first_meta(&rollout) else {
                 continue;
@@ -581,11 +584,25 @@ impl RecordSource for Adapter {
             if located.family_root != located.conversation_id {
                 continue;
             }
-            found
-                .entry((meta.timestamp, located.conversation_id.clone()))
-                .or_insert(located);
+            let rank = (
+                meta.history_base.is_some(),
+                fs::metadata(located.source.path())
+                    .and_then(|m| m.modified())
+                    .ok(),
+            );
+            match found.get(&located.conversation_id) {
+                Some((held, _, _)) if *held >= rank => {}
+                _ => {
+                    found.insert(
+                        located.conversation_id.clone(),
+                        (rank, meta.timestamp, located),
+                    );
+                }
+            }
         }
-        Ok(found.into_values().collect())
+        let mut found: Vec<_> = found.into_values().collect();
+        found.sort_by(|a, b| (a.1, &a.2.conversation_id).cmp(&(b.1, &b.2.conversation_id)));
+        Ok(found.into_iter().map(|(_, _, located)| located).collect())
     }
 
     /// The rollout was read when it was located.
