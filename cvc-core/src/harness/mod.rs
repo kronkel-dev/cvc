@@ -40,8 +40,8 @@ pub mod seal;
 
 pub use adapter::HarnessAdapter;
 pub use id::{
-    derived_interaction_id, is_reserved_conversation_id, HarnessId, IdError, PassiveChannel,
-    MAX_CONVERSATION_ID_BYTES, SUBAGENT_MARKER,
+    commit_marker_variables, derived_interaction_id, is_reserved_conversation_id, CommitMarker,
+    HarnessId, IdError, PassiveChannel, MAX_CONVERSATION_ID_BYTES, SUBAGENT_MARKER,
 };
 pub use lock::SESSION_LOCK_WAIT;
 
