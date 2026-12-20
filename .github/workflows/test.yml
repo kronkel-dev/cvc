@@ -234,6 +234,9 @@ jobs:
         run: node .github/scripts/check-claude-plugin.mjs --self-test
       - name: Check the Claude Code plugin and marketplace
         run: node .github/scripts/check-claude-plugin.mjs
+      # The Agent Skill in skills/cvc and the copy the plugin bundles.
+      - name: Check the Agent Skill
+        run: node .github/scripts/check-agent-skill.mjs
 
   installer-unix:
     name: Shell installer (${{ matrix.os }})
