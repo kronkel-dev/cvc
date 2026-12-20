@@ -272,8 +272,7 @@ fn located(
     let subagent = parent
         .as_ref()
         .is_some_and(|parent| parent.kind == RelationKind::Subagent);
-    // The root's family only when the parent is of the same session: the
-    // parent is the session's root, or names the same root itself.
+    // The family the thread belongs to.
     let same_session = parent.as_ref().is_some_and(|parent| {
         parent.agent_id == meta.session_id
             || locate_thread(home, index, &parent.agent_id)
