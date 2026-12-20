@@ -266,14 +266,19 @@ impl Store {
         self.reading.set(true);
         let result = read(self);
         self.reading.set(false);
-        let end = self.connection.execute_batch("COMMIT");
-        match (result, end) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), _) => {
+        match result {
+            Ok(value) => match self.connection.execute_batch("COMMIT") {
+                Ok(()) => Ok(value),
+                Err(_) => {
+                    // The transaction ends either way.
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    Err(StoreError::Transaction.into())
+                }
+            },
+            Err(error) => {
                 let _ = self.connection.execute_batch("ROLLBACK");
                 Err(error)
             }
-            (Ok(_), Err(_)) => Err(StoreError::Transaction.into()),
         }
     }
 

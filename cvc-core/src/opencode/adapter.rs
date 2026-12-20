@@ -41,6 +41,7 @@ use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, Pla
 use crate::harness::cursor::CursorCodec;
 use crate::harness::drift::DriftRule;
 use crate::harness::family::{Family, UndoneSpan};
+use crate::harness::foreign_sqlite::ReadMode;
 use crate::harness::place::{plain_directory, Place};
 use crate::harness::HarnessId;
 use crate::privacy::is_safe_identifier;
@@ -81,6 +82,10 @@ pub enum OpenCodeIngestError {
     OtherWorktree,
     #[error("the run's time ran out before it could tell which of the session's responses OpenCode undid; their commits are linked by a later run")]
     OutOfTime,
+    #[error(
+        "OpenCode closed its database while this run read it; the rest is read by a later run"
+    )]
+    ReadModeChanged,
     #[error("OpenCode's database changed place since the session was located")]
     DatabaseMoved,
     #[error("{0} is not supported for OpenCode; pass --session <id> or --scan")]
@@ -156,9 +161,29 @@ fn home() -> Result<OpenCodeHome, OpenCodeIngestError> {
     OpenCodeHome::from_process_env().ok_or(OpenCodeIngestError::Home(HomeError::Unknown))
 }
 
+thread_local! {
+    /// How this run has read OpenCode's database so far: once it has read
+    /// OpenCode's write-ahead log, it does not go on reading the database
+    /// file alone, which may hold less.
+    static RUN_MODE: std::cell::Cell<Option<ReadMode>> = const { std::cell::Cell::new(None) };
+}
+
+/// A run starts: it has read nothing yet.
+fn begin_run() {
+    RUN_MODE.with(|mode| mode.set(None));
+}
+
 fn open() -> Result<(TrustedDatabase, Store), OpenCodeIngestError> {
     let database = home()?.database()?;
     let store = Store::open(&database)?;
+    let mode = store.read_mode();
+    RUN_MODE.with(|run| match (run.get(), mode) {
+        (Some(ReadMode::Live), ReadMode::Snapshot) => Err(OpenCodeIngestError::ReadModeChanged),
+        _ => {
+            run.set(Some(mode));
+            Ok(())
+        }
+    })?;
     Ok((database, store))
 }
 
@@ -243,6 +268,7 @@ fn locate_root(
 /// Every family whose root started in this worktree, and how many roots of
 /// this repository started in another of its worktrees.
 fn survey(layout: &RepositoryLayout) -> Result<(Vec<Located<Source>>, usize), OpenCodeIngestError> {
+    begin_run();
     let (database, store) = open()?;
     let mut places: HashMap<String, Place> = HashMap::new();
     let mut roots: BTreeSet<String> = BTreeSet::new();
@@ -279,6 +305,7 @@ impl Adapter {
         request: &HookRequest,
         layout: &RepositoryLayout,
     ) -> Result<Admission<Source>, OpenCodeIngestError> {
+        begin_run();
         let id = request
             .session
             .as_deref()
@@ -430,6 +457,7 @@ impl RecordSource for Adapter {
         id: &str,
         layout: &RepositoryLayout,
     ) -> Result<Located<Source>, OpenCodeIngestError> {
+        begin_run();
         let id = session_id(id).ok_or(OpenCodeIngestError::InvalidSession)?;
         let (database, store) = open()?;
         let session = store.session(id)?.ok_or(OpenCodeIngestError::NotFound)?;
@@ -593,11 +621,14 @@ impl RecordSource for Adapter {
             }
             let opencode = opencode.as_ref().expect("opened above");
             // `None`: every response is undone (the session is gone, or too
-            // large to tell).
-            let live = match opencode.session(id)? {
-                Some(session) => opencode.live_message_ids(&session)?,
-                None => None,
-            };
+            // large to tell). The row and its messages from one state of the
+            // database.
+            let live = opencode.in_one_read(|opencode| {
+                Ok::<_, OpenCodeIngestError>(match opencode.session(id)? {
+                    Some(session) => opencode.live_message_ids(&session)?,
+                    None => None,
+                })
+            })?;
             for (key, at) in responses {
                 let message = key.strip_prefix("msg:").unwrap_or_default();
                 if !live.as_ref().is_some_and(|live| live.contains(message)) {
