@@ -14,7 +14,7 @@
 // One file serves both plugin APIs: OpenCode 1.x calls `server`, 2.x calls
 // `setup`.
 import { spawn } from "node:child_process";
-import { closeSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,12 +23,16 @@ const IDLE_DEBOUNCE_MS = 1500;
 const SESSION_ID = /^ses_[A-Za-z0-9]{1,200}$/;
 const COMMIT = /\bgit\b[^\n]*\bcommit\b/;
 
-// What cvc is started with of OpenCode's environment: where the person's
-// home, OpenCode's data and Git are, and what the system needs to start a
-// program. Never provider keys, tokens or OpenCode's server password.
+// What cvc is started with of OpenCode's environment: who the person is (the
+// capture acknowledgement is recorded for them: USERNAME on Windows), where
+// their home, OpenCode's data and Git's configuration are, and what the
+// system needs to start a program. Never provider keys, tokens or
+// OpenCode's server password.
 const PASSED_ENV = [
   "HOME",
   "USERPROFILE",
+  "USERNAME",
+  "PROGRAMDATA",
   "HOMEDRIVE",
   "HOMEPATH",
   "XDG_DATA_HOME",
@@ -86,17 +90,18 @@ function ingest(event, sessionID, directory) {
 }
 
 // At exit the process cannot wait for a pipe to drain, so the payload goes
-// to cvc through a file it reads as its standard input; the file is removed
-// once cvc holds it open.
+// to cvc through a file it reads as its standard input, in a directory of
+// its own that only this user can enter; both are removed once cvc holds the
+// file open.
 function ingestAtExit(event, sessionID, directory) {
   const payload = payloadOf(event, sessionID, directory);
   if (payload === undefined) return;
-  const file = join(
-    tmpdir(),
-    `cvc-opencode-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
-  );
+  let dir;
+  let file;
   let fd;
   try {
+    dir = mkdtempSync(join(tmpdir(), "cvc-opencode-exit-"));
+    file = join(dir, "payload.json");
     writeFileSync(file, payload, { mode: 0o600, flag: "wx" });
     fd = openSync(file, "r");
     const child = spawn(CVC, ["ingest", "opencode", "--hook"], {
@@ -115,9 +120,16 @@ function ingestAtExit(event, sessionID, directory) {
         closeSync(fd);
       } catch {}
     }
-    try {
-      unlinkSync(file);
-    } catch {}
+    if (file !== undefined) {
+      try {
+        unlinkSync(file);
+      } catch {}
+    }
+    if (dir !== undefined) {
+      try {
+        rmdirSync(dir);
+      } catch {}
+    }
   }
 }
 

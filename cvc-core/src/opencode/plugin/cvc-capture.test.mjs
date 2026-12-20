@@ -191,9 +191,9 @@ if (process.argv[2] === "exit") process.exit(0);
       { session_id: SESSION, hook_event_name: "idle", cwd: "/work/repo" },
     ]);
     assert.deepEqual(
-      readdirSync(tmpdir()).filter((name) => name.startsWith(`cvc-opencode-`) && name.endsWith(".json")),
+      readdirSync(tmpdir()).filter((name) => name.startsWith("cvc-opencode-exit-")),
       [],
-      "the payload file is removed",
+      "the private directory and its payload file are removed",
     );
   });
 }
@@ -204,6 +204,8 @@ test("cvc is started with only the environment it needs", async () => {
   process.env.OPENAI_API_KEY = secret;
   process.env.OPENCODE_SERVER_PASSWORD = secret;
   process.env.XDG_DATA_HOME = "/data";
+  const username = process.env.USERNAME;
+  process.env.USERNAME = "someone";
   try {
     const hooks = await plugin.server({ directory: "/work/repo" });
     await hooks["tool.execute.after"]({ tool: "bash", sessionID: SESSION, args: { command: "git commit" } }, {});
@@ -214,9 +216,42 @@ test("cvc is started with only the environment it needs", async () => {
     assert.ok(!env.includes("OPENAI_API_KEY"));
     assert.ok(env.includes("XDG_DATA_HOME=/data"));
     assert.ok(env.includes(`HOME=${process.env.HOME}`));
+    // Consent is recorded for the user: USERNAME names them on Windows.
+    assert.ok(env.includes("USERNAME=someone"), "USERNAME is passed");
   } finally {
     delete process.env.OPENAI_API_KEY;
     delete process.env.OPENCODE_SERVER_PASSWORD;
     delete process.env.XDG_DATA_HOME;
+    if (username === undefined) delete process.env.USERNAME;
+    else process.env.USERNAME = username;
   }
+});
+
+test("the exit path writes its payload only inside a private directory", async () => {
+  const { dir, file } = await load();
+  const traced = join(dir, "trace.mjs");
+  // Records every directory the plugin creates and every file it writes.
+  writeFileSync(
+    traced,
+    `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const made = [];
+const mkdtemp = fs.mkdtempSync;
+fs.mkdtempSync = (prefix, options) => { const dir = mkdtemp(prefix, options); made.push(["dir", dir, fs.statSync(dir).mode & 0o777]); return dir; };
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, data, options) => { made.push(["file", String(path)]); return write(path, data, options); };
+syncBuiltinESMExports();
+const { default: plugin } = await import(${JSON.stringify(pathToFileURL(file).href)});
+const hooks = await plugin.server({ directory: "/work/repo" });
+await hooks.event({ event: { type: "session.idle", properties: { sessionID: ${JSON.stringify(SESSION)} } } });
+process.on("exit", () => { process.stdout.write(JSON.stringify(made)); });
+`,
+  );
+  const made = JSON.parse(execFileSync(process.execPath, [traced]).toString());
+  const dirs = made.filter(([kind]) => kind === "dir");
+  const files = made.filter(([kind]) => kind === "file");
+  assert.equal(dirs.length, 1, JSON.stringify(made));
+  if (process.platform !== "win32") assert.equal(dirs[0][2], 0o700);
+  assert.equal(files.length, 1, JSON.stringify(made));
+  assert.ok(files[0][1].startsWith(dirs[0][1]), JSON.stringify(made));
 });
