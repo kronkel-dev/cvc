@@ -468,3 +468,145 @@ fn a_scan_finds_this_worktrees_conversations_only() {
     let ids: Vec<_> = found.iter().map(|l| l.conversation_id.clone()).collect();
     assert_eq!(ids, [format!("antigravity:{ROOT_ID}")]);
 }
+
+impl Fixture {
+    /// `scenario`'s parent subagent file as the subagent file of `parent`.
+    fn subagent_file(&self, parent: &str, scenario: &str, child: &str) {
+        let dir = self
+            .data_dir()
+            .join("brain")
+            .join(parent)
+            .join(".system_generated/subagents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{child}.json")),
+            self.fixture(scenario, ""),
+        )
+        .unwrap();
+    }
+
+    fn relations(&self) -> Vec<(String, String, String, bool)> {
+        self.conn()
+            .prepare(
+                "SELECT child_id, parent_id, evidence, spawn_interaction_id IS NOT NULL FROM conversation_relations ORDER BY child_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn title_of(&self, conversation: &str) -> String {
+        self.conn()
+            .query_row(
+                "SELECT title FROM conversations WHERE id=?1",
+                params![format!("antigravity:{conversation}")],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+const PARENT: &str = "00000000-0000-4000-8000-000000000401";
+const BRANCH_CHILD: &str = "00000000-0000-4000-8000-000000000402";
+
+/// A subagent is its own conversation, related to its parent and to the
+/// response that started it, when the parent's subagent file and its
+/// transcript agree; a branch-mode subagent's title names its branch, and
+/// its commit is linked to the response that made it.
+#[test]
+fn a_subagent_is_recorded_with_its_parent() {
+    let fixture = Fixture::new();
+    let commit = fixture.commit("2026-12-01T10:20:34Z");
+    let parent = fixture.write(
+        PARENT,
+        &fixture.fixture(
+            "v1.6.1/branch-subagent-commit.parent.transcript_full.jsonl",
+            &commit[..7],
+        ),
+    );
+    fixture.write(
+        BRANCH_CHILD,
+        &fixture.fixture(
+            "v1.6.1/branch-subagent-commit.child.transcript_full.jsonl",
+            &commit[..7],
+        ),
+    );
+    fixture.subagent_file(
+        PARENT,
+        "v1.6.1/branch-subagent-commit.parent.subagent.json",
+        BRANCH_CHILD,
+    );
+    let report = fixture.ingest(&parent, false).unwrap();
+    assert_eq!(report.root.inserted, 3);
+    assert_eq!(fixture.keys(BRANCH_CHILD).len(), 6);
+    assert_eq!(
+        fixture.relations(),
+        [(
+            format!("antigravity:{BRANCH_CHILD}"),
+            format!("antigravity:{PARENT}"),
+            "parent_record".to_owned(),
+            true
+        )]
+    );
+    assert_eq!(
+        fixture.title_of(BRANCH_CHILD),
+        "Helper (self subagent) on branch subagent-Helper-self-0000abcd"
+    );
+    let committing = fixture
+        .keys(BRANCH_CHILD)
+        .into_iter()
+        .find(|key| key.starts_with("step:7:"))
+        .unwrap();
+    assert_eq!(fixture.links_of(BRANCH_CHILD, &committing), [commit]);
+    // Again: nothing new, and the relation is the same one.
+    let again = fixture.ingest(&parent, false).unwrap();
+    assert_eq!(again.root.inserted, 0);
+    assert_eq!(fixture.relations().len(), 1);
+}
+
+/// A subagent file that names another step than the transcript's, or a
+/// child the transcript never started, relates nothing.
+#[test]
+fn a_subagent_file_alone_relates_nothing() {
+    let fixture = Fixture::new();
+    let parent = fixture.write(
+        PARENT,
+        &fixture.fixture(
+            "v1.6.1/branch-subagent-commit.parent.transcript_full.jsonl",
+            "",
+        ),
+    );
+    fixture.write(
+        BRANCH_CHILD,
+        &fixture.fixture(
+            "v1.6.1/branch-subagent-commit.child.transcript_full.jsonl",
+            "",
+        ),
+    );
+    let dir = fixture
+        .data_dir()
+        .join("brain")
+        .join(PARENT)
+        .join(".system_generated/subagents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{BRANCH_CHILD}.json")),
+        json!({"conversationId": BRANCH_CHILD, "spawnStepIndex": 5}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("stranger-1.json"),
+        json!({"conversationId": "stranger-1", "spawnStepIndex": 2}).to_string(),
+    )
+    .unwrap();
+    fixture.write(
+        "stranger-1",
+        &fixture.fixture("v1.6.1/simple.transcript_full.jsonl", ""),
+    );
+    fixture.ingest(&parent, false).unwrap();
+    assert!(fixture.relations().is_empty());
+    assert!(fixture.keys(BRANCH_CHILD).is_empty());
+    assert!(fixture.keys("stranger-1").is_empty());
+}
