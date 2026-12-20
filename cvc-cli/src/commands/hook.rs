@@ -137,6 +137,19 @@ pub async fn post_checkout(previous: &str, _new: &str, flag: &str) -> Result<()>
             warning_text(&format!("{error:#}"))
         ),
     }
+    // Leaving an unborn branch looks the same to Git as a new worktree, and
+    // the branch now checked out may un-ignore the Codex hooks file too.
+    let outcome = env::current_dir()
+        .context("Failed to get current directory")
+        .and_then(|cwd| recheck_codex_hooks_file(&cwd));
+    match outcome {
+        Ok(Some(line)) => eprintln!("{line}"),
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "CVC: post-checkout: {}",
+            warning_text(&format!("{error:#}"))
+        ),
+    }
     Ok(())
 }
 
@@ -181,6 +194,14 @@ fn recheck_line(recheck: cvc_core::codex::hooks::Recheck, file: &str) -> Option<
         )),
         Recheck::RemovedFile { ignore_unknown } => Some(format!(
             "CVC: removed {file} from this worktree: {}, and it held only CVC's Codex hooks with a machine-specific path (run \"cvc harness install codex\" on a branch that ignores it to restore them)",
+            why(ignore_unknown)
+        )),
+        Recheck::Unreadable {
+            reason,
+            ignore_unknown,
+        } => Some(format!(
+            "CVC: warning: could not check {file} in this worktree for CVC's machine-specific Codex hook path ({}), and {}; check it before you commit",
+            warning_text(&reason).replace('\n', " "),
             why(ignore_unknown)
         )),
         Recheck::RemovedEntries {
@@ -837,10 +858,15 @@ mod tests {
                 removed: 4,
                 ignore_unknown: false,
             },
+            Recheck::Unreadable {
+                reason: "refusing to modify x: not valid JSON (\u{1b}[2J\nline)".into(),
+                ignore_unknown: true,
+            },
         ] {
             let line = recheck_line(recheck, file).unwrap();
             assert!(line.starts_with("CVC: ") && line.contains(file), "{line}");
             assert!(!line.contains('\n') && !line.contains('`'), "{line}");
+            assert!(!line.contains('\u{1b}'), "{line}");
         }
         assert!(recheck_line(
             Recheck::RemovedEntries {

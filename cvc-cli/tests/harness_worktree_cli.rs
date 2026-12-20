@@ -775,7 +775,7 @@ fn a_deleted_recorded_binary_is_reported_and_never_fails_git() {
     let (wt, run) = fixture.worktree_add("wt");
     assert!(run.success, "{}", run.stderr);
     let expected = format!(
-        "{DECLINED}{} does not exist; run `cvc harness install claude-code` here",
+        "{DECLINED}{} does not exist; run \"cvc harness install claude-code\" here",
         custom.display()
     );
     assert_eq!(run.cvc_lines(), [expected.as_str()], "{}", run.stderr);
@@ -787,7 +787,7 @@ fn a_deleted_recorded_binary_is_reported_and_never_fails_git() {
     let (wt, run) = fixture.worktree_add("wt2");
     assert!(run.success, "{}", run.stderr);
     let expected = format!(
-        "{DECLINED}{} is not an executable file; run `cvc harness install claude-code` here",
+        "{DECLINED}{} is not an executable file; run \"cvc harness install claude-code\" here",
         custom.display()
     );
     assert_eq!(run.cvc_lines(), [expected.as_str()], "{}", run.stderr);

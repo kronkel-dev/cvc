@@ -757,8 +757,9 @@ fn checking_out_a_branch_that_un_ignores_the_hooks_file_removes_cvcs_entries() {
 
     // A branch that un-ignores it: the CVC-only file goes, with one line.
     let printed = switch(&fixture, &fixture.repo, "unignoring");
+    // The file goes; its directory stays (it may be the person's).
     assert!(
-        !file.exists() && !fixture.repo.join(".codex").exists(),
+        !file.exists() && fixture.repo.join(".codex").is_dir(),
         "{printed}"
     );
     let lines: Vec<_> = printed
@@ -795,6 +796,25 @@ fn checking_out_a_branch_that_un_ignores_the_hooks_file_removes_cvcs_entries() {
     assert_eq!(
         left,
         serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}})
+    );
+
+    // Leaving an unborn branch looks to Git like a new worktree (a null
+    // previous ref); the file is checked against the branch it lands on too.
+    switch(&fixture, &fixture.repo, &start);
+    fs::remove_file(&file).unwrap();
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    let output = fixture
+        .command("git")
+        .args(["switch", "-q", "--orphan", "unborn"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(file.is_file());
+    let printed = switch(&fixture, &fixture.repo, "unignoring");
+    assert!(!file.exists(), "{printed}");
+    assert!(
+        printed.contains("CVC: removed .codex/hooks.json from this worktree"),
+        "{printed}"
     );
 }
 
