@@ -165,6 +165,9 @@ const SCENARIOS: &[&str] = &[
     "v0.160.1/forked.jsonl",
     "v0.160.1/reverted.jsonl",
     "v0.162.0/capped-output.jsonl",
+    "v0.160.1/unanswered-call.jsonl",
+    "v0.120.0/unknown-context-tag.jsonl",
+    "v0.160.1/review-without-parent.jsonl",
 ];
 
 #[test]
@@ -196,6 +199,7 @@ fn withheld_and_inherited_content_never_reaches_a_candidate() {
             "environment_context",
             "AGENTS.md",
             "Fixture permissions",
+            "must stay out",
         ] {
             assert!(
                 !rendered.contains(forbidden),
@@ -604,5 +608,121 @@ fn the_cursor_carries_the_rollouts_identity_and_refuses_another() {
     assert_eq!(
         RolloutWindow::from_record(short, &past, None).unwrap_err(),
         CodexError::CursorPastEnd
+    );
+}
+
+// ---- review findings on PR 245 -----------------------------------------------------
+
+/// A turn's end closes every response of the turn, not only its last: a
+/// call that never got a result does not hold back the responses after it.
+#[test]
+fn a_turn_end_closes_every_response_of_the_turn() {
+    let bytes = record("v0.160.1/unanswered-call.jsonl");
+    let plan = plan_whole(&bytes, Finality::Incremental);
+    let keys: Vec<&str> = plan.candidates.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["resp:resp_unans_1", "resp:resp_unans_2"]);
+    assert_eq!(
+        format!("{:?}", plan.candidates[0].tools[0].status),
+        "Failure"
+    );
+    // The last response has nothing after it yet: it waits.
+    assert_eq!(plan.pending, 1);
+}
+
+/// Harness context in a tag no version has used yet is not recorded (the
+/// check fails closed), and a tool result whose call the rollout does not
+/// hold still ends the response under way.
+#[test]
+fn unknown_context_tags_stay_out_and_an_orphan_result_ends_its_response() {
+    let plan = plan_whole(
+        &record("v0.120.0/unknown-context-tag.jsonl"),
+        Finality::Final,
+    );
+    assert_eq!(plan.drift.skipped.get("harness_context"), Some(&3));
+    let c = &plan.candidates;
+    assert_eq!(c.len(), 2, "{:#}", render(&plan));
+    assert_eq!(c[0].response.as_deref(), Some("Reading it now."));
+    let first: Vec<PartKind> = c[0].stimulus.iter().map(|p| p.kind).collect();
+    assert_eq!(first, [PartKind::Prompt]);
+    assert_eq!(c[1].response.as_deref(), Some("The log is clean."));
+    assert_eq!(c[1].stimulus.len(), 1);
+    assert_eq!(c[1].stimulus[0].kind, PartKind::ToolResult);
+    assert_eq!(c[1].stimulus[0].name, None);
+}
+
+/// A review's text is Codex's request to review, never a person's prompt,
+/// whether or not its rollout names the thread that started it.
+#[test]
+fn a_review_without_a_parent_takes_its_request_as_a_task() {
+    let plan = plan_whole(
+        &record("v0.160.1/review-without-parent.jsonl"),
+        Finality::Final,
+    );
+    assert_eq!(plan.parent, None);
+    assert_eq!(plan.candidates[0].stimulus[0].kind, PartKind::Task);
+    assert_eq!(plan.first_prompt, None);
+}
+
+/// The contract for a response larger than the window: the planner never
+/// closes it early, so the cursor stays where the window began, which the
+/// engine reads as a stall and answers with a window twice as large (see
+/// `harness::engine`). Once the window holds the whole response, it closes.
+#[test]
+fn a_response_larger_than_the_window_waits_for_a_larger_one() {
+    let bytes = record("v0.160.1/paginated.jsonl");
+    let whole = plan_whole(&bytes, Finality::Final);
+    let first = &whole.candidates[0];
+    let SourcePosition::Ordinal(_) = first.start else {
+        panic!("a paginated response starts at an ordinal")
+    };
+    // From the start, with windows smaller than the first response.
+    let start = JsonlCursor::start("rollout");
+    let mut size = 64;
+    let mut stalls = 0;
+    let plan = loop {
+        let w = window(&bytes, &start, Some(size));
+        assert!(w.end > start.byte_offset, "a window always reads a line");
+        let plan = plan_with(&w, Finality::Incremental, None);
+        if !plan.candidates.is_empty() {
+            break plan;
+        }
+        assert_eq!(plan.resume.byte_offset, start.byte_offset, "no early close");
+        assert!(plan.pending <= 1);
+        stalls += 1;
+        size *= 2;
+    };
+    assert!(stalls > 0, "the first window was smaller than the response");
+    assert_eq!(plan.candidates[0].id, first.id);
+    assert_eq!(
+        render(&plan)["candidates"][0],
+        render(&whole)["candidates"][0]
+    );
+}
+
+/// A line inherited from another thread is skipped by its own unit: a byte
+/// position from the reader and an ordinal from the rollout are never
+/// compared with each other.
+#[test]
+fn inherited_positions_of_different_kinds_are_each_applied() {
+    let bytes = record("v0.160.1/family-child.jsonl");
+    let w = window(&bytes, &JsonlCursor::start("rollout"), None);
+    // The rollout's own boundary is ordinal 4. A byte position from the
+    // reader that lies before every line changes nothing; one past the first
+    // own response skips it too.
+    let early = plan_with(&w, Finality::Final, Some(&SourcePosition::Byte(1)));
+    assert_eq!(early.candidates.len(), 3);
+    let own_second = w
+        .lines
+        .iter()
+        .find(|line| line.ordinal == Some(11))
+        .unwrap()
+        .offset;
+    let late = plan_with(&w, Finality::Final, Some(&SourcePosition::Byte(own_second)));
+    assert_eq!(
+        late.candidates
+            .iter()
+            .map(|c| c.key.as_str())
+            .collect::<Vec<_>>(),
+        ["resp:resp_a_2", "resp:resp_a_3"]
     );
 }

@@ -442,11 +442,23 @@ impl RolloutWindow {
                 let line = parse_line(&tail[..newline], offset, meta.generation).ok()?;
                 TurnContext::from_line(&line)
             });
-        let stop = limit.map_or(record.len(), |limit| {
+        let limited_stop = limit.map_or(record.len(), |limit| {
             record
                 .len()
                 .min(usize::try_from(start.saturating_add(limit)).unwrap_or(usize::MAX))
         });
+        // A window always reads through at least one complete line, however
+        // long, so that a line longer than the limit is read (or skipped and
+        // counted, past [`MAX_LINE_BYTES`]) rather than leaving the cursor
+        // where it was.
+        let first_complete = record[start as usize..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|newline| start as usize + newline + 1);
+        let stop = match first_complete {
+            Some(first) => limited_stop.max(first),
+            None => limited_stop,
+        };
         let mut window = Self {
             meta,
             turn_context,
@@ -634,6 +646,34 @@ mod tests {
         .unwrap();
         assert_eq!(limited.lines.len(), 1);
         assert!(limited.limited);
+        // A line longer than the limit is still read whole: the window
+        // always moves past at least one complete line.
+        for tiny in [0, 1, 16] {
+            let window =
+                RolloutWindow::from_record(record.as_bytes(), &JsonlCursor::start("r"), Some(tiny))
+                    .unwrap();
+            assert_eq!(window.lines.len(), 1, "limit {tiny}");
+            assert_eq!(window.end, first.to_string().len() as u64 + 1);
+            assert!(window.limited);
+            let next = RolloutWindow::from_record(
+                record.as_bytes(),
+                &JsonlCursor::start("r").at(window.end),
+                Some(tiny),
+            )
+            .unwrap();
+            assert!(next.end > window.end, "limit {tiny}");
+        }
+        // Only a torn line is left where it is.
+        let torn_at = (record.len() - "{\"type\":\"torn\"".len()) as u64;
+        let torn = RolloutWindow::from_record(
+            record.as_bytes(),
+            &JsonlCursor::start("r").at(torn_at),
+            Some(1),
+        )
+        .unwrap();
+        assert!(torn.lines.is_empty());
+        assert_eq!(torn.end, torn_at);
+        assert!(!torn.limited);
         // Another rollout's cursor is refused.
         let mut other = JsonlCursor::start("r");
         other.file_id = Some(FileId {

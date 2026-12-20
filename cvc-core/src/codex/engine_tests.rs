@@ -425,3 +425,35 @@ fn a_family_is_related_and_a_commit_made_by_a_child_is_linked() {
     // The grandchild's commit links its own committing response.
     assert_eq!(fixture.links_of(GRANDCHILD, "resp:resp_b_1"), [commit]);
 }
+
+/// A response larger than a batch: the engine grows the window until it
+/// closes (the planner never closes a response early), and records what one
+/// whole read records.
+#[test]
+fn batches_smaller_than_a_response_still_record_every_response() {
+    let fixture = Fixture::new();
+    let path = fixture.rollout("v0.160.1/paginated.jsonl", "");
+    let located = StandIn.locate_file(&path, None).unwrap();
+    let report = engine::ingest(
+        &StandIn,
+        &fixture.layout,
+        &fixture.store,
+        &fixture.policy,
+        located,
+        EngineOptions {
+            lock_wait: Duration::from_secs(5),
+            batch: crate::harness::adapter::ReadLimit {
+                bytes: Some(64),
+                units: None,
+            },
+            ..EngineOptions::operator(Finality::Final, false)
+        },
+    )
+    .unwrap();
+    assert_eq!(report.root.inserted, 3);
+    assert_eq!(report.root.cursor.byte_offset, {
+        let whole = Fixture::new();
+        let path = whole.rollout("v0.160.1/paginated.jsonl", "");
+        whole.ingest(&path, false).unwrap().root.cursor.byte_offset
+    });
+}

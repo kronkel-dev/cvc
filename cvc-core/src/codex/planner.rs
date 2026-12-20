@@ -12,7 +12,7 @@
 //! resume point is kept in the cursor's carry, so a later window knows the
 //! model.
 use super::rollout::{
-    Generation, RolloutLine, RolloutWindow, ThreadMeta, TurnContext, TURN_CONTEXT_CARRY,
+    Generation, RolloutLine, RolloutWindow, ThreadKind, ThreadMeta, TurnContext, TURN_CONTEXT_CARRY,
 };
 use super::DRIFT;
 use crate::claude_code::transcript::{commit_candidates_from_command, worktree_relative};
@@ -151,7 +151,12 @@ struct Builder<'a> {
     turn_context: Option<TurnContext>,
     loose_children: Vec<Child>,
     first_prompt: Option<String>,
-    own_start: Option<SourcePosition>,
+    /// Where the thread's own history begins, by ordinal and by byte; each
+    /// unit is combined only with positions of its own kind.
+    own_from_ordinal: Option<u64>,
+    own_from_byte: Option<u64>,
+    /// The first response of the turn under way.
+    turn_first_response: usize,
     last_ordinal: Option<u64>,
     last_time: Option<DateTime<Utc>>,
 }
@@ -177,9 +182,22 @@ pub fn plan(window: &RolloutWindow, input: &PlanInput<'_>) -> Plan<JsonlCursor> 
             drift,
         };
     }
-    let own_start = [input.own_history_start.cloned(), meta.own_history_start()]
-        .into_iter()
-        .flatten()
+    // A position of one kind never orders against one of another: each is
+    // applied in its own unit, and a line inherited by either is skipped.
+    let starts = [input.own_history_start.cloned(), meta.own_history_start()];
+    let own_from_ordinal = starts
+        .iter()
+        .filter_map(|start| match start {
+            Some(SourcePosition::Ordinal(ordinal)) => Some(*ordinal),
+            _ => None,
+        })
+        .max();
+    let own_from_byte = starts
+        .iter()
+        .filter_map(|start| match start {
+            Some(SourcePosition::Byte(byte)) => Some(*byte),
+            _ => None,
+        })
         .max();
     let mut builder = Builder {
         input,
@@ -192,7 +210,9 @@ pub fn plan(window: &RolloutWindow, input: &PlanInput<'_>) -> Plan<JsonlCursor> 
         turn_context: window.turn_context.clone(),
         loose_children: Vec::new(),
         first_prompt: None,
-        own_start,
+        own_from_ordinal,
+        own_from_byte,
+        turn_first_response: 0,
         last_ordinal: window.from.last_ordinal,
         last_time: None,
     };
@@ -255,16 +275,19 @@ impl Builder<'_> {
     }
 
     fn inherited(&self, line: &RolloutLine) -> bool {
-        match &self.own_start {
-            Some(SourcePosition::Ordinal(start)) => line.ordinal.is_some_and(|o| o < *start),
-            Some(SourcePosition::Byte(start)) => line.offset < *start,
-            _ => false,
-        }
+        self.own_from_ordinal
+            .is_some_and(|start| line.ordinal.is_some_and(|ordinal| ordinal < start))
+            || self.own_from_byte.is_some_and(|start| line.offset < start)
     }
 
-    /// The person's text, or in a subagent the delegating agent's task.
+    /// The person's text, or in a subagent the delegating agent's task. A
+    /// review's text is Codex's own request to review, whether or not its
+    /// rollout names the thread that started it, so it is never a prompt.
     fn user_kind(&self) -> PartKind {
-        if self.input.role == ConversationRole::Subagent || self.meta.is_subagent() {
+        if self.input.role == ConversationRole::Subagent
+            || self.meta.is_subagent()
+            || self.meta.kind == ThreadKind::Review
+        {
             PartKind::Task
         } else {
             PartKind::Prompt
@@ -331,10 +354,13 @@ impl Builder<'_> {
         match kind {
             "task_started" | "turn_started" | "task_complete" | "turn_complete"
             | "turn_aborted" => {
+                // Every response of the turn that ended: a call of any of
+                // them still without a result never gets one.
                 self.seal();
-                if let Some(response) = self.responses.last_mut() {
+                for response in &mut self.responses[self.turn_first_response..] {
                     response.turn_ended = true;
                 }
+                self.turn_first_response = self.responses.len();
             }
             "item_completed" if self.paginated() => {
                 if let Some(item) = line.payload.get("item") {
@@ -741,6 +767,11 @@ impl Builder<'_> {
                 let commits = commit_candidates_from_command(&command, &text);
                 push_unique(&mut response.commits, commits);
             }
+        } else if let Some(response) = self.responses.last_mut() {
+            // A result whose call this window does not know still ends the
+            // response under way: the model output after it is the next
+            // response, whose stimulus it is.
+            response.outputs += 1;
         }
         self.push_stimulus(StimulusPart::tool_result(name.as_deref(), failed, text));
     }
@@ -1123,19 +1154,33 @@ fn patch_paths(input: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Text Codex injects as a user-role message in a legacy rollout without
-/// `content_item_kinds`: environment, instructions and abort notices.
+/// Whether user-role text in a legacy rollout without `content_item_kinds`
+/// is harness context. Codex wraps what it injects in a leading XML-like tag
+/// (`<environment_context>`, `<user_instructions>`, `<turn_aborted>`,
+/// `<permissions instructions>`, and tags of later versions) or an
+/// `# AGENTS.md` heading. It fails closed: any text that opens with such a tag
+/// is context, so a tag this version has never seen is not recorded as a
+/// person's prompt. A prompt that itself opens with a tag is counted, not
+/// recorded.
 fn is_injected_context(text: &str) -> bool {
     let text = text.trim_start();
-    [
-        "<environment_context>",
-        "<user_instructions>",
-        "<turn_aborted>",
-        "<permissions instructions>",
-        "# AGENTS.md instructions",
-    ]
-    .iter()
-    .any(|tag| text.starts_with(tag))
+    if text.starts_with("# AGENTS.md") {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        .count();
+    if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
+        return false;
+    }
+    // The tag closes on its line, after its name and any attributes.
+    let first_line = rest.lines().next().unwrap_or("");
+    matches!(rest.as_bytes().get(name_len), Some(b'>' | b' ' | b'/'))
+        && first_line[name_len..].contains('>')
 }
 
 /// A tool result's text, whether it failed, and the unfamiliar part types it
@@ -1223,6 +1268,37 @@ mod tests {
         assert!(!failed);
         assert_eq!(unrecorded, ["input_audio"]);
         assert!(!joined.contains("AAAA"));
+    }
+
+    /// Fails closed: any leading tag is harness context, a known one or not.
+    #[test]
+    fn harness_context_is_told_by_any_leading_tag() {
+        for context in [
+            "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>",
+            "<user_instructions>x</user_instructions>",
+            "<permissions instructions>x</permissions instructions>",
+            "  <turn_aborted>",
+            "<skills_instructions>a tag no version had yet</skills_instructions>",
+            "<collaboration_mode mode=\"plan\">x</collaboration_mode>",
+            "<ns:context/>",
+            "# AGENTS.md instructions for /w",
+            "# AGENTS.md",
+            // Anything under that heading counts, failing closed.
+            "# AGENTS.mdx and other headings like it",
+        ] {
+            assert!(is_injected_context(context), "{context:?}");
+        }
+        for prompt in [
+            "Fix the parser.",
+            "<",
+            "< not a tag>",
+            "<3 this works",
+            "<no closing bracket on this line\n>",
+            "1 < 2 > 0",
+            "# Agents notes",
+        ] {
+            assert!(!is_injected_context(prompt), "{prompt:?}");
+        }
     }
 
     #[test]
