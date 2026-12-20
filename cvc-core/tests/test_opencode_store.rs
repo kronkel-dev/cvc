@@ -1126,11 +1126,65 @@ fn the_children_of_one_session_are_capped() {
     let store = fixture.store();
     let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
     assert_eq!(
-        store.children(&root_session).unwrap().len(),
+        store.children(&root_session.id).unwrap().len(),
         cvc_core::opencode::family::MAX_MEMBERS
     );
     assert_eq!(
         store.family(&root_session).unwrap().len(),
         cvc_core::opencode::family::MAX_MEMBERS
     );
+}
+
+/// A family walk reads no more of a session row than it needs until the
+/// row passes the family check: rows that fail it hold a title that cannot
+/// be read at all, so a walk that read their full row would fail.
+#[test]
+fn a_family_walk_reads_only_what_it_checks_of_rows_that_fail() {
+    let row = |id: &str, parent: &str, directory: &str, created: i64| {
+        format!(
+            "INSERT INTO session(id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+               VALUES ('{id}', 'prj_fixture', '{parent}', 's', '{directory}', CAST(x'ff' AS TEXT), '1.19.6', {created}, {created});"
+        )
+    };
+    let sql = [
+        // A child elsewhere, and one created before its parent.
+        row(
+            "ses_fixture0000000000000081",
+            FAMILY_ROOT,
+            "/elsewhere",
+            T + 3_000,
+        ),
+        row("ses_fixture0000000000000082", FAMILY_ROOT, root(), T - 1),
+        // A session whose named parent is elsewhere.
+        row("ses_fixture0000000000000083", "", root(), T),
+        row(
+            "ses_fixture0000000000000084",
+            "ses_fixture0000000000000083",
+            root(),
+            T + 1,
+        ),
+        "UPDATE session SET directory = '/elsewhere' WHERE id = 'ses_fixture0000000000000083';"
+            .to_owned(),
+    ]
+    .concat();
+    let fixture = Fixture::with_sql("v1.19.6", &["children.json"], &sql);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    assert_eq!(store.family(&root_session).unwrap().len(), 4);
+    // The child's own row is read; its parent's, elsewhere, only as far as
+    // the check.
+    let child = store.session(CHILD_ONE).unwrap().unwrap();
+    assert_eq!(store.family_root(child).unwrap().id, FAMILY_ROOT);
+    let orphaned = "ses_fixture0000000000000084";
+    let session = cvc_core::opencode::model::Session {
+        title: None,
+        ..store.session(CHILD_ONE).unwrap().unwrap()
+    };
+    let session = cvc_core::opencode::model::Session {
+        id: orphaned.into(),
+        parent_id: Some("ses_fixture0000000000000083".into()),
+        ..session
+    };
+    assert_eq!(store.family_root(session.clone()).unwrap().id, orphaned);
+    assert_eq!(parent_relation(&store, &session).unwrap(), None);
 }

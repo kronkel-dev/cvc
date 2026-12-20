@@ -26,7 +26,7 @@
 //! child keeping its own parent. 2.x forks (`fork_session_id`) are not
 //! children and are never followed here.
 use super::model::Session;
-use super::store::{Store, StoreError};
+use super::store::{Link, Store, StoreError};
 use crate::db::{RelationEvidence, RelationKind, MAX_RELATION_DEPTH};
 use crate::harness::candidate::{ChildRef, ParentRef};
 use std::collections::HashSet;
@@ -46,7 +46,7 @@ pub struct Member {
 /// the child's row names it, the child was created no earlier than it, and
 /// both started in the same directory (OpenCode starts a child in its
 /// parent's directory).
-pub fn is_parent_of(parent: &Session, child: &Session) -> bool {
+pub fn is_parent_of(parent: &Link, child: &Link) -> bool {
     child.parent_id.as_deref() == Some(parent.id.as_str())
         && parent.id != child.id
         && child.time_created >= parent.time_created
@@ -59,23 +59,24 @@ fn same_directory(a: &str, b: &str) -> bool {
 }
 
 impl Store {
-    /// The parent `session` is a child of, when the rows agree
-    /// ([`is_parent_of`]).
-    fn parent_of(&self, session: &Session) -> Result<Option<Session>, StoreError> {
-        let Some(parent) = &session.parent_id else {
+    /// The parent `link` is a child of, when the rows agree
+    /// ([`is_parent_of`]): of the parent's row, only what the check needs
+    /// is read.
+    fn parent_of(&self, link: &Link) -> Result<Option<Link>, StoreError> {
+        let Some(parent) = &link.parent_id else {
             return Ok(None);
         };
         Ok(self
-            .session(parent)?
-            .filter(|parent| is_parent_of(parent, session)))
+            .link(parent)?
+            .filter(|parent| is_parent_of(parent, link)))
     }
 
     /// `session`'s ancestors, nearest first, for as long as each parent's
     /// own row agrees ([`is_parent_of`]), at most [`MAX_RELATION_DEPTH`]
     /// levels; `None` when the rows form a loop.
-    fn ancestors(&self, session: &Session) -> Result<Option<Vec<Session>>, StoreError> {
+    fn ancestors(&self, session: &Link) -> Result<Option<Vec<Link>>, StoreError> {
         let mut seen = HashSet::from([session.id.clone()]);
-        let mut ancestors: Vec<Session> = Vec::new();
+        let mut ancestors: Vec<Link> = Vec::new();
         for _ in 0..MAX_RELATION_DEPTH {
             let current = ancestors.last().unwrap_or(session);
             let Some(parent) = self.parent_of(current)? else {
@@ -93,8 +94,13 @@ impl Store {
     /// ([`Self::ancestors`]). Rows that form a loop make no family: the
     /// session is then its own root.
     pub fn family_root(&self, session: Session) -> Result<Session, StoreError> {
-        Ok(match self.ancestors(&session)? {
-            Some(mut ancestors) => ancestors.pop().unwrap_or(session),
+        let root = match self.ancestors(&Link::of(&session))? {
+            Some(mut ancestors) => ancestors.pop(),
+            None => None,
+        };
+        // The root's full row, once it has passed the checks.
+        Ok(match root {
+            Some(root) => self.session(&root.id)?.unwrap_or(session),
             None => session,
         })
     }
@@ -106,30 +112,30 @@ impl Store {
     pub fn family(&self, root: &Session) -> Result<Vec<Member>, StoreError> {
         let mut seen = HashSet::from([root.id.clone()]);
         let mut members = Vec::new();
-        let mut level = vec![root.clone()];
+        let mut level = vec![Link::of(root)];
         for depth in 1..=MAX_RELATION_DEPTH {
             let mut next = Vec::new();
             for parent in &level {
-                for child in self.children(parent)? {
+                for child in self.children(&parent.id)? {
                     if members.len() >= MAX_MEMBERS {
                         return Ok(members);
                     }
                     if !seen.insert(child.clone()) {
                         continue;
                     }
-                    // Read as its own row says, and kept only while that
-                    // row still names this parent.
-                    let Some(child) = self.session(&child)? else {
+                    // Checked by what its own row says, and read whole
+                    // only once it passes.
+                    let Some(link) = self.link(&child)? else {
                         continue;
                     };
-                    if !is_parent_of(parent, &child) {
+                    if !is_parent_of(parent, &link) {
                         continue;
                     }
-                    members.push(Member {
-                        session: child.clone(),
-                        depth,
-                    });
-                    next.push(child);
+                    let Some(session) = self.session(&child)? else {
+                        continue;
+                    };
+                    members.push(Member { session, depth });
+                    next.push(link);
                 }
             }
             if next.is_empty() {
@@ -146,7 +152,7 @@ impl Store {
 pub fn parent_relation(store: &Store, session: &Session) -> Result<Option<ParentRef>, StoreError> {
     // Rows whose ancestry loops make no relation.
     let Some(parent) = store
-        .ancestors(session)?
+        .ancestors(&Link::of(session))?
         .and_then(|ancestors| ancestors.into_iter().next())
     else {
         return Ok(None);
@@ -172,8 +178,8 @@ pub fn confirm_children(
             continue;
         }
         let named = store
-            .session(&child.agent_id)?
-            .is_some_and(|row| is_parent_of(session, &row));
+            .link(&child.agent_id)?
+            .is_some_and(|row| is_parent_of(&Link::of(session), &row));
         if named {
             confirmed.push(child);
         }
