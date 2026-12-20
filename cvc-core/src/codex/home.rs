@@ -395,7 +395,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_session_directories_must_be_codexs_own() {
+    fn rollout_path_checks_hold_for_the_session_directories() {
         let temp = tempfile::TempDir::new().unwrap();
         let home = CodexHome::at(temp.path().join("codex"));
         fs::create_dir_all(home.root()).unwrap();

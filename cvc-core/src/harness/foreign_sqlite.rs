@@ -66,11 +66,8 @@ mod tests {
             .ok()
     }
 
-    /// With the other application's writer open (its log and shared-memory
-    /// index beside the database) and with it closed, a read changes no byte
-    /// and creates no file in its directory, and cannot write.
     #[test]
-    fn a_read_changes_nothing_beside_the_database() {
+    fn rollout_path_checks_hold_for_the_index() {
         let temp = tempfile::TempDir::new().unwrap();
         let path = temp.path().join("state.sqlite");
         let writer = Connection::open(&path).unwrap();
