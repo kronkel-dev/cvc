@@ -42,16 +42,24 @@ use std::path::{Path, PathBuf};
 /// Directory below the CVC directory that holds per-harness records.
 const RECORD_DIR: &str = "harness";
 
-/// Record file name of `harness` inside [`RECORD_DIR`]: `<name>.path`.
-fn record_file(harness: HarnessId) -> String {
-    format!("{}.path", harness.name())
+/// Record file name of `name` inside [`RECORD_DIR`]: `<name>.path`.
+fn record_file(name: &str) -> String {
+    format!("{name}.path")
 }
 /// A path plus its newline. Longer than any real path, far shorter than junk.
 const MAX_RECORD_BYTES: u64 = 8 * 1024;
 
 /// Where `harness`'s record lives for this repository (it may not exist).
 pub fn record_path(layout: &RepositoryLayout, harness: HarnessId) -> PathBuf {
-    record_dir(layout).join(record_file(harness))
+    named_record_path(layout, harness.name())
+}
+
+/// Where the record called `name` lives. Besides one record per harness, the
+/// directory holds `git-hooks.path`, the binary the managed Git hooks run
+/// ([`crate::hooks::write_binary_record`]); every record has the same format
+/// and checks.
+pub fn named_record_path(layout: &RepositoryLayout, name: &str) -> PathBuf {
+    record_dir(layout).join(record_file(name))
 }
 
 fn record_dir(layout: &RepositoryLayout) -> PathBuf {
@@ -66,6 +74,11 @@ fn record_dir(layout: &RepositoryLayout) -> PathBuf {
 /// directory must already exist, so this never makes an uninitialized
 /// repository look initialized.
 pub fn write_record(layout: &RepositoryLayout, harness: HarnessId, binary: &Path) -> Result<()> {
+    write_named_record(layout, harness.name(), binary)
+}
+
+/// [`write_record`] for the record called `name`.
+pub fn write_named_record(layout: &RepositoryLayout, name: &str, binary: &Path) -> Result<()> {
     if !binary.is_absolute() {
         bail!("harness binary path must be absolute: {}", binary.display());
     }
@@ -102,7 +115,7 @@ pub fn write_record(layout: &RepositoryLayout, harness: HarnessId, binary: &Path
             }
         }
     }
-    let file = record_file(harness);
+    let file = record_file(name);
     let path = dir.join(&file);
     match fs::symlink_metadata(&path) {
         Ok(metadata) => refuse_unless_regular(&path, &metadata)?,
@@ -140,11 +153,16 @@ pub fn write_record(layout: &RepositoryLayout, harness: HarnessId, binary: &Path
 /// ownership discipline as the consent state): a record somebody else can
 /// edit would let them choose what the hook installs. Never panics.
 pub fn read_record(layout: &RepositoryLayout, harness: HarnessId) -> Result<Option<PathBuf>> {
+    read_named_record(layout, harness.name())
+}
+
+/// [`read_record`] for the record called `name`.
+pub fn read_named_record(layout: &RepositoryLayout, name: &str) -> Result<Option<PathBuf>> {
     let dir = record_dir(layout);
     if !inspect_dir(&dir)? {
         return Ok(None);
     }
-    let path = dir.join(record_file(harness));
+    let path = dir.join(record_file(name));
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -177,7 +195,7 @@ pub fn clear_record(layout: &RepositoryLayout, harness: HarnessId) -> Result<boo
     if !inspect_dir(&dir)? {
         return Ok(false);
     }
-    let path = dir.join(record_file(harness));
+    let path = dir.join(record_file(harness.name()));
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),

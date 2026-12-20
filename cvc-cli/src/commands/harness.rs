@@ -358,6 +358,66 @@ pub(crate) fn resolve_hook_binary(
     running(BinaryChoice::Running)
 }
 
+/// The binary `cvc init` records for the managed Git hooks: the running
+/// executable, steered away from the launcher's versioned cache as for the
+/// harness hooks ([`resolve_hook_binary`]).
+pub(crate) fn default_hook_binary() -> Result<PathBuf> {
+    let running = env::current_exe().context("cannot resolve the running cvc executable")?;
+    Ok(resolve_hook_binary(
+        &running,
+        home_dir().as_deref(),
+        env!("CARGO_PKG_VERSION"),
+        probe_version,
+    )
+    .path)
+}
+
+/// Points the managed Git hooks at `binary`: records it, unless a hook holds
+/// a block newer than this build (`outcomes` says so), whose newer binary must
+/// not be replaced by this one. Prints what it did; returns whether it was
+/// recorded.
+pub(crate) fn pin_git_hooks(
+    layout: &RepositoryLayout,
+    binary: &Path,
+    outcomes: &[hooks::HookInstallOutcome],
+) -> bool {
+    let newer: Vec<_> = outcomes
+        .iter()
+        .filter(|outcome| outcome.action == HookAction::SkippedNewer)
+        .collect();
+    for outcome in &newer {
+        eprintln!("{}", newer_block_warning(outcome));
+    }
+    if !newer.is_empty() {
+        eprintln!(
+            "  warning: kept the cvc binary the Git hooks run; run \"cvc init\" with the newer cvc instead"
+        );
+        return false;
+    }
+    match hooks::write_binary_record(layout, binary) {
+        Ok(()) => {
+            println!("Git hooks run {}", binary.display());
+            true
+        }
+        Err(error) => {
+            eprintln!(
+                "  warning: could not record the cvc binary the Git hooks run, so they skip with a note until \"cvc init\" succeeds: {}",
+                crate::terminal_text::sanitize_error_for_terminal(&format!("{error:#}"))
+            );
+            false
+        }
+    }
+}
+
+/// The warning for a hook left alone because it holds a newer CVC block.
+pub(crate) fn newer_block_warning(outcome: &hooks::HookInstallOutcome) -> String {
+    format!(
+        "warning: {} holds a CVC hook block from a newer cvc than {}; CVC left it as it is",
+        outcome.hook_path.display(),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// `cvc harness install <harness>`.
 pub async fn install(
     harness: HarnessId,
@@ -442,10 +502,40 @@ impl AdapterVisitor for Install {
                 (resolved.path, Some(resolved.choice))
             }
         };
-        if A::ID == HarnessId::ClaudeCode {
-            return install_claude_code(&layout, binary, choice);
+        let installed = if A::ID == HarnessId::ClaudeCode {
+            install_claude_code(&layout, binary.clone(), choice)
+        } else {
+            install_generic(adapter, &layout, &binary, scope)
+        };
+        // The Git hooks run the same binary: bring the blocks already there
+        // up to date (creating none the user removed) and record it.
+        if installed.is_ok() {
+            refresh_git_hooks(&layout, &binary);
         }
-        install_generic(adapter, &layout, &binary, scope)
+        installed
+    }
+}
+
+/// Upgrades the managed core Git hooks that are installed and points them
+/// at `binary`. Advisory: a failure here is a warning, never the install's.
+fn refresh_git_hooks(layout: &RepositoryLayout, binary: &Path) {
+    match hooks::upgrade_core(layout) {
+        Ok(outcomes) => {
+            for outcome in &outcomes {
+                if outcome.action == HookAction::Updated {
+                    println!(
+                        "  updated the CVC block in the {} Git hook at {}",
+                        outcome.hook_name,
+                        outcome.hook_path.display()
+                    );
+                }
+            }
+            pin_git_hooks(layout, binary, &outcomes);
+        }
+        Err(error) => eprintln!(
+            "  warning: could not update the CVC Git hooks: {}",
+            crate::terminal_text::sanitize_error_for_terminal(&format!("{error:#}"))
+        ),
     }
 }
 
@@ -710,6 +800,9 @@ fn enable_worktree_propagation(layout: &RepositoryLayout, binary: &Path) -> bool
             HookAction::SkippedNotShell => {
                 eprintln!("{}", super::hook::not_shell_warning(&outcome, Some(binary)));
                 complete = false;
+            }
+            HookAction::SkippedNewer => {
+                eprintln!("  {}", newer_block_warning(&outcome));
             }
         },
         Err(error) => {

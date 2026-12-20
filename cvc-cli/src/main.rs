@@ -331,6 +331,18 @@ fn error_text(error: &anyhow::Error, chain: bool) -> String {
 }
 
 async fn dispatch(cli: Cli) -> Result<()> {
+    // A managed Git hook block says which version it is; a block newer than
+    // this binary is declined with a note rather than run by a binary that
+    // predates what it expects.
+    if matches!(cli.command, Commands::Hook { .. }) {
+        if let Some(note) = cvc_core::hooks::newer_block_refusal(
+            std::env::var_os(cvc_core::hooks::HOOK_BLOCK_ENV).as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            eprintln!("{note}");
+            return Ok(());
+        }
+    }
     match cli.command {
         Commands::Init => {
             commands::init::run().await?;
