@@ -442,6 +442,33 @@ fn credential_named_values_are_not_recorded() {
     assert!(plan.candidates[1].stimulus[0].text.contains("PATH=/bin"));
 }
 
+/// A value named once is replaced wherever else the window shows it, a
+/// value printed alone included, and so is a value the reader knows of.
+#[test]
+fn a_credential_value_is_replaced_wherever_it_appears() {
+    let value = credential();
+    let other = ["9a8b7c6d", "-5e4f-", "3a2b-1c0d-", "9e8f7a6b5c4d"].concat();
+    let name = ["EXAMPLE", "_SESSION", "_TOKEN"].concat();
+    let transcript = [
+        line(json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"Show it."})),
+        line(json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"env; echo $X"}}]})),
+        line(json!({"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":0,"content":format!("Command output:\n{name}={value}\n{value}\n{other}\n")})),
+        line(json!({"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":format!("The value is {value}, and {other}.")})),
+    ]
+    .concat();
+    let mut window = window(
+        transcript.as_bytes(),
+        0,
+        &JsonlCursor::start("t"),
+        Encoding::Full,
+    );
+    window.withheld = vec![other.clone()];
+    let plan = antigravity::plan(&window, &input(Finality::Final, ConversationRole::Root));
+    let rendered = render(&plan).to_string();
+    assert!(!rendered.contains(&value), "{rendered}");
+    assert!(!rendered.contains(&other), "{rendered}");
+}
+
 /// Steps of the earlier generation: a result type per tool, and a shell
 /// result's exit code in its text.
 #[test]
