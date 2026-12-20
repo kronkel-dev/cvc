@@ -21,8 +21,8 @@
 //!   (the legacy format) cannot be placed in the new file and resumes at its
 //!   end.
 use super::rollout::{
-    turn_context_offset, CodexError, RolloutWindow, ThreadMeta, WindowParts, MAX_LINE_BYTES,
-    TURN_CONTEXT_CARRY,
+    turn_context_offset, CodexError, Generation, RolloutWindow, ThreadMeta, WindowParts,
+    MAX_LINE_BYTES, TURN_CONTEXT_CARRY,
 };
 use crate::harness::cursor::{EpochReason, JsonlCursor};
 use serde::Deserialize;
@@ -193,6 +193,32 @@ impl Body {
         Ok(None)
     }
 
+    /// The complete line that ends just before `end` (a line boundary),
+    /// without its newline, when it is within [`MAX_LINE_BYTES`].
+    pub fn line_before(&mut self, end: u64) -> Result<Option<Vec<u8>>, ReadError> {
+        if end == 0 {
+            return Ok(None);
+        }
+        let last = end - 1;
+        let mut start = last;
+        while start > 0 {
+            let from = start.saturating_sub(CHUNK as u64);
+            let chunk = self.range(from, start)?;
+            if let Some(found) = chunk.iter().rposition(|b| *b == b'\n') {
+                start = from + found as u64 + 1;
+                break;
+            }
+            start = from;
+            if last - start > MAX_LINE_BYTES as u64 {
+                return Ok(None);
+            }
+        }
+        if last - start > MAX_LINE_BYTES as u64 {
+            return Ok(None);
+        }
+        Ok(Some(self.range(start, last)?))
+    }
+
     /// The thread's description, from the first line.
     pub fn meta(&mut self) -> Result<(ThreadMeta, Vec<u8>), ReadError> {
         let first = self.line_at(0)?.ok_or(CodexError::Incomplete)?;
@@ -349,7 +375,7 @@ fn resolve(
         .as_ref()
         .is_none_or(|known| *known == meta.file_id);
     if same {
-        if on_line_boundary(body, from.byte_offset)? {
+        if on_line_boundary(body, from.byte_offset)? && holds_last_ordinal(body, meta, &from)? {
             return Ok((from, None));
         }
         let placed = by_ordinal(body, meta, &from)?;
@@ -383,6 +409,31 @@ fn on_line_boundary(body: &mut Body, offset: u64) -> Result<bool, ReadError> {
         return Ok(false);
     }
     Ok(body.range(offset - 1, offset)? == b"\n")
+}
+
+/// Whether the line before `from`'s offset still holds the ordinal the
+/// cursor last read, in a paginated rollout: a rollout rewritten in place
+/// can leave the offset on a line boundary of other records. A cursor
+/// without an ordinal, at the first record, or before a line that is not a
+/// record, is not judged by it.
+fn holds_last_ordinal(
+    body: &mut Body,
+    meta: &ThreadMeta,
+    from: &JsonlCursor,
+) -> Result<bool, ReadError> {
+    let Some(expected) = from.last_ordinal else {
+        return Ok(true);
+    };
+    if meta.generation != Generation::Paginated || from.byte_offset <= meta.first_line_end {
+        return Ok(true);
+    }
+    let Some(line) = body.line_before(from.byte_offset)? else {
+        return Ok(false);
+    };
+    let ordinal = serde_json::from_slice::<Head>(&line)
+        .ok()
+        .and_then(|head| head.ordinal);
+    Ok(ordinal.is_none_or(|ordinal| ordinal == expected))
 }
 
 /// The type and ordinal of a line, and nothing else of it.
@@ -651,6 +702,38 @@ mod tests {
         assert_eq!(read.replaced, Some(EpochReason::Rewritten));
         assert!(read.window.lines.is_empty());
         assert_eq!(read.trusted.byte_offset, cut.len() as u64);
+    }
+
+    /// A rollout rewritten in place under the same first line, where the
+    /// cursor's offset still lands on a line boundary: the line before it no
+    /// longer holds the cursor's last ordinal, and the cursor is placed by
+    /// ordinal.
+    #[test]
+    fn a_rewrite_that_keeps_the_line_boundary_is_placed_by_ordinal() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let first = meta_line("t", json!({}));
+        let original = rollout(&first, &[1, 2, 3, 4, 5].map(|n| line(n, "event_msg")));
+        let path = written(&temp, "r.jsonl", &original);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &JsonlCursor::start("r"), None, false).unwrap();
+        let mut cursor = JsonlCursor::start("r").at(read.window.lines[4].offset);
+        cursor.file_id = Some(read.window.meta.file_id.clone());
+        cursor.last_ordinal = Some(3);
+
+        let rewritten = rollout(&first, &[1, 2, 5, 6, 7].map(|n| line(n, "event_msg")));
+        assert_eq!(rewritten.len(), original.len());
+        let path = written(&temp, "r.jsonl", &rewritten);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &cursor, None, false).unwrap();
+        assert_eq!(read.replaced, Some(EpochReason::Rewritten));
+        assert_eq!(read.window.lines[0].ordinal, Some(5));
+
+        // Unchanged: read on from the cursor, in the same epoch.
+        let path = written(&temp, "r.jsonl", &original);
+        let mut body = Body::open(&path, false).unwrap();
+        let read = read_window(&mut body, "r", &cursor, None, false).unwrap();
+        assert_eq!(read.replaced, None);
+        assert_eq!(read.window.lines[0].ordinal, Some(4));
     }
 
     #[cfg(unix)]
