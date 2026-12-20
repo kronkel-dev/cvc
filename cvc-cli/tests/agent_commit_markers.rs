@@ -87,8 +87,8 @@ fn acknowledge_capture(fixture: &Fixture) {
 
 /// The markers of the agents whose channel the acknowledgement can cover in
 /// this build, and of those it cannot (they have no adapter yet).
-const COVERED: [(&str, &str); 2] = [MARKERS[0], MARKERS[1]];
-const NOT_COVERABLE: [(&str, &str); 2] = [MARKERS[2], MARKERS[3]];
+const COVERED: [(&str, &str); 3] = [MARKERS[0], MARKERS[1], MARKERS[2]];
+const NOT_COVERABLE: [(&str, &str); 1] = [MARKERS[3]];
 
 fn initialized() -> Fixture {
     let fixture = Fixture::new();

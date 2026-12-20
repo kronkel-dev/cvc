@@ -1,16 +1,16 @@
 //! The shared harness pieces with a second adapter (#187).
 //!
 //! `Fake` is a minimal adapter of the kind a v0.8.0 lane writes: it reads a
-//! JSONL record of its own invented shape and stands in for OpenCode, which has
+//! JSONL record of its own invented shape and stands in for Cursor, which has
 //! no adapter in this build. The engine records only for a registered
-//! adapter, so each test registers `Fake` for OpenCode on its own thread
+//! adapter, so each test registers `Fake` for Cursor on its own thread
 //! ([`crate::harness::test_registry`], which exists in this crate's unit
 //! tests only). Nothing here is a real agent's format, and nothing is a
 //! captured prompt.
 //!
-//! OpenCode cannot be acknowledged in this build (it has no notice yet), so a
+//! Cursor cannot be acknowledged in this build (it has no notice yet), so a
 //! test that needs it covered writes the channel into `privacy.json` itself,
-//! as an acknowledgement given by a build that can capture OpenCode would.
+//! as an acknowledgement given by a build that can capture Cursor would.
 use crate::db::{CvcStore, DbError, RelationEvidence, RelationKind, StoredHarnessCursor};
 use crate::harness::adapter::{
     CallerVerdict, FamilyRead, HarnessStatus, HookCaller, HookEnv, HookRequest, InstallContext,
@@ -73,7 +73,7 @@ fn take_limits() -> Vec<Option<u64>> {
 /// The fake record's format, pinned to major version 1.
 const FAKE_DRIFT: DriftRule = DriftRule {
     pin: FormatPin {
-        harness: HarnessId::OpenCode,
+        harness: HarnessId::Cursor,
         supported_major: &[1],
         verified: &["1.0"],
     },
@@ -132,7 +132,7 @@ impl HookCaller for Fake {
 }
 
 impl RecordSource for Fake {
-    const ID: HarnessId = HarnessId::OpenCode;
+    const ID: HarnessId = HarnessId::Cursor;
     type Source = PathBuf;
     type Cursor = JsonlCursor;
     type Window = FakeWindow;
@@ -176,7 +176,7 @@ impl RecordSource for Fake {
     }
     /// The recorded family, and as members to read in this run the ones
     /// whose `<agent id>.member.jsonl` is beside the root's record. A
-    /// `withdraw-coverage` file there names a `privacy.json` whose OpenCode
+    /// `withdraw-coverage` file there names a `privacy.json` whose Cursor
     /// coverage is withdrawn now: a test's hook between the root's batch and
     /// the rest of the run.
     fn family(
@@ -187,12 +187,12 @@ impl RecordSource for Fake {
         let family = Family::from_relations(store, Self::ID, &root.family_root)?;
         let directory = root.source.parent().unwrap();
         if let Ok(privacy_json) = fs::read_to_string(directory.join("withdraw-coverage")) {
-            withdraw_opencode(Path::new(privacy_json.trim()));
+            withdraw_cursor(Path::new(privacy_json.trim()));
         }
         let members = family
             .members()
             .filter_map(|id| {
-                let agent = id.strip_prefix("opencode:")?;
+                let agent = id.strip_prefix("cursor:")?;
                 let source = directory.join(format!("{agent}.member.jsonl"));
                 source.exists().then(|| Located {
                     conversation_id: id.to_owned(),
@@ -428,14 +428,14 @@ fn at(seconds: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Removes OpenCode from the channels the acknowledgement in `privacy_json`
+/// Removes Cursor from the channels the acknowledgement in `privacy_json`
 /// covers.
-fn withdraw_opencode(privacy_json: &Path) {
+fn withdraw_cursor(privacy_json: &Path) {
     let mut state: Value = serde_json::from_slice(&fs::read(privacy_json).unwrap()).unwrap();
     state["capture_acknowledged_channels"]
         .as_array_mut()
         .unwrap()
-        .retain(|channel| channel != "opencode");
+        .retain(|channel| channel != "cursor");
     fs::write(privacy_json, serde_json::to_vec(&state).unwrap()).unwrap();
 }
 
@@ -445,8 +445,8 @@ enum Ack {
     None,
     /// As 0.7.1 and later record it: the legacy channels only.
     Legacy,
-    /// As a build that captures OpenCode would record it.
-    WithOpenCode,
+    /// As a build that captures Cursor would record it.
+    WithCursor,
 }
 
 struct Fixture {
@@ -458,7 +458,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A repository with a CVC store, `ack`, and `Fake` registered for OpenCode
+    /// A repository with a CVC store, `ack`, and `Fake` registered for Cursor
     /// on this test's thread.
     fn new(ack: Ack) -> Self {
         test_registry::register::<Fake>();
@@ -493,16 +493,16 @@ impl Fixture {
                 let _ = fs::remove_file(&path);
                 return;
             }
-            Ack::Legacy | Ack::WithOpenCode => {
+            Ack::Legacy | Ack::WithCursor => {
                 privacy::acknowledge_capture(self.layout.repository()).unwrap()
             }
         }
-        if ack == Ack::WithOpenCode {
+        if ack == Ack::WithCursor {
             let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             state["capture_acknowledged_channels"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!("opencode"));
+                .push(json!("cursor"));
             fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         }
     }
@@ -595,13 +595,13 @@ impl Fixture {
     }
 
     fn linked(&self, conversation: &str, key: &str) -> bool {
-        let id = derived_interaction_id(HarnessId::OpenCode, conversation, key);
+        let id = derived_interaction_id(HarnessId::Cursor, conversation, key);
         self.count(&format!(
             "SELECT COUNT(*) FROM artifact_links WHERE interaction_id='{id}'"
         )) > 0
     }
 
-    /// OpenCode coverage is withdrawn once the root's batch has committed.
+    /// Cursor coverage is withdrawn once the root's batch has committed.
     fn withdraw_after_the_root(&self) {
         fs::write(
             self.root.join("withdraw-coverage"),
@@ -616,7 +616,7 @@ impl Fixture {
 
     /// The commits the fake's response `key` of `conversation` is linked to.
     fn links_of(&self, conversation: &str, key: &str) -> Vec<String> {
-        let id = derived_interaction_id(HarnessId::OpenCode, conversation, key);
+        let id = derived_interaction_id(HarnessId::Cursor, conversation, key);
         self.conn()
             .prepare(
                 "SELECT git_commit_hash FROM artifact_links WHERE interaction_id=?1 ORDER BY 1",
@@ -714,7 +714,7 @@ impl Fixture {
         let worktree = self.layout.worktree_origin().unwrap();
         self.conn()
             .execute(
-                "INSERT INTO interactions(id,conversation_id,timestamp,author,user_prompt,capture_source,scrubber_version,capture_worktree) VALUES (?1,?2,?3,'agent','a response','opencode',1,?4)",
+                "INSERT INTO interactions(id,conversation_id,timestamp,author,user_prompt,capture_source,scrubber_version,capture_worktree) VALUES (?1,?2,?3,'agent','a response','cursor',1,?4)",
                 params![id, conversation, T0 + seconds, worktree],
             )
             .unwrap();
@@ -759,7 +759,7 @@ fn response(key: &str, seconds: i64) -> Value {
 /// records nothing twice and keeps the cursor where it is.
 #[test]
 fn a_second_adapter_ingests_through_the_engine() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let mut summarised = response("resp:2", 20);
     summarised["summary"] = json!("looked at the retry loop");
     summarised["blocks"] = json!(["text", "mystery", "evil] name"]);
@@ -775,7 +775,7 @@ fn a_second_adapter_ingests_through_the_engine() {
 
     let report = fixture.ingest(&path, "t1").unwrap();
     let root = &report.root;
-    assert_eq!(root.conversation_id, "opencode:t1");
+    assert_eq!(root.conversation_id, "cursor:t1");
     assert_eq!((root.inserted, root.already_present), (2, 0));
     assert_eq!(root.unrecorded, ["mystery", "unknown-type"]);
     assert_eq!(root.drift.placeholders["mystery"], 1);
@@ -800,11 +800,11 @@ fn a_second_adapter_ingests_through_the_engine() {
         .unwrap();
     assert!(sources
         .iter()
-        .all(|(conversation, source, _)| conversation == "opencode:t1" && source == "opencode"));
+        .all(|(conversation, source, _)| conversation == "cursor:t1" && source == "cursor"));
     assert_eq!(sources[1].2, "done\n\n[mystery]\n\n[unknown-type]");
     let title: String = conn
         .query_row(
-            "SELECT title FROM conversations WHERE id='opencode:t1'",
+            "SELECT title FROM conversations WHERE id='cursor:t1'",
             [],
             |row| row.get(0),
         )
@@ -812,7 +812,7 @@ fn a_second_adapter_ingests_through_the_engine() {
     assert_eq!(title, "fix the flaky test");
 
     // The provider summary is marked, and reads back as one.
-    let id = derived_interaction_id(HarnessId::OpenCode, "opencode:t1", "resp:2");
+    let id = derived_interaction_id(HarnessId::Cursor, "cursor:t1", "resp:2");
     let cot: String = conn
         .query_row(
             "SELECT model_cot FROM interactions WHERE id=?1",
@@ -837,12 +837,12 @@ fn a_second_adapter_ingests_through_the_engine() {
         .unwrap();
     assert_eq!(
         parent,
-        Some(derived_interaction_id(HarnessId::OpenCode, "opencode:t1", "resp:1").to_string())
+        Some(derived_interaction_id(HarnessId::Cursor, "cursor:t1", "resp:1").to_string())
     );
     // No 0.7.x row for a harness other than Claude Code.
     assert!(fixture
         .store
-        .harness_ingest_cursor("opencode", "opencode:t1")
+        .harness_ingest_cursor("cursor", "cursor:t1")
         .unwrap()
         .is_none());
 
@@ -863,12 +863,12 @@ fn a_second_adapter_ingests_through_the_engine() {
 /// the cursor it committed.
 #[test]
 fn the_cursor_codec_round_trips_through_the_store() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let path = fixture.record("t1", &[response("resp:1", 10)]);
     let report = fixture.ingest(&path, "t1").unwrap();
     let stored: StoredHarnessCursor = fixture
         .store
-        .harness_cursor(HarnessId::OpenCode, "opencode:t1")
+        .harness_cursor(HarnessId::Cursor, "cursor:t1")
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -888,7 +888,7 @@ fn the_cursor_codec_round_trips_through_the_store() {
 /// An unknown major version fails loudly and writes nothing.
 #[test]
 fn an_unknown_major_version_fails_loudly_and_writes_nothing() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let mut later = response("resp:2", 20);
     later["v"] = json!("2.0");
     let path = fixture.record("t1", &[response("resp:1", 10), later]);
@@ -905,12 +905,12 @@ fn an_unknown_major_version_fails_loudly_and_writes_nothing() {
     }
     assert!(fixture
         .store
-        .get_conversation("opencode:t1")
+        .get_conversation("cursor:t1")
         .unwrap()
         .is_none());
     assert!(fixture
         .store
-        .harness_cursor(HarnessId::OpenCode, "opencode:t1")
+        .harness_cursor(HarnessId::Cursor, "cursor:t1")
         .unwrap()
         .is_none());
     assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 0);
@@ -921,14 +921,14 @@ fn an_unknown_major_version_fails_loudly_and_writes_nothing() {
 /// row another source recorded in a member's conversation.
 #[test]
 fn the_family_rescue_claims_only_its_own_harness_rows() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     // The subagent's own record first.
     let child = fixture.record("c1", &[response("resp:c", 10)]);
     fixture.ingest(&child, "c1").unwrap();
     // A row another source recorded in the subagent's conversation (as a
     // 0.7.x MCP client could), floating, in this worktree, before the commit.
     let mcp = "6b1f0c0e-1111-4aaa-8bbb-000000000042";
-    fixture.foreign_row("opencode:c1", mcp, 15);
+    fixture.foreign_row("cursor:c1", mcp, 15);
     // The root names the subagent and the commit it made.
     let sha = fixture.commit(100);
     let mut committing = response("resp:r", 30);
@@ -940,21 +940,21 @@ fn the_family_rescue_claims_only_its_own_harness_rows() {
     assert_eq!(report.root.relations_recorded, 1);
     let relation = fixture
         .store
-        .conversation_relation("opencode:c1")
+        .conversation_relation("cursor:c1")
         .unwrap()
         .unwrap();
-    assert_eq!(relation.parent_id, "opencode:r1");
+    assert_eq!(relation.parent_id, "cursor:r1");
     assert_eq!(
         relation.spawn_interaction_id,
         Some(derived_interaction_id(
-            HarnessId::OpenCode,
-            "opencode:r1",
+            HarnessId::Cursor,
+            "cursor:r1",
             "resp:r"
         ))
     );
     assert_eq!((report.linked.root, report.linked.members), (1, 1));
-    assert!(fixture.linked("opencode:r1", "resp:r"));
-    assert!(fixture.linked("opencode:c1", "resp:c"));
+    assert!(fixture.linked("cursor:r1", "resp:r"));
+    assert!(fixture.linked("cursor:c1", "resp:c"));
     assert_eq!(
         fixture.count(&format!(
             "SELECT COUNT(*) FROM artifact_links WHERE interaction_id='{mcp}'"
@@ -973,7 +973,7 @@ fn an_uncovered_channel_captures_nothing_and_moves_no_cursor() {
         (
             Ack::Legacy,
             CaptureCoverage::NotCovering {
-                channel: PassiveChannel::Harness(HarnessId::OpenCode),
+                channel: PassiveChannel::Harness(HarnessId::Cursor),
             },
         ),
     ] {
@@ -1004,7 +1004,7 @@ fn a_registered_harness_cannot_be_registered_again() {
 /// links nothing, not even the root's floating reasoning before it.
 #[test]
 fn a_failing_members_commit_links_nothing() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let sha = fixture.commit(100);
     let mut root = response("resp:r", 30);
     root["child"] = json!("c1");
@@ -1014,7 +1014,7 @@ fn a_failing_members_commit_links_nothing() {
     fixture.record("c1.member", &[committing]);
     // The member's conversation holds another source's row, so its batch is
     // refused.
-    fixture.foreign_row("opencode:c1", "6b1f0c0e-1111-4aaa-8bbb-000000000043", 5);
+    fixture.foreign_row("cursor:c1", "6b1f0c0e-1111-4aaa-8bbb-000000000043", 5);
 
     let error = fixture.ingest(&root, "r1").unwrap_err();
     assert!(
@@ -1024,8 +1024,8 @@ fn a_failing_members_commit_links_nothing() {
     assert!(fixture
         .store
         .interaction_exists(&derived_interaction_id(
-            HarnessId::OpenCode,
-            "opencode:r1",
+            HarnessId::Cursor,
+            "cursor:r1",
             "resp:r"
         ))
         .unwrap());
@@ -1044,7 +1044,7 @@ fn an_uncovered_channel_reads_nothing() {
         Err(EngineError::Privacy(PrivacyError::NotCovered(_)))
     ));
     // Covered, the same record is read, and its absence is what fails.
-    let covered = Fixture::new(Ack::WithOpenCode);
+    let covered = Fixture::new(Ack::WithCursor);
     assert!(matches!(
         covered.ingest(&missing(&covered), "t1"),
         Err(EngineError::Adapter(FakeError::Io(_)))
@@ -1057,7 +1057,7 @@ fn an_uncovered_channel_reads_nothing() {
 /// run: the root's commit links nothing.
 #[test]
 fn a_member_after_coverage_is_withdrawn_reads_nothing_and_nothing_is_linked() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let sha = fixture.commit(100);
     let mut root = response("resp:r", 30);
     root["child"] = json!("c1");
@@ -1070,16 +1070,16 @@ fn a_member_after_coverage_is_withdrawn_reads_nothing_and_nothing_is_linked() {
         Err(EngineError::Privacy(PrivacyError::NotCovered(coverage))) => assert_eq!(
             coverage,
             CaptureCoverage::NotCovering {
-                channel: PassiveChannel::Harness(HarnessId::OpenCode)
+                channel: PassiveChannel::Harness(HarnessId::Cursor)
             }
         ),
         other => panic!("{:?}", other.map(|_| ())),
     }
-    assert!(!fixture.linked("opencode:r1", "resp:r"));
+    assert!(!fixture.linked("cursor:r1", "resp:r"));
     assert_eq!(fixture.count("SELECT COUNT(*) FROM artifact_links"), 0);
     assert!(fixture
         .store
-        .harness_cursor(HarnessId::OpenCode, "opencode:c1")
+        .harness_cursor(HarnessId::Cursor, "cursor:c1")
         .unwrap()
         .is_none());
 }
@@ -1090,7 +1090,7 @@ fn a_member_after_coverage_is_withdrawn_reads_nothing_and_nothing_is_linked() {
 #[test]
 fn the_rescue_runs_only_while_the_channel_is_covered() {
     let run = |withdraw: bool| {
-        let fixture = Fixture::new(Ack::WithOpenCode);
+        let fixture = Fixture::new(Ack::WithCursor);
         let sha = fixture.commit(100);
         let mut root = response("resp:r", 30);
         root["commit"] = json!(sha);
@@ -1105,12 +1105,12 @@ fn the_rescue_runs_only_while_the_channel_is_covered() {
     assert!(report.rescue_skipped);
     assert_eq!(report.root.inserted, 1);
     assert_eq!((report.linked.root, report.linked.members), (0, 0));
-    assert!(!withdrawn.linked("opencode:r1", "resp:r"));
+    assert!(!withdrawn.linked("cursor:r1", "resp:r"));
 
     let (covered, report) = run(false);
     assert!(!report.rescue_skipped);
     assert_eq!(report.linked.root, 1);
-    assert!(covered.linked("opencode:r1", "resp:r"));
+    assert!(covered.linked("cursor:r1", "resp:r"));
 }
 
 /// Relations the store would refuse are checked before the batch: a child
@@ -1119,7 +1119,7 @@ fn the_rescue_runs_only_while_the_channel_is_covered() {
 /// batch with its other relations commits.
 #[test]
 fn relations_the_store_would_refuse_are_left_out_not_the_batch() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let mut myself = response("resp:1", 10);
     myself["child"] = json!("r1");
     let mut unsafe_child = response("resp:2", 20);
@@ -1140,14 +1140,14 @@ fn relations_the_store_would_refuse_are_left_out_not_the_batch() {
     );
     let relation = fixture
         .store
-        .conversation_relation("opencode:c1")
+        .conversation_relation("cursor:c1")
         .unwrap()
         .unwrap();
-    assert_eq!(relation.parent_id, "opencode:r1");
+    assert_eq!(relation.parent_id, "cursor:r1");
     assert_eq!(relation.spawn_call_id, None);
     assert!(fixture
         .store
-        .conversation_relation("opencode:r1")
+        .conversation_relation("cursor:r1")
         .unwrap()
         .is_none());
 }
@@ -1157,7 +1157,7 @@ fn relations_the_store_would_refuse_are_left_out_not_the_batch() {
 /// a revert file) are not recorded as this one's.
 #[test]
 fn inherited_history_is_skipped_from_where_the_reader_says_it_ends() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let fork = fixture.record(
         "f1",
         &[
@@ -1221,7 +1221,7 @@ fn forty(fixture: &Fixture) -> (PathBuf, u64) {
 /// work by over half a second in the last batch to miss it.
 #[test]
 fn a_two_second_budget_stops_between_batches_and_the_next_run_goes_on() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let (path, line) = forty(&fixture);
     // Every read takes at least 330 ms, and a batch reads two responses:
     // twenty batches would take over six seconds. Four batches fit (three
@@ -1273,7 +1273,7 @@ fn a_two_second_budget_stops_between_batches_and_the_next_run_goes_on() {
     // And the run was over by its deadline.
     assert!(took < budget, "{took:?}: {log:?}");
     assert!(report.backlog);
-    assert_eq!(backlog_ids(&fixture.store), ["opencode:t1"]);
+    assert_eq!(backlog_ids(&fixture.store), ["cursor:t1"]);
 
     fs::remove_file(fixture.root.join("delay-ms")).unwrap();
     let rest = fixture.ingest(&path, "t1").unwrap();
@@ -1291,7 +1291,7 @@ fn a_two_second_budget_stops_between_batches_and_the_next_run_goes_on() {
 /// that reads everything takes the flag away.
 #[test]
 fn any_run_out_of_time_sets_the_backlog_flag_until_one_reads_everything() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let (path, _) = forty(&fixture);
     let past = |finality| batched(Some(Instant::now()), 1024, finality);
     let incremental = fixture
@@ -1302,7 +1302,7 @@ fn any_run_out_of_time_sets_the_backlog_flag_until_one_reads_everything() {
     // Only the flag was written, at the start of the record.
     let cursor = fixture
         .store
-        .harness_cursor(HarnessId::OpenCode, "opencode:t1")
+        .harness_cursor(HarnessId::Cursor, "cursor:t1")
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1314,7 +1314,7 @@ fn any_run_out_of_time_sets_the_backlog_flag_until_one_reads_everything() {
         .unwrap();
     assert!(final_run.cut_short && final_run.backlog);
     assert_eq!(final_run.root.inserted, 0);
-    assert_eq!(backlog_ids(&fixture.store), ["opencode:t1"]);
+    assert_eq!(backlog_ids(&fixture.store), ["cursor:t1"]);
     let again = fixture
         .ingest_options(&path, "t1", past(Finality::Incremental))
         .unwrap();
@@ -1335,7 +1335,7 @@ fn any_run_out_of_time_sets_the_backlog_flag_until_one_reads_everything() {
 /// per MiB: a batch that only grows the window measures nothing.
 #[test]
 fn a_grown_window_carries_over_to_the_next_run() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     // A 20 KiB response, then one of 300 KiB and a small one.
     let mut first = response("resp:a", 1);
     first["text"] = json!("x".repeat(20 * 1024));
@@ -1394,12 +1394,12 @@ fn a_grown_window_carries_over_to_the_next_run() {
 /// and waited out in full before the run gives up, well inside the budget.
 #[test]
 fn a_two_second_budget_waits_a_quarter_second_for_the_lock() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let (path, _) = forty(&fixture);
     let _held = FamilyLock::acquire(
         &fixture.layout.cvc_dir(),
-        HarnessId::OpenCode.name(),
-        "opencode:t1",
+        HarnessId::Cursor.name(),
+        "cursor:t1",
         Duration::ZERO,
     )
     .unwrap()
@@ -1442,7 +1442,7 @@ fn a_two_second_budget_waits_a_quarter_second_for_the_lock() {
 /// stored evidence, as one run of the whole record does.
 #[test]
 fn a_run_that_fails_between_batches_loses_nothing_and_the_next_run_links_its_commit() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let sha = fixture.commit(100);
     let mut lines: Vec<Value> = (0..10)
         .map(|n| response(&format!("resp:{n:02}"), 10 * n))
@@ -1472,7 +1472,7 @@ fn a_run_that_fails_between_batches_loses_nothing_and_the_next_run_links_its_com
     assert_eq!(
         fixture
             .store
-            .harness_commit_evidence(HarnessId::OpenCode, "opencode:t1")
+            .harness_commit_evidence(HarnessId::Cursor, "cursor:t1")
             .unwrap()
             .len(),
         1
@@ -1488,10 +1488,7 @@ fn a_run_that_fails_between_batches_loses_nothing_and_the_next_run_links_its_com
     assert_eq!(fixture.count("SELECT COUNT(*) FROM interactions"), 10);
     assert_eq!(report.linked.root, 10);
     for n in 0..10 {
-        assert!(
-            fixture.linked("opencode:t1", &format!("resp:{n:02}")),
-            "{n}"
-        );
+        assert!(fixture.linked("cursor:t1", &format!("resp:{n:02}")), "{n}");
     }
 }
 
@@ -1504,7 +1501,7 @@ fn a_run_that_fails_between_batches_loses_nothing_and_the_next_run_links_its_com
 /// not bound the rescue, so many runs link as one manual run does.
 #[test]
 fn every_commit_known_claims_only_the_reasoning_since_the_one_before() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let set_window = |fixture: &Fixture, seconds: &str| {
         fixture
             .layout
@@ -1543,7 +1540,7 @@ fn every_commit_known_claims_only_the_reasoning_since_the_one_before() {
         ("resp:c2", &c2),
     ] {
         assert_eq!(
-            fixture.links_of("opencode:t1", key),
+            fixture.links_of("cursor:t1", key),
             std::slice::from_ref(commit),
             "{key}"
         );
@@ -1556,12 +1553,12 @@ fn every_commit_known_claims_only_the_reasoning_since_the_one_before() {
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.root.inserted, report.linked.root), (1, 1));
     assert_eq!(
-        fixture.links_of("opencode:t1", "resp:late"),
+        fixture.links_of("cursor:t1", "resp:late"),
         std::slice::from_ref(&c1)
     );
 
     // One manual run of the whole record links exactly the same.
-    let manual = Fixture::new(Ack::WithOpenCode);
+    let manual = Fixture::new(Ack::WithCursor);
     set_window(&manual, "0");
     assert_eq!((manual.commit(100_000), manual.commit(100_100)), (c1, c2));
     let path = manual.record("t1", &lines);
@@ -1573,7 +1570,7 @@ fn every_commit_known_claims_only_the_reasoning_since_the_one_before() {
 /// it gets no new links, and the run says so.
 #[test]
 fn a_rewritten_commit_is_not_replayed() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let c1 = fixture.commit(100);
     let mut committing = response("resp:c1", 90);
     committing["commit"] = json!(c1);
@@ -1588,7 +1585,7 @@ fn a_rewritten_commit_is_not_replayed() {
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!(report.root.inserted, 1);
     assert_eq!((report.linked.root, report.not_replayed), (0, 1));
-    assert!(fixture.links_of("opencode:t1", "resp:late").is_empty());
+    assert!(fixture.links_of("cursor:t1", "resp:late").is_empty());
 
     // A later commit, recorded (and so replayed), claims only what follows
     // the commit left behind, which still bounds it.
@@ -1601,10 +1598,10 @@ fn a_rewritten_commit_is_not_replayed() {
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.root.inserted, report.linked.root), (1, 1));
     assert_eq!(
-        fixture.links_of("opencode:t1", "resp:c2"),
+        fixture.links_of("cursor:t1", "resp:c2"),
         std::slice::from_ref(&c2)
     );
-    assert!(fixture.links_of("opencode:t1", "resp:late").is_empty());
+    assert!(fixture.links_of("cursor:t1", "resp:late").is_empty());
 
     // The next run only reads resp:c2 again: nothing new, nothing pending,
     // so its rescue replays nothing, yet the stored commits still bound the
@@ -1612,8 +1609,8 @@ fn a_rewritten_commit_is_not_replayed() {
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.root.inserted, report.root.already_present), (0, 1));
     assert_eq!(report.linked, FamilyLinks::default());
-    assert!(fixture.links_of("opencode:t1", "resp:late").is_empty());
-    assert_eq!(fixture.links_of("opencode:t1", "resp:c2"), [c2]);
+    assert!(fixture.links_of("cursor:t1", "resp:late").is_empty());
+    assert_eq!(fixture.links_of("cursor:t1", "resp:c2"), [c2]);
 }
 
 /// A commit reported in another worktree is not replayed here, and yet it
@@ -1622,7 +1619,7 @@ fn a_rewritten_commit_is_not_replayed() {
 /// later commit.
 #[test]
 fn a_commit_reported_in_another_worktree_still_bounds_this_ones() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let c1 = fixture.commit(100);
     let other = fixture.linked_worktree();
     let mut committing = response("resp:c1", 90);
@@ -1641,12 +1638,12 @@ fn a_commit_reported_in_another_worktree_still_bounds_this_ones() {
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!(report.root.inserted, 2);
     assert_eq!((report.linked.root, report.not_replayed), (1, 1));
-    assert_eq!(fixture.links_of("opencode:t1", "resp:c2"), [c2]);
-    assert!(fixture.links_of("opencode:t1", "resp:early").is_empty());
+    assert_eq!(fixture.links_of("cursor:t1", "resp:c2"), [c2]);
+    assert!(fixture.links_of("cursor:t1", "resp:early").is_empty());
     // Without replay, as with it.
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!(report.root.inserted, 0);
-    assert!(fixture.links_of("opencode:t1", "resp:early").is_empty());
+    assert!(fixture.links_of("cursor:t1", "resp:early").is_empty());
 }
 
 /// A branch deleted after it was pushed, or a tagged commit, is still
@@ -1654,7 +1651,7 @@ fn a_commit_reported_in_another_worktree_still_bounds_this_ones() {
 /// commit is replayed.
 #[test]
 fn a_commit_a_remote_tracking_branch_or_a_tag_reaches_is_replayed() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let repo = fixture.layout.repository();
     let c1 = fixture.commit(100);
     let mut committing = response("resp:c1", 90);
@@ -1674,7 +1671,7 @@ fn a_commit_a_remote_tracking_branch_or_a_tag_reaches_is_replayed() {
     let path = fixture.record("t1", &lines);
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.linked.root, report.not_replayed), (1, 0));
-    assert_eq!(fixture.links_of("opencode:t1", "resp:late"), [c1]);
+    assert_eq!(fixture.links_of("cursor:t1", "resp:late"), [c1]);
 
     let c2 = fixture.commit(200);
     let mut second = response("resp:c2", 190);
@@ -1694,7 +1691,7 @@ fn a_commit_a_remote_tracking_branch_or_a_tag_reaches_is_replayed() {
     let path = fixture.record("t1", &lines);
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.linked.root, report.not_replayed), (1, 0));
-    assert_eq!(fixture.links_of("opencode:t1", "resp:later"), [c2]);
+    assert_eq!(fixture.links_of("cursor:t1", "resp:later"), [c2]);
 }
 
 /// Only the commits from the latest one before the family's oldest floating
@@ -1702,7 +1699,7 @@ fn a_commit_a_remote_tracking_branch_or_a_tag_reaches_is_replayed() {
 /// old commit left behind is not even walked for (and not counted).
 #[test]
 fn commits_before_the_one_before_the_oldest_floating_response_are_not_considered() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let c0 = fixture.unreferenced_commit(10);
     let mut first = response("resp:c0", 5);
     first["commit"] = json!(c0);
@@ -1737,7 +1734,7 @@ fn commits_before_the_one_before_the_oldest_floating_response_are_not_considered
 /// whole family links as that run does.
 #[test]
 fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let early = fixture.commit(100);
     let late = fixture.commit(400);
     let child = |key: &str, seconds: i64, child: &str| {
@@ -1764,7 +1761,7 @@ fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
     // The second member's batch is refused: its conversation holds another
     // source's row.
     let foreign = "6b1f0c0e-1111-4aaa-8bbb-000000000093";
-    fixture.foreign_row("opencode:c2", foreign, 5);
+    fixture.foreign_row("cursor:c2", foreign, 5);
 
     let error = fixture.ingest(&path, "r1").unwrap_err();
     assert!(
@@ -1774,7 +1771,7 @@ fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
     assert_eq!(fixture.count("SELECT COUNT(*) FROM artifact_links"), 0);
     let stored = fixture
         .store
-        .harness_cursor(HarnessId::OpenCode, "opencode:r1")
+        .harness_cursor(HarnessId::Cursor, "cursor:r1")
         .unwrap()
         .unwrap();
     assert!(
@@ -1791,12 +1788,12 @@ fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
     let report = fixture.ingest(&path, "r1").unwrap();
     assert!(!report.rescue_pending);
     for (conversation, key) in [
-        ("opencode:r1", "resp:r1"),
-        ("opencode:r1", "resp:r2"),
-        ("opencode:r1", "resp:r3"),
-        ("opencode:c1", "resp:m1"),
-        ("opencode:c2", "resp:m2"),
-        ("opencode:c3", "resp:m3"),
+        ("cursor:r1", "resp:r1"),
+        ("cursor:r1", "resp:r2"),
+        ("cursor:r1", "resp:r3"),
+        ("cursor:c1", "resp:m1"),
+        ("cursor:c2", "resp:m2"),
+        ("cursor:c3", "resp:m3"),
     ] {
         assert_eq!(
             fixture.links_of(conversation, key),
@@ -1804,7 +1801,7 @@ fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
             "{key}"
         );
     }
-    assert_eq!(fixture.links_of("opencode:r1", "resp:rc"), [late]);
+    assert_eq!(fixture.links_of("cursor:r1", "resp:rc"), [late]);
 }
 
 /// A replayed commit claims only rows of the worktree its reporting
@@ -1813,7 +1810,7 @@ fn a_failed_member_leaves_the_rescue_to_a_run_that_reads_the_whole_family() {
 /// worktree's rows.
 #[test]
 fn a_replayed_commit_links_no_row_of_another_worktree() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let c1 = fixture.commit(100);
     let mut committing = response("resp:c1", 90);
     committing["commit"] = json!(c1);
@@ -1855,8 +1852,8 @@ fn a_replayed_commit_links_no_row_of_another_worktree() {
     let path = fixture.record("t1", &lines);
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.root.inserted, report.linked.root), (1, 1));
-    assert_eq!(fixture.links_of("opencode:t1", "resp:here"), [c1]);
-    assert!(fixture.links_of("opencode:t1", "resp:there").is_empty());
+    assert_eq!(fixture.links_of("cursor:t1", "resp:here"), [c1]);
+    assert!(fixture.links_of("cursor:t1", "resp:there").is_empty());
 }
 
 /// A run cut short anywhere in the family, the root's own record included,
@@ -1866,7 +1863,7 @@ fn a_replayed_commit_links_no_row_of_another_worktree() {
 /// nothing new and nothing pending does not rescue at all.
 #[test]
 fn a_skipped_rescue_is_pending_until_a_run_reads_the_whole_family() {
-    let fixture = Fixture::new(Ack::WithOpenCode);
+    let fixture = Fixture::new(Ack::WithCursor);
     let sha = fixture.commit(100);
     let mut root = response("resp:r", 30);
     root["child"] = json!("c1");
@@ -1887,7 +1884,7 @@ fn a_skipped_rescue_is_pending_until_a_run_reads_the_whole_family() {
     let carry = || {
         let stored = fixture
             .store
-            .harness_cursor(HarnessId::OpenCode, "opencode:r1")
+            .harness_cursor(HarnessId::Cursor, "cursor:r1")
             .unwrap()
             .unwrap();
         JsonlCursor::decode_stored(&stored).unwrap().carry
@@ -1917,7 +1914,7 @@ fn a_skipped_rescue_is_pending_until_a_run_reads_the_whole_family() {
 
     // Nothing new and nothing pending: no rescue, so a row that is floating
     // now stays so...
-    fixture.own_row("opencode:r1", "6b1f0c0e-1111-4aaa-8bbb-000000000071", 50);
+    fixture.own_row("cursor:r1", "6b1f0c0e-1111-4aaa-8bbb-000000000071", 50);
     let report = fixture.ingest(&path, "r1").unwrap();
     assert_eq!(report.linked, FamilyLinks::default());
     assert_eq!(fixture.count("SELECT COUNT(*) FROM artifact_links"), 2);

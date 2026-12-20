@@ -360,7 +360,7 @@ impl AdapterVisitor for Name {
 }
 
 #[test]
-fn the_registry_has_claude_code_and_codex_and_knows_the_others_by_name() {
+fn the_registry_has_claude_code_codex_and_opencode_and_knows_the_others_by_name() {
     assert!(HarnessId::ClaudeCode.available());
     assert_eq!(
         with_adapter(HarnessId::ClaudeCode, Name),
@@ -371,11 +371,12 @@ fn the_registry_has_claude_code_and_codex_and_knows_the_others_by_name() {
         with_adapter(HarnessId::Codex, Name),
         Some((HarnessId::Codex, "Codex session"))
     );
-    for harness in [
-        HarnessId::OpenCode,
-        HarnessId::Cursor,
-        HarnessId::Antigravity,
-    ] {
+    assert!(HarnessId::OpenCode.available());
+    assert_eq!(
+        with_adapter(HarnessId::OpenCode, Name),
+        Some((HarnessId::OpenCode, "OpenCode session"))
+    );
+    for harness in [HarnessId::Cursor, HarnessId::Antigravity] {
         assert!(!harness.available(), "{harness}");
         assert_eq!(with_adapter(harness, Name), None);
     }

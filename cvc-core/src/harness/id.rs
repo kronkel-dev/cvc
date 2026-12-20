@@ -449,9 +449,10 @@ impl PassiveChannel {
             PassiveChannel::Harness(HarnessId::Codex) => Some(
                 "Codex: CVC's hooks, and `cvc ingest codex`, read Codex's own session records: the rollout of each Codex session started in this repository, with its subagents' rollouts (and Codex's thread index, for where each rollout is and which thread spawned which), and record each response: prompts, subagents' tasks, the tool output Codex read (file contents, command output), responses, Codex's summaries of the model's reasoning, tool calls with their arguments and the paths they touched. Codex's instructions and the context it adds (AGENTS.md files, environment details) and encrypted reasoning are not stored, and Codex's configuration, credential and log files are never opened. A session is recorded whole, including its work in other folders and repositories.",
             ),
-            PassiveChannel::Harness(
-                HarnessId::OpenCode | HarnessId::Cursor | HarnessId::Antigravity,
-            ) => None,
+            PassiveChannel::Harness(HarnessId::OpenCode) => Some(
+                "OpenCode: CVC's OpenCode plugin, and `cvc ingest opencode`, read OpenCode's own database (opencode.db, read-only, only its session, message and part tables), and record each response of each OpenCode session started in this repository, with its child (subagent) sessions: prompts, subagents' tasks, the tool output OpenCode recorded (file contents, command output), responses, the reasoning the database holds, tool calls with their arguments and the paths they touched. Of other projects' sessions only their ids, directories and times are read, to tell where they started. OpenCode's account, credential, share and permission tables, its auth.json and its other files are never opened, and encrypted reasoning, signatures and attachment data are not stored. A session is recorded whole, including its work in other folders and repositories.",
+            ),
+            PassiveChannel::Harness(HarnessId::Cursor | HarnessId::Antigravity) => None,
         }
     }
 }
@@ -748,6 +749,7 @@ mod tests {
                 PassiveChannel::Vscode,
                 PassiveChannel::Harness(HarnessId::ClaudeCode),
                 PassiveChannel::Harness(HarnessId::Codex),
+                PassiveChannel::Harness(HarnessId::OpenCode),
             ]
         );
         for channel in noticed {

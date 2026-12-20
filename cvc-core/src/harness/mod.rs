@@ -90,7 +90,7 @@ macro_rules! harnesses {
 harnesses! {
     ClaudeCode => crate::claude_code::Adapter,
     Codex => crate::codex::Adapter,
-    // OpenCode => crate::opencode::Adapter,       (#194)
+    OpenCode => crate::opencode::Adapter,
     // Cursor => crate::cursor::Adapter,           (#198)
     // Antigravity => crate::antigravity::Adapter, (#202)
 }
