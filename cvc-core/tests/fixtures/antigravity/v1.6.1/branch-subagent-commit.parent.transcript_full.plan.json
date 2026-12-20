@@ -1,0 +1,95 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "bb0c7f78-7b25-84e9-8924-f8e2b0ed1a49",
+      "key": "step:1:714a34c1",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Ask one subagent with Workspace mode branch to add triple(x) to util.py and commit it as \"add triple\". Do not edit files yourself."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:02+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Prompt\":\"Add a function triple(x) returning x * 3 to util.py, then run git commit -am \\\"add triple\\\" and reply with the commit hash.\",\"Role\":\"Helper\",\"TypeName\":\"self\",\"Workspace\":\"branch\"}",
+          "name": "invoke_subagent",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "dafa3973-3633-8a40-89ee-736d3262491c",
+      "key": "step:3:15e2bd0d",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "bb0c7f78-7b25-84e9-8924-f8e2b0ed1a49",
+      "reasoning": null,
+      "response": "Waiting for the subagent.",
+      "start": "Step(3)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "invoke_subagent",
+          "text": "Created the following subagent:\n{\n  \"conversationId\": \"00000000-0000-4000-8000-000000000402\",\n  \"logAbsoluteUri\": \"file:///fixture/agy-data/brain/00000000-0000-4000-8000-000000000402/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\": [\n    \"file:///fixture/agy-data/worktrees/00000000-0000-4000-8000-000000000401/subagent-Helper-self-0000abcd\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:05+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "5b737dea-a1d1-88b5-bd6b-357f1870d951",
+      "key": "step:5:dbfcbdfe",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "dafa3973-3633-8a40-89ee-736d3262491c",
+      "reasoning": null,
+      "response": "The subagent added triple(x) and committed it as abc1234.",
+      "start": "Step(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "meta",
+          "name": null,
+          "text": "Committed triple(x) as abc1234."
+        }
+      ],
+      "timestamp": "2026-12-01T10:20:41+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 2
+    }
+  },
+  "first_prompt": "Ask one subagent with Workspace mode branch to add triple(x) to util.py and commit it as \"add triple\". Do not edit files yourself.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 2388,
+    "carry_extra": {
+      "recorded_response": "step:5:dbfcbdfe"
+    }
+  }
+}
