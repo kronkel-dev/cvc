@@ -206,8 +206,15 @@ pub fn resolve_commit(
     now: i64,
 ) -> Option<(String, i64)> {
     let skew = MAX_CLOCK_SKEW_SECS;
-    let object = repo.revparse_single(candidate).ok()?;
-    let commit = object.as_commit()?;
+    // By object id only.
+    if !(4..=40).contains(&candidate.len()) || !candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let commit = if candidate.len() == 40 {
+        repo.find_commit(Oid::from_str(candidate).ok()?).ok()?
+    } else {
+        repo.find_commit_by_prefix(candidate).ok()?
+    };
     let commit_time = commit.time().seconds();
     if commit_time > now + skew || commit_time < response_at - skew {
         return None;
@@ -238,6 +245,7 @@ pub fn link_family_commits(
         responses,
         &[],
         linked_by,
+        false,
         &[],
     )
     .map(|rescued| rescued.links)
@@ -284,8 +292,9 @@ pub(crate) struct Rescued {
 
 /// [`link_family_commits`] over this run's `responses` and the family's
 /// `replayed` evidence, all of it reported in this worktree (see the module
-/// docs). A commit both name is this run's. Undone responses are never
-/// linked: no response in `undone` is claimed.
+/// docs). A commit both name is this run's. With `reached_only`, the
+/// commits this run read are held to the replayed ones' reachability.
+/// Undone responses are never linked: no response in `undone` is claimed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
@@ -295,6 +304,7 @@ pub(crate) fn link_family_evidence(
     responses: &[CommitBearingResponse],
     replayed: &[ReplayedCommit],
     linked_by: Option<&str>,
+    reached_only: bool,
     undone: &[UndoneSpan],
 ) -> Result<Rescued, DbError> {
     if responses.is_empty() && replayed.is_empty() {
@@ -401,8 +411,29 @@ pub(crate) fn link_family_evidence(
         verified.retain(|commit| commit.time >= floor);
         replays.retain(|(_, _, time)| *time >= floor);
     }
-    let reached = reachable(repo, &replays);
     let mut unreachable = 0;
+    if reached_only {
+        let this_run: Vec<(Oid, String, i64)> = verified
+            .iter()
+            .filter(|commit| commit.claims == Claims::ThisRun)
+            .filter_map(|commit| {
+                Some((
+                    Oid::from_str(&commit.sha).ok()?,
+                    commit.sha.clone(),
+                    commit.time,
+                ))
+            })
+            .collect();
+        let reached = reachable(repo, &this_run);
+        for commit in &mut verified {
+            if commit.claims == Claims::ThisRun
+                && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
+            {
+                commit.claims = Claims::Nothing;
+            }
+        }
+    }
+    let reached = reachable(repo, &replays);
     for (oid, sha, time) in replays {
         let claims = if reached.contains(&oid) {
             Claims::Replayed
@@ -523,4 +554,55 @@ fn reachable(repo: &Repository, commits: &[(Oid, String, i64)]) -> HashSet<Oid> 
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git2::{Signature, Time};
+
+    fn commit(repo: &Repository, seconds: i64, parent: Option<Oid>) -> Oid {
+        let signature = Signature::new("F", "f@example.invalid", &Time::new(seconds, 0)).unwrap();
+        let tree = repo.treebuilder(None).unwrap().write().unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let parents: Vec<_> = parent
+            .map(|p| repo.find_commit(p).unwrap())
+            .into_iter()
+            .collect();
+        let parents: Vec<_> = parents.iter().collect();
+        repo.commit(None, &signature, &signature, "c", &tree, &parents)
+            .unwrap()
+    }
+
+    /// Commit evidence is resolved by object id only: a ref named like the
+    /// token never stands in for it.
+    #[test]
+    fn evidence_is_resolved_by_object_id() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let now = 1_800_000_000;
+        let first = commit(&repo, now - 100, None);
+        let second = commit(&repo, now - 50, Some(first));
+        let short = first.to_string()[..10].to_owned();
+        let target = repo.find_object(second, None).unwrap();
+        // A tag named like the first commit's short id, and one named like
+        // no commit at all, both pointing at the second.
+        repo.tag_lightweight(&short, &target, false).unwrap();
+        repo.tag_lightweight("deadbeefdeadbeef", &target, false)
+            .unwrap();
+        assert_eq!(
+            resolve_commit(&repo, &short, now - 200, now).map(|(sha, _)| sha),
+            Some(first.to_string())
+        );
+        assert_eq!(
+            resolve_commit(&repo, "deadbeefdeadbeef", now - 200, now),
+            None
+        );
+        assert_eq!(
+            resolve_commit(&repo, &second.to_string(), now - 200, now).map(|(sha, _)| sha),
+            Some(second.to_string())
+        );
+        // Not a hex token at all: nothing.
+        assert_eq!(resolve_commit(&repo, "HEAD", now - 200, now), None);
+    }
 }

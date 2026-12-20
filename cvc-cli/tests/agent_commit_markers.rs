@@ -75,9 +75,20 @@ fn names_head(output: &str, dir: &Path) -> bool {
     ))
 }
 
+/// The acknowledgement this build's `cvc privacy acknowledge-capture`
+/// records: every channel it has a notice for.
 fn acknowledge_capture(fixture: &Fixture) {
-    cvc_core::privacy::acknowledge_capture(&fixture.open_repo()).unwrap();
+    let channels: Vec<_> = cvc_core::harness::PassiveChannel::ALL
+        .into_iter()
+        .filter(|channel| channel.notice().is_some())
+        .collect();
+    cvc_core::privacy::acknowledge_capture_channels(&fixture.open_repo(), &channels).unwrap();
 }
+
+/// The markers of the agents whose channel the acknowledgement can cover in
+/// this build, and of those it cannot (they have no adapter yet).
+const COVERED: [(&str, &str); 2] = [MARKERS[0], MARKERS[1]];
+const NOT_COVERABLE: [(&str, &str); 2] = [MARKERS[2], MARKERS[3]];
 
 fn initialized() -> Fixture {
     let fixture = Fixture::new();
@@ -96,13 +107,19 @@ fn links_and_thoughts(fixture: &Fixture) -> (i64, i64) {
     )
 }
 
+/// A marker names the commit only where the acknowledgement covers that
+/// agent's own channel.
 #[test]
-fn every_marker_names_a_quiet_commit_where_capture_is_acknowledged() {
+fn every_marker_names_a_quiet_commit_where_capture_covers_its_agent() {
     let fixture = initialized();
     acknowledge_capture(&fixture);
-    for (name, value) in MARKERS {
+    for (name, value) in COVERED {
         let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
         assert!(names_head(&output, &fixture.repo), "{name}: {output}");
+    }
+    for (name, value) in NOT_COVERABLE {
+        let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
+        assert!(!output.contains("CVC: Linked"), "{name}: {output}");
     }
     // Nested agents (Codex started from a Claude Code shell) set several
     // markers; the line is printed once.
@@ -160,7 +177,7 @@ fn a_marker_names_a_commit_made_in_a_linked_worktree() {
         "-b",
         "linked",
     ]);
-    for (name, value) in MARKERS {
+    for (name, value) in COVERED {
         let output = quiet_commit(&fixture, &worktree, name, &[(name, value)]);
         assert!(names_head(&output, &worktree), "{name}: {output}");
     }
@@ -174,9 +191,21 @@ fn a_marker_inherited_by_a_persons_terminal_links_nothing() {
     let fixture = initialized();
     acknowledge_capture(&fixture);
     assert_eq!(links_and_thoughts(&fixture), (0, 0));
-    for (name, value) in MARKERS {
+    for (name, value) in COVERED {
         let output = quiet_commit(&fixture, &fixture.repo, "by hand", &[(name, value)]);
         assert!(names_head(&output, &fixture.repo), "{name}: {output}");
         assert_eq!(links_and_thoughts(&fixture), (0, 0), "{name}");
     }
+}
+
+/// An acknowledgement that does not cover Codex (one an older cvc gave)
+/// names no commit for Codex's marker, and still does for Claude Code's.
+#[test]
+fn a_marker_names_nothing_where_the_acknowledgement_does_not_cover_its_agent() {
+    let fixture = initialized();
+    cvc_core::privacy::acknowledge_capture(&fixture.open_repo()).unwrap();
+    let output = quiet_commit(&fixture, &fixture.repo, "codex", &[MARKERS[1]]);
+    assert!(!output.contains("CVC: Linked"), "{output}");
+    let output = quiet_commit(&fixture, &fixture.repo, "claude", &[MARKERS[0]]);
+    assert!(names_head(&output, &fixture.repo), "{output}");
 }

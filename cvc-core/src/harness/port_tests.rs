@@ -1708,8 +1708,8 @@ fn commits_before_the_one_before_the_oldest_floating_response_are_not_considered
     first["commit"] = json!(c0);
     let mut lines = vec![first];
     let path = fixture.record("t1", &lines);
-    // A commit this run reads is not walked for: it links.
-    assert_eq!(fixture.ingest(&path, "t1").unwrap().linked.root, 1);
+    // A commit no ref reaches links nothing, even one this run reads.
+    assert_eq!(fixture.ingest(&path, "t1").unwrap().linked.root, 0);
 
     let c1 = fixture.commit(100);
     let mut second = response("resp:c1", 90);
@@ -1723,10 +1723,11 @@ fn commits_before_the_one_before_the_oldest_floating_response_are_not_considered
 
     lines.push(response("resp:new", 150));
     let path = fixture.record("t1", &lines);
-    // Now only resp:new floats, after C1: C0 is not considered at all.
+    // resp:c0, which C0 could not claim, still floats, so C0 still bounds
+    // the segments, and is counted; resp:new, after C1, is claimed by none.
     let report = fixture.ingest(&path, "t1").unwrap();
     assert_eq!((report.root.inserted, report.linked.root), (1, 0));
-    assert_eq!(report.not_replayed, 0);
+    assert_eq!(report.not_replayed, 1);
 }
 
 /// A member that fails leaves the members after it unread, and one of them
