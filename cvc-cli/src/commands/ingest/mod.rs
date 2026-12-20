@@ -175,6 +175,10 @@ impl AdapterVisitor for Operator {
             .map_err(|error| explain(error, &store, A::ID, adapter.stop_hint()))?;
             lines.extend(report::lines(&report::Summary::new(A::ID, report)));
         }
+        // What the scan left to other places, after what it recorded.
+        if scanning {
+            lines.extend(adapter.scan_notes(&layout)?);
+        }
         Ok(lines)
     }
 }

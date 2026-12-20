@@ -38,6 +38,7 @@ use crate::harness::candidate::{ConversationRole, Finality, ParentRef, Plan, Pla
 use crate::harness::cursor::{CursorCodec, JsonlCursor};
 use crate::harness::drift::DriftRule;
 use crate::harness::family::Family;
+use crate::harness::place::{place, Place};
 use crate::harness::HarnessId;
 use crate::privacy::is_safe_identifier;
 use crate::repository::RepositoryLayout;
@@ -302,17 +303,9 @@ fn located(
     })
 }
 
-/// Whether `directory` is in the same repository as `layout`.
+/// Whether `directory` is in the worktree `layout` records in.
 fn in_repository(directory: Option<&Path>, layout: &RepositoryLayout) -> bool {
-    let Some(directory) = directory else {
-        return false;
-    };
-    if !fs::metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
-        return false;
-    }
-    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    RepositoryLayout::discover(directory)
-        .is_ok_and(|found| canonical(found.common_git_dir()) == canonical(layout.common_git_dir()))
+    directory.is_some_and(|directory| place(directory, layout) == Place::Here)
 }
 
 #[cfg(test)]
@@ -656,6 +649,36 @@ impl RecordSource for Adapter {
         Ok(found.into_iter().map(|(_, _, located)| located).collect())
     }
 
+    /// The root threads of this repository that started in another of its
+    /// worktrees, which a scan here leaves to that worktree.
+    fn scan_notes(&self, layout: &RepositoryLayout) -> Result<Vec<String>, CodexIngestError> {
+        let home = home()?;
+        let mut places: HashMap<PathBuf, Place> = HashMap::new();
+        let mut elsewhere: std::collections::BTreeSet<String> = Default::default();
+        for rollout in home.list_rollouts() {
+            let Ok(meta) = first_meta(&rollout) else {
+                continue;
+            };
+            if !meta.kind.is_captured() || meta.parent().is_some() {
+                continue;
+            }
+            let Some(cwd) = meta.cwd.as_deref() else {
+                continue;
+            };
+            let near = *places
+                .entry(cwd.to_path_buf())
+                .or_insert_with(|| place(cwd, layout));
+            if near == Place::OtherWorktree {
+                elsewhere.insert(meta.thread_id.clone());
+            }
+        }
+        Ok(match elsewhere.len() {
+            0 => Vec::new(),
+            1 => vec!["1 Codex session belongs to another worktree of this repository; run `cvc ingest codex --scan` there".to_owned()],
+            n => vec![format!("{n} Codex sessions belong to another worktree of this repository; run `cvc ingest codex --scan` there")],
+        })
+    }
+
     /// The rollout was read when it was located.
     fn sniff(&self, _source: &Source) -> Sniff {
         Sniff::Ours
@@ -716,6 +739,7 @@ impl RecordSource for Adapter {
         &self,
         store: &CvcStore,
         family: &Family,
+        _deadline: Option<std::time::Instant>,
     ) -> Result<Vec<crate::harness::family::UndoneSpan>, CodexIngestError> {
         Ok(undone_spans(store, family)?)
     }
@@ -730,6 +754,7 @@ impl RecordSource for Adapter {
             return Ok(FamilyRead {
                 family,
                 members: Vec::new(),
+                unread: false,
             });
         };
         let index = Index::open(&home);
@@ -810,7 +835,11 @@ impl RecordSource for Adapter {
             member.role = ConversationRole::Subagent;
             members.push(member);
         }
-        Ok(FamilyRead { family, members })
+        Ok(FamilyRead {
+            family,
+            members,
+            unread: false,
+        })
     }
 }
 

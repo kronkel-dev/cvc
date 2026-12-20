@@ -1299,7 +1299,7 @@ fn looks_encoded(text: &str) -> bool {
 /// [`ENCRYPTED_ARGUMENT`], and the rest kept: a token can sit inside a
 /// larger text (arguments that are not JSON, a tool's output, a message
 /// another agent sent).
-fn without_tokens(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn without_tokens(text: &str) -> std::borrow::Cow<'_, str> {
     const PREFIX: &str = "gAAAAA";
     if !text.contains(PREFIX) {
         return std::borrow::Cow::Borrowed(text);
@@ -1337,7 +1337,7 @@ fn without_tokens(text: &str) -> std::borrow::Cow<'_, str> {
 /// encrypted, any string that is a Fernet token (what Codex 0.177.4
 /// records for an encrypted `spawn_agent` message), and any such token
 /// inside a string ([`without_tokens`]), at any depth.
-fn without_opaque(value: Value) -> Value {
+pub(crate) fn without_opaque(value: Value) -> Value {
     match value {
         Value::Object(fields) => Value::Object(
             fields

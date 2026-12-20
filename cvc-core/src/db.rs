@@ -3624,6 +3624,33 @@ impl CvcStore {
             .collect()
     }
 
+    /// The floating interactions `harness` captured in `conversation_id`,
+    /// each with its response key (`source_request_id`) and time in
+    /// seconds, and none of their captured text: what an adapter needs to
+    /// tell which of its recorded responses the agent has since undone.
+    pub(crate) fn floating_harness_responses(
+        &self,
+        harness: crate::harness::HarnessId,
+        conversation_id: &str,
+    ) -> Result<Vec<(String, i64)>> {
+        self.conn
+            .prepare(
+                "SELECT i.source_request_id, i.timestamp
+                 FROM interactions i
+                 LEFT JOIN artifact_links al ON i.id = al.interaction_id
+                 WHERE al.interaction_id IS NULL
+                   AND i.capture_source = ?1
+                   AND i.conversation_id = ?2
+                   AND i.source_request_id IS NOT NULL",
+            )?
+            .query_map(
+                params![harness.capture_source_str(), conversation_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(Into::into)
+    }
+
     fn floating_interactions(&self, capture_worktree: Option<&str>) -> Result<Vec<Interaction>> {
         self.floating_interactions_where(capture_worktree, &[])
     }

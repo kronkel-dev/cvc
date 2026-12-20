@@ -5,6 +5,10 @@
 //! (`session`, `message`, `part`) and 2.x (`session_v2`, `session_message`,
 //! `session_part`), which a database upgraded to 2.x holds side by side.
 //!
+//! * [`adapter`]: the harness traits ([`Adapter`], registered in
+//!   [`crate::harness`]).
+//! * [`plugin`]: the OpenCode plugin the installer writes, which starts
+//!   `cvc ingest opencode --hook`.
 //! * [`home`]: where the database is, and the locator's rule that only that
 //!   database is read.
 //! * [`store`]: the database, read-only and through an allow-list of tables
@@ -36,13 +40,16 @@
 //! provider metadata (encrypted reasoning, signatures), file contents and
 //! `data:` URLs (an attachment is kept as its MIME type), error details
 //! (only an error's name), token counts and costs.
+pub mod adapter;
 pub mod cursor;
 pub mod family;
 pub mod home;
 pub mod model;
 pub mod planner;
+pub mod plugin;
 pub mod store;
 
+pub use adapter::Adapter;
 pub use cursor::MessageCursor;
 pub use planner::plan;
 

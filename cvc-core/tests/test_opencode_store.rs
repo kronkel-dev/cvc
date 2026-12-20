@@ -1135,6 +1135,79 @@ fn the_children_of_one_session_are_capped() {
     );
 }
 
+/// A family walk stops once its deadline has passed.
+#[test]
+fn a_family_walk_stops_at_its_deadline() {
+    let fixture = Fixture::new("v1.19.6", &["children.json"]);
+    let store = fixture.store();
+    let root_session = store.session(FAMILY_ROOT).unwrap().unwrap();
+    let stopped = store
+        .family_until(&root_session, Some(std::time::Instant::now()))
+        .unwrap();
+    assert!(stopped.members.is_empty());
+    assert!(!stopped.complete);
+    let whole = store.family_until(&root_session, None).unwrap();
+    assert_eq!(whole.members.len(), 4);
+    assert!(whole.complete);
+}
+
+/// Encrypted and opaque values in a tool call's arguments and in its
+/// output are not recorded, also inside a larger text.
+#[test]
+fn encrypted_and_opaque_tool_values_are_not_recorded() {
+    // Token-shaped, so joined at run time.
+    let token = format!("{}{}", "gAAAAA", "B".repeat(120));
+    let session = ROOT_SESSION;
+    let at = T + 300_000;
+    let step = |id: &str, parent: &str, at: i64, finish: &str| {
+        format!("INSERT INTO message VALUES ('{id}', '{session}', {at}, {at}, '{{\"role\":\"assistant\",\"parentID\":\"{parent}\",\"modelID\":\"m\",\"providerID\":\"p\",\"mode\":\"build\",\"agent\":\"build\",\"path\":{{\"cwd\":\"/w\",\"root\":\"/w\"}},\"cost\":0,\"tokens\":{{\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}},\"time\":{{\"created\":{at},\"completed\":{done}}},\"finish\":\"{finish}\"}}');", done = at + 1)
+    };
+    let tool = format!(
+        "{{\"type\":\"tool\",\"callID\":\"c\",\"tool\":\"delegate\",\"state\":{{\"status\":\"completed\",\"input\":{{\"encrypted_content\":\"plain words\",\"message\":\"{token}\",\"note\":\"see {token} here\"}},\"output\":\"result {token} end\",\"title\":\"t\",\"metadata\":{{}},\"time\":{{\"start\":0,\"end\":0}}}}}}"
+    );
+    let sql = format!(
+        "{} INSERT INTO part VALUES ('prt_enc1', 'msg_enc0000001Step', '{session}', {at}, {at}, '{tool}');
+         {} INSERT INTO part VALUES ('prt_enc2', 'msg_enc0000002Step', '{session}', {b}, {b}, '{{\"type\":\"text\",\"text\":\"done\"}}');",
+        step("msg_enc0000001Step", "msg_0000000000bkUser", at, "tool-calls"),
+        step("msg_enc0000002Step", "msg_0000000000bkUser", at + 10, "stop"),
+        b = at + 10,
+    );
+    let fixture = Fixture::with_sql("v1.19.6", &["multi-step.json"], &sql);
+    let store = fixture.store();
+    let from = MessageCursor::after(T + 34_000, "msg_0000000000ajStep", None);
+    let plan = plan(&read(&store, session, &from), &from, Finality::Final);
+    let rendered = format!("{plan:?}");
+    assert!(!rendered.contains(&token), "an opaque token was kept");
+    assert!(
+        !rendered.contains("plain words"),
+        "an encrypted field was kept"
+    );
+    let call = plan
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.tools.iter())
+        .find(|tool| tool.name == "delegate")
+        .unwrap();
+    assert!(
+        call.arguments.contains("[cvc: encrypted, not recorded]"),
+        "{}",
+        call.arguments
+    );
+    assert!(
+        call.arguments
+            .contains("see [cvc: encrypted, not recorded] here"),
+        "{}",
+        call.arguments
+    );
+    let result = plan
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.stimulus.iter())
+        .find(|part| part.name.as_deref() == Some("delegate"))
+        .unwrap();
+    assert_eq!(result.text, "result [cvc: encrypted, not recorded] end");
+}
+
 /// A family walk reads no more of a session row than it needs until the
 /// row passes the family check: rows that fail it hold a title that cannot
 /// be read at all, so a walk that read their full row would fail.
