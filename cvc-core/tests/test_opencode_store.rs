@@ -1,0 +1,648 @@
+//! The OpenCode reader and planner (public issue 195), against synthetic
+//! databases built from the fixtures in `fixtures/opencode/` (see its README
+//! for where their shapes come from).
+use cvc_core::harness::candidate::{
+    CaptureCandidate, ConversationRole, Finality, PartKind, Plan, PlanInput, ReasoningKind,
+    SourcePosition,
+};
+use cvc_core::harness::cursor::CursorCodec;
+use cvc_core::harness::HarnessId;
+use cvc_core::models::{Author, ToolStatus};
+use cvc_core::opencode::home::{OpenCodeHome, DATABASE};
+use cvc_core::opencode::model::Layout;
+use cvc_core::opencode::store::{MessageWindow, Store, StoreError, ALLOW};
+use cvc_core::opencode::{self, MessageCursor};
+use rusqlite::{params_from_iter, Connection};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The worktree the fixtures are planned against. The planner reads no file,
+/// so it need not exist.
+fn root() -> &'static str {
+    if cfg!(windows) {
+        "C:/fixture/worktree"
+    } else {
+        "/fixture/worktree"
+    }
+}
+
+const T: i64 = 1_786_000_000_000;
+const ROOT_SESSION: &str = "ses_fixture0000000000000001";
+const REVERTED: &str = "ses_fixture0000000000000002";
+const FORK: &str = "ses_fixture0000000000000003";
+const V2_SESSION: &str = "ses_fixture0000000000000021";
+const COPIED: &str = "ses_fixture0000000000000031";
+const NOT_COPIED: &str = "ses_fixture0000000000000032";
+/// What the tests put in OpenCode's account and credential tables, which the
+/// reader must never read. Joined at run time.
+fn credential_marker() -> String {
+    format!("{}-{}", "fixture", "credential-marker")
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode")
+}
+
+/// An OpenCode data directory holding a database built from `version`'s
+/// schema and `scenarios`' rows, in WAL mode as OpenCode keeps it.
+struct Fixture {
+    _temp: tempfile::TempDir,
+    home: OpenCodeHome,
+}
+
+impl Fixture {
+    fn new(version: &str, scenarios: &[&str]) -> Self {
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path().join("opencode");
+        fs::create_dir_all(&dir).unwrap();
+        let connection = Connection::open(dir.join(DATABASE)).unwrap();
+        connection
+            // Rows are inserted table by table, in no particular order.
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF;")
+            .unwrap();
+        connection
+            .execute_batch(
+                &fs::read_to_string(fixtures().join(version).join("schema.sql")).unwrap(),
+            )
+            .unwrap();
+        for scenario in scenarios {
+            let text = fs::read_to_string(fixtures().join(version).join(scenario))
+                .unwrap()
+                .replace("__WORKTREE__", root());
+            let document: Map<String, Value> = serde_json::from_str(&text).unwrap();
+            for (table, rows) in &document {
+                if table == "about" {
+                    continue;
+                }
+                for row in rows.as_array().unwrap() {
+                    insert(&connection, table, row.as_object().unwrap());
+                }
+            }
+        }
+        let marker = credential_marker();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO account(id, email, url, access_token, refresh_token, time_created, time_updated)
+                   VALUES ('acc', 'someone@example.invalid', 'https://example.invalid', '{marker}', '{marker}', 0, 0);
+                 INSERT INTO credential(id, label, value, time_created, time_updated) VALUES ('cred', 'l', '{marker}', 0, 0);
+                 INSERT INTO session_share(session_id, id, secret, url, time_created, time_updated)
+                   VALUES ('ses_fixture0000000000000001', 'sh', '{marker}', 'https://example.invalid/s', 0, 0);"
+            ))
+            .unwrap();
+        // Closed: the log is checkpointed, as when OpenCode exits.
+        drop(connection);
+        Self {
+            home: OpenCodeHome::at(&dir),
+            _temp: temp,
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.home.database().unwrap()).unwrap()
+    }
+
+    fn dir(&self) -> &Path {
+        self.home.root()
+    }
+}
+
+/// Inserts `row` into `table`, with the columns OpenCode requires that the
+/// scenario leaves out.
+fn insert(connection: &Connection, table: &str, row: &Map<String, Value>) {
+    let mut row = row.clone();
+    let defaults: &[(&str, Value)] = match table {
+        "project" => &[
+            ("time_created", Value::from(0)),
+            ("time_updated", Value::from(0)),
+            ("sandboxes", Value::from("[]")),
+        ],
+        "session" | "session_v2" => &[("slug", Value::from("fixture"))],
+        _ => &[],
+    };
+    for (column, value) in defaults {
+        row.entry(*column).or_insert_with(|| value.clone());
+    }
+    if let (Some(created), false) = (
+        row.get("time_created").cloned(),
+        row.contains_key("time_updated"),
+    ) {
+        if table != "project" {
+            row.insert("time_updated".into(), created);
+        }
+    }
+    if table == "kv" {
+        row.entry("time_created").or_insert(Value::from(0));
+        row.entry("time_updated").or_insert(Value::from(0));
+    }
+    let columns: Vec<&String> = row.keys().collect();
+    let sql = format!(
+        // Scenarios share their project row (and a database its `kv` row).
+        "INSERT OR REPLACE INTO {table} ({}) VALUES ({})",
+        columns
+            .iter()
+            .map(|column| column.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        (1..=columns.len())
+            .map(|at| format!("?{at}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let values: Vec<rusqlite::types::Value> = row
+        .values()
+        .map(|value| match value {
+            Value::Null => rusqlite::types::Value::Null,
+            Value::Bool(flag) => rusqlite::types::Value::Integer(i64::from(*flag)),
+            Value::Number(number) => match number.as_i64() {
+                Some(integer) => rusqlite::types::Value::Integer(integer),
+                None => rusqlite::types::Value::Real(number.as_f64().unwrap()),
+            },
+            Value::String(text) => rusqlite::types::Value::Text(text.clone()),
+            other => rusqlite::types::Value::Text(other.to_string()),
+        })
+        .collect();
+    connection
+        .execute(&sql, params_from_iter(values))
+        .unwrap_or_else(|error| panic!("{table}: {error}"));
+}
+
+fn conversation(session: &str) -> String {
+    HarnessId::OpenCode.conversation_id(session).unwrap()
+}
+
+fn plan(window: &MessageWindow, from: &MessageCursor, finality: Finality) -> Plan<MessageCursor> {
+    let conversation_id = conversation(&window.session.id);
+    opencode::plan(
+        window,
+        from,
+        &PlanInput {
+            harness: HarnessId::OpenCode,
+            conversation_id: &conversation_id,
+            worktree_root: Path::new(root()),
+            finality,
+            role: ConversationRole::Root,
+            own_history_start: None,
+        },
+    )
+}
+
+fn read(store: &Store, session: &str, from: &MessageCursor) -> MessageWindow {
+    let session = store.session(session).unwrap().unwrap();
+    store.read_messages(&session, from, None).unwrap()
+}
+
+fn keys(plan: &Plan<MessageCursor>) -> Vec<&str> {
+    plan.candidates.iter().map(|c| c.key.as_str()).collect()
+}
+
+fn kinds(candidate: &CaptureCandidate) -> Vec<(PartKind, &str)> {
+    candidate
+        .stimulus
+        .iter()
+        .map(|part| (part.kind, part.text.as_str()))
+        .collect()
+}
+
+fn context(candidate: &CaptureCandidate) -> Vec<&str> {
+    candidate
+        .context
+        .iter()
+        .map(|item| item.file_path.as_str())
+        .collect()
+}
+
+/// Nothing a read keeps holds what the reader must drop, or what it must
+/// never read.
+fn assert_clean(plan: &Plan<MessageCursor>, window: &MessageWindow) {
+    let rendered = format!("{plan:?}{window:?}");
+    for dropped in [
+        "ENCRYPTED-FIXTURE",
+        "SIGNED-FIXTURE",
+        "base64",
+        "reasoningEncryptedContent",
+        "signature",
+        credential_marker().as_str(),
+    ] {
+        assert!(!rendered.contains(dropped), "{dropped} was kept");
+    }
+}
+
+#[test]
+fn a_1x_session_is_read_in_time_order_and_planned() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let store = fixture.store();
+    assert_eq!(store.layouts(), [Layout::V1]);
+    assert_eq!(store.migration_done(), None);
+    let window = read(&store, ROOT_SESSION, &MessageCursor::start());
+    assert!(!window.limited && !window.reverted);
+    // In time order, although the ids wrapped: `msg_0…` was created after
+    // `msg_f…`.
+    let ids: Vec<&str> = window.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids[..3],
+        [
+            "msg_f0000000001aUser",
+            "msg_f0000000002bStep",
+            "msg_00000000003cStep"
+        ]
+    );
+
+    let plan = plan(&window, &MessageCursor::start(), Finality::Incremental);
+    assert_clean(&plan, &window);
+    assert_eq!(
+        keys(&plan),
+        [
+            "msg:msg_f0000000002bStep",
+            "msg:msg_00000000003cStep",
+            "msg:msg_00000000004dStep",
+            "msg:msg_00000000006fStep",
+            "msg:msg_0000000000ajStep",
+        ]
+    );
+    // The open step is pending and the cursor stays before it.
+    assert_eq!(plan.pending, 1);
+    assert_eq!(
+        plan.resume,
+        MessageCursor::after(T + 34_000, "msg_0000000000ajStep", None)
+    );
+    assert_eq!(plan.title.as_ref().unwrap().text, "Add a greeting");
+    assert_eq!(
+        plan.first_prompt.as_deref(),
+        Some("Add a greeting to hello.txt and commit it.")
+    );
+
+    let [first, commit, done, aborted, after_compaction] = &plan.candidates[..] else {
+        panic!("five responses")
+    };
+    // The first step: the person's prompt, OpenAI's reasoning summary, the
+    // file it wrote (and not the one outside the worktree).
+    assert_eq!(
+        kinds(first),
+        [(
+            PartKind::Prompt,
+            "Add a greeting to hello.txt and commit it."
+        )]
+    );
+    assert_eq!(first.author, Author::Human);
+    let reasoning = first.reasoning.as_ref().unwrap();
+    assert_eq!(reasoning.kind, ReasoningKind::ProviderSummary);
+    assert_eq!(first.response.as_deref(), Some("I will write the file."));
+    assert_eq!(first.tools.len(), 2);
+    assert_eq!(context(first), ["hello.txt"]);
+    assert_eq!(first.model_name.as_deref(), Some("fixture-model"));
+    assert_eq!(first.parent, None);
+    assert_eq!(first.timestamp.timestamp_millis(), T + 2_000);
+    assert_eq!(
+        first.start,
+        SourcePosition::Row {
+            time_ms: T + 2_000,
+            id: "msg_f0000000002bStep".into()
+        }
+    );
+    // A later step: the previous step's tool results; the commit it named.
+    assert_eq!(
+        commit
+            .stimulus
+            .iter()
+            .map(|p| (p.kind, p.name.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (PartKind::ToolResult, Some("write")),
+            (PartKind::ToolResult, Some("read"))
+        ]
+    );
+    assert_eq!(commit.author, Author::System);
+    assert_eq!(commit.commit_candidates, ["abc1234def56"]);
+    assert_eq!(commit.parent.as_ref(), Some(&first.id));
+    assert_eq!(context(done), ["hello.txt"]);
+    // An aborted step is closed; its tool call left running was interrupted.
+    assert_eq!(
+        kinds(aborted),
+        [
+            (PartKind::Prompt, "Now run the tests."),
+            (PartKind::Meta, "Called the Read tool with notes.txt"),
+            (PartKind::Meta, "@reviewer"),
+            (PartKind::Meta, "[file: text/plain]"),
+        ]
+    );
+    assert_eq!(aborted.tools[0].status, ToolStatus::Failure);
+    // The compaction's summary is the next response's stimulus, and no
+    // response itself; the unfamiliar part is a placeholder, counted.
+    assert_eq!(
+        kinds(after_compaction),
+        [
+            (
+                PartKind::CompactionSummary,
+                "Summary: a greeting was added and committed; the tests were interrupted."
+            ),
+            (PartKind::Meta, "Continue if you have next steps."),
+        ]
+    );
+    assert_eq!(after_compaction.unrecorded, ["hologram"]);
+    assert_eq!(after_compaction.parent.as_ref(), Some(&aborted.id));
+    assert_eq!(plan.drift.placeholders.get("hologram"), Some(&1));
+}
+
+#[test]
+fn a_read_resumes_after_its_cursor_with_the_cursors_message_as_context() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let store = fixture.store();
+    let all = plan(
+        &read(&store, ROOT_SESSION, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Incremental,
+    );
+    // From the end: nothing again, the open step still pending.
+    let again = plan(
+        &read(&store, ROOT_SESSION, &all.resume),
+        &all.resume,
+        Finality::Incremental,
+    );
+    assert!(again.candidates.is_empty());
+    assert_eq!(again.pending, 1);
+    assert_eq!(again.resume, all.resume);
+    // A final read still leaves the last step open: nothing follows it.
+    let last = plan(
+        &read(&store, ROOT_SESSION, &all.resume),
+        &all.resume,
+        Finality::Final,
+    );
+    assert!(last.candidates.is_empty());
+    // From the middle: the same responses, keyed and chained alike, the
+    // first with the cursor's step's tool results.
+    let middle = MessageCursor::after(T + 10_000, "msg_00000000003cStep", None);
+    let rest = plan(
+        &read(&store, ROOT_SESSION, &middle),
+        &middle,
+        Finality::Incremental,
+    );
+    assert_eq!(keys(&rest), keys(&all)[2..]);
+    assert_eq!(rest.candidates[0].stimulus, all.candidates[2].stimulus);
+    assert_eq!(rest.candidates[0].parent, all.candidates[2].parent);
+}
+
+#[test]
+fn a_window_takes_whole_messages_up_to_its_limit() {
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let store = fixture.store();
+    let session = store.session(ROOT_SESSION).unwrap().unwrap();
+    let whole = store
+        .read_messages(&session, &MessageCursor::start(), None)
+        .unwrap();
+    let half = store
+        .read_messages(&session, &MessageCursor::start(), Some(whole.bytes / 2))
+        .unwrap();
+    assert!(half.limited);
+    assert!(half.bytes <= whole.bytes / 2);
+    assert_eq!(half.messages[..], whole.messages[..half.messages.len()]);
+    let none = store
+        .read_messages(&session, &MessageCursor::start(), Some(1))
+        .unwrap();
+    assert!(none.limited && none.messages.is_empty());
+}
+
+#[test]
+fn a_pending_revert_ends_the_window_and_a_forks_copied_history_is_skipped() {
+    let fixture = Fixture::new("v1.19.6", &["revert-and-fork.json"]);
+    let store = fixture.store();
+    let window = read(&store, REVERTED, &MessageCursor::start());
+    assert!(window.reverted);
+    let reverted = plan(&window, &MessageCursor::start(), Finality::Final);
+    assert_eq!(keys(&reverted), ["msg:msg_r00000000002Step"]);
+    let session = store.session(REVERTED).unwrap().unwrap();
+    assert_eq!(session.revert_from.as_deref(), Some("msg_r00000000003User"));
+    let live = store.live_message_ids(&session).unwrap().unwrap();
+    assert_eq!(
+        live.into_iter().collect::<Vec<_>>(),
+        ["msg_r00000000001User", "msg_r00000000002Step"]
+    );
+
+    let fork = plan(
+        &read(&store, FORK, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    assert_eq!(keys(&fork), ["msg:msg_k00000000004Step"]);
+    assert_eq!(fork.drift.skipped.get("inherited"), Some(&2));
+    assert_eq!(
+        kinds(&fork.candidates[0]),
+        [(PartKind::Prompt, "Take the plan another way.")]
+    );
+}
+
+#[test]
+fn a_2x_session_is_read_by_seq_with_its_parts_in_both_places() {
+    let fixture = Fixture::new("v2.2.6", &["multi-step.json"]);
+    let store = fixture.store();
+    assert_eq!(store.layouts(), [Layout::V2, Layout::V1]);
+    assert_eq!(store.migration_done(), Some(true));
+    let window = read(&store, V2_SESSION, &MessageCursor::start());
+    let plan = plan(&window, &MessageCursor::start(), Finality::Incremental);
+    assert_clean(&plan, &window);
+    assert_eq!(
+        keys(&plan),
+        [
+            "msg:msg_v2000000000004",
+            "msg:msg_v2000000000005",
+            "msg:msg_v2000000000006",
+            "msg:msg_v2000000000011",
+        ]
+    );
+    assert_eq!(plan.pending, 1);
+    assert_eq!(
+        plan.resume,
+        MessageCursor::after(T + 10_000, "msg_v2000000000011", Some(10))
+    );
+    let [wrote, commit, committed, after] = &plan.candidates[..] else {
+        panic!("four responses")
+    };
+    // `system` is harness context and never recorded.
+    assert_eq!(
+        kinds(wrote),
+        [
+            (
+                PartKind::Prompt,
+                "Add a greeting to hello.txt and commit it."
+            ),
+            (PartKind::Meta, "[file: image/png]"),
+        ]
+    );
+    assert_eq!(
+        wrote.reasoning.as_ref().unwrap().kind,
+        ReasoningKind::Exposed
+    );
+    assert_eq!(wrote.response.as_deref(), Some("Wrote it."));
+    assert_eq!(context(wrote), ["hello.txt"]);
+    assert_eq!(wrote.start, SourcePosition::Seq(3));
+    assert_eq!(commit.stimulus[0].name.as_deref(), Some("write"));
+    assert_eq!(commit.commit_candidates, ["abc1234def56"]);
+    assert_eq!(committed.response.as_deref(), Some("Committed."));
+    assert_eq!(
+        kinds(after),
+        [
+            (
+                PartKind::CompactionSummary,
+                "Summary: a greeting was committed."
+            ),
+            (PartKind::Meta, "Continue if you have next steps."),
+            (PartKind::Meta, "[future-thing]"),
+        ]
+    );
+    assert_eq!(after.unrecorded, ["future-thing"]);
+    assert_eq!(
+        after.reasoning.as_ref().unwrap().kind,
+        ReasoningKind::ProviderSummary
+    );
+    for skipped in ["system", "idle", "agent-switched"] {
+        assert_eq!(plan.drift.skipped.get(skipped), Some(&1), "{skipped}");
+    }
+}
+
+/// A database upgraded to 2.x reads each session from one layout: the 2.x
+/// copy once OpenCode has made one, else the 1.x rows. Keys and cursors are
+/// the same in both, so a session recorded under 1.x is not recorded again.
+#[test]
+fn an_upgraded_database_reads_each_session_once() {
+    let fixture = Fixture::new("v2.2.6", &["upgraded.json"]);
+    let store = fixture.store();
+    assert_eq!(store.migration_done(), Some(false));
+    let copied = store.session(COPIED).unwrap().unwrap();
+    assert_eq!(copied.layout, Layout::V2);
+    assert_eq!(
+        store.session(NOT_COPIED).unwrap().unwrap().layout,
+        Layout::V1
+    );
+    let listed = store.sessions_updated_since(0).unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|(id, _, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        [NOT_COPIED, COPIED]
+    );
+
+    let v2 = plan(
+        &read(&store, COPIED, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    assert_eq!(
+        keys(&v2),
+        ["msg:msg_m00000000002Step", "msg:msg_m00000000004Step"]
+    );
+    // The cursor a 1.x read left resumes in the 2.x copy.
+    let left_by_1x = MessageCursor::after(T + 2_000, "msg_m00000000002Step", None);
+    let resumed = plan(
+        &read(&store, COPIED, &left_by_1x),
+        &left_by_1x,
+        Finality::Final,
+    );
+    assert_eq!(keys(&resumed), ["msg:msg_m00000000004Step"]);
+    assert_eq!(resumed.candidates[0].id, v2.candidates[1].id);
+    let not_copied = plan(
+        &read(&store, NOT_COPIED, &MessageCursor::start()),
+        &MessageCursor::start(),
+        Finality::Final,
+    );
+    assert_eq!(keys(&not_copied), ["msg:msg_n00000000002Step"]);
+}
+
+#[test]
+fn an_unknown_layout_or_major_version_fails_loudly() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path().join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    Connection::open(dir.join(DATABASE))
+        .unwrap()
+        .execute_batch("CREATE TABLE conversations(id TEXT);")
+        .unwrap();
+    let database = OpenCodeHome::at(&dir).database().unwrap();
+    assert!(matches!(
+        Store::open(&database),
+        Err(StoreError::UnknownLayout)
+    ));
+
+    let fixture = Fixture::new("v1.19.6", &["multi-step.json"]);
+    let mut session = fixture.store().session(ROOT_SESSION).unwrap().unwrap();
+    session.version = "3.0.0-future".into();
+    let error = fixture
+        .store()
+        .read_messages(&session, &MessageCursor::start(), None)
+        .unwrap_err();
+    assert!(matches!(error, StoreError::UnsupportedVersion));
+    assert!(!error.to_string().contains("3.0.0"), "{error}");
+}
+
+/// The allow-list names no account, credential, share or permission table,
+/// and no column of the session tables beyond what the reader needs.
+#[test]
+fn the_allow_list_holds_no_credential_table() {
+    for table in [
+        "account",
+        "account_state",
+        "control_account",
+        "credential",
+        "session_share",
+        "permission",
+        "project",
+        "blob",
+        "event",
+    ] {
+        assert!(!ALLOW.allows_column(table, ""), "{table}");
+    }
+    for column in [
+        "share_url",
+        "permission",
+        "metadata",
+        "summary_diffs",
+        "model",
+    ] {
+        assert!(!ALLOW.allows_column("session", column), "{column}");
+        assert!(!ALLOW.allows_column("session_v2", column), "{column}");
+    }
+    assert!(!ALLOW.allows_column("kv", "time_created"));
+}
+
+/// Reading creates and changes nothing in OpenCode's data directory: no
+/// `-wal` or `-shm` file appears beside the database, and its bytes stay as
+/// they were.
+#[test]
+fn reading_writes_nothing_in_opencodes_data_directory() {
+    let fixture = Fixture::new("v2.2.6", &["multi-step.json", "upgraded.json"]);
+    let state = |dir: &Path| {
+        let mut entries: Vec<(String, String)> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let digest = hex::encode(Sha256::digest(fs::read(&path).unwrap()));
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    digest,
+                )
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let before = state(fixture.dir());
+    let store = fixture.store();
+    for session in [V2_SESSION, COPIED, NOT_COPIED] {
+        let window = read(&store, session, &MessageCursor::start());
+        let _ = plan(&window, &MessageCursor::start(), Finality::Final);
+        let _ = store
+            .live_message_ids(&store.session(session).unwrap().unwrap())
+            .unwrap();
+    }
+    let _ = store.sessions_updated_since(0).unwrap();
+    let _ = store.migration_done();
+    drop(store);
+    assert_eq!(state(fixture.dir()), before);
+    assert_eq!(before.len(), 1, "the database alone: {before:?}");
+}
+
+#[test]
+fn the_cursor_kind_is_its_own() {
+    assert_eq!(MessageCursor::KIND, "opencode-message");
+}
