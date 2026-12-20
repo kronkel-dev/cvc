@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use cvc_core::claude_code::{harness_record, settings};
 use cvc_core::db::CvcStore;
+use cvc_core::harness::HarnessId;
 use cvc_core::linker;
 use cvc_core::privacy::{self, CaptureAcknowledgement};
 use cvc_core::repository::{RepositoryLayout, RepositoryLayoutError};
@@ -406,16 +407,19 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
 
     // Name the commit, so the line this hook leaves in an agent's tool output
     // is exact evidence even when the agent committed quietly (`-q` prints no
-    // summary): Claude Code transcript ingestion links the committing response
-    // from it. Printed whenever something was linked, and on every commit that
-    // a Claude Code session may be capturing, where that evidence is needed:
-    // in a checkout whose own harness is installed, or, for the user-scoped
-    // Claude Code plugin, which leaves no trace in the checkout, on a commit
-    // made from a Claude Code session (`CLAUDECODE=1` in its environment) in a
-    // repository where capture is acknowledged.
+    // summary): harness ingestion links the committing response from it.
+    // Printed whenever something was linked, and on every commit that an
+    // agent session may be capturing, where that evidence is needed: in a
+    // checkout whose own Claude Code harness is installed, or, for user-scoped
+    // installs, which leave no trace in the checkout, on a commit made from an
+    // agent's session (its marker in the environment, see
+    // `HarnessId::commit_marker`) in a repository where capture is
+    // acknowledged. The line does not name the agent: ingest links only a
+    // commit it finds in its own session's tool output, so the line links
+    // nothing by itself.
     if count > 0
         || cvc_core::claude_code::settings::installed(&layout)
-        || commit_from_capturing_claude_code_session(repo)
+        || commit_from_capturing_agent_session(repo)
     {
         match head_short_sha(repo) {
             Some(short) => println!("CVC: Linked {count} thought(s) to commit {short}."),
@@ -431,13 +435,15 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether this commit was made from a Claude Code session in a repository
-/// that has acknowledged capture, so a plugin may be ingesting that session.
-/// Claude Code sets `CLAUDECODE=1` for the commands its Bash tool runs, and
-/// Git's hooks inherit it. An acknowledgement that cannot be read counts as
-/// none: the line is evidence for capture, which that would refuse anyway.
-fn commit_from_capturing_claude_code_session(repo: &Repository) -> bool {
-    env::var_os("CLAUDECODE").is_some_and(|value| value == "1")
+/// Whether this commit was made from an agent's session in a repository that
+/// has acknowledged capture, so a user-scoped install may be ingesting that
+/// session. Each agent sets its marker for the commands it runs (Claude Code
+/// `CLAUDECODE=1`, Codex `CODEX_THREAD_ID`, OpenCode `OPENCODE_SESSION_ID`,
+/// Cursor `CURSOR_AGENT=1`), and Git's hooks inherit it. An acknowledgement
+/// that cannot be read counts as none: the line is evidence for capture, which
+/// that would refuse anyway.
+fn commit_from_capturing_agent_session(repo: &Repository) -> bool {
+    !HarnessId::commit_markers_in(|name| env::var_os(name)).is_empty()
         && privacy::capture_acknowledged(repo).unwrap_or(false)
 }
 

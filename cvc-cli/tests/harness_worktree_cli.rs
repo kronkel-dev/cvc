@@ -205,7 +205,10 @@ impl Fixture {
                 command.env_remove(name);
             }
         }
-        for name in CLAUDE_CODE_ENV {
+        for name in CLAUDE_CODE_ENV
+            .into_iter()
+            .chain(cvc_core::harness::commit_marker_variables())
+        {
             command.env_remove(name);
         }
         command
@@ -307,7 +310,10 @@ impl Fixture {
                     command.env_remove(name);
                 }
             }
-            for name in CLAUDE_CODE_ENV {
+            for name in CLAUDE_CODE_ENV
+                .into_iter()
+                .chain(cvc_core::harness::commit_marker_variables())
+            {
                 command.env_remove(name);
             }
             command
@@ -484,7 +490,10 @@ fn a_new_worktree_gets_the_hooks_that_harness_install_recorded() {
         .unwrap()
         .to_owned();
     let mut shell = Command::new("/bin/sh");
-    for name in CLAUDE_CODE_ENV {
+    for name in CLAUDE_CODE_ENV
+        .into_iter()
+        .chain(cvc_core::harness::commit_marker_variables())
+    {
         shell.env_remove(name);
     }
     let mut child = shell
@@ -713,7 +722,10 @@ fn the_hook_runs_the_recorded_binary_whatever_is_on_path_or_home() {
             command.env_remove(name);
         }
     }
-    for name in CLAUDE_CODE_ENV {
+    for name in CLAUDE_CODE_ENV
+        .into_iter()
+        .chain(cvc_core::harness::commit_marker_variables())
+    {
         command.env_remove(name);
     }
     let nohome = fixture.root.join("nohome");
@@ -1053,7 +1065,10 @@ fn real_git_keeps_the_status_of_a_users_hook_and_runs_under_set_u_without_home()
                 command.env_remove(name);
             }
         }
-        for name in CLAUDE_CODE_ENV {
+        for name in CLAUDE_CODE_ENV
+            .into_iter()
+            .chain(cvc_core::harness::commit_marker_variables())
+        {
             command.env_remove(name);
         }
         let output = command

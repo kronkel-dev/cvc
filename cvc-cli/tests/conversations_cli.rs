@@ -51,7 +51,10 @@ impl Fixture {
                 command.env_remove(name);
             }
         }
-        for name in CLAUDE_CODE_ENV {
+        for name in CLAUDE_CODE_ENV
+            .into_iter()
+            .chain(cvc_core::harness::commit_marker_variables())
+        {
             command.env_remove(name);
         }
         command
