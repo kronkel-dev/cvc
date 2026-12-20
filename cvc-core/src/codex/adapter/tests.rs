@@ -927,3 +927,33 @@ fn a_revert_file_is_the_threads_rollout_without_an_index() {
     assert_eq!(scanned.len(), 1);
     assert_eq!(scanned[0].source.path(), found.path);
 }
+
+/// A legacy rollout migrated to a new first line keeps no position that maps
+/// into the old one: a rescan reads no further back than where its epoch
+/// began, so nothing is recorded again under new keys.
+#[test]
+fn a_rescan_after_a_migration_records_nothing_again() {
+    let fixture = Fixture::new();
+    let legacy = fixture.fixture_text("v0.120.0/legacy.jsonl", "");
+    let (first, _) = super::super::rollout::first_line(legacy.as_bytes()).unwrap();
+    let mut meta: Value = serde_json::from_slice(first).unwrap();
+    let thread = meta["payload"]["id"].as_str().unwrap().to_owned();
+    let path = fixture.home.root().join(DAY).join(Fixture::name(&thread));
+    fs::write(&path, &legacy).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let recorded = fixture.rows_of(&thread);
+    assert!(recorded > 0);
+
+    meta["payload"]["originator"] = json!("migrated-by-a-longer-originator");
+    let migrated = legacy.replacen(std::str::from_utf8(first).unwrap(), &meta.to_string(), 1);
+    fs::write(&path, migrated).unwrap();
+    fixture.ingest(&path, false).unwrap();
+    assert_eq!(fixture.epoch_of(&thread), (1, Some("migrated".to_owned())));
+    assert_eq!(fixture.rows_of(&thread), recorded);
+    fixture.ingest(&path, true).unwrap();
+    assert_eq!(
+        fixture.rows_of(&thread),
+        recorded,
+        "a rescan records nothing again"
+    );
+}

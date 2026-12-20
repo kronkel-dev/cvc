@@ -262,10 +262,7 @@ pub fn read_window(
     let len = body.len();
     let (resolved, replaced) = resolve(body, &meta, path, from)?;
     let start_cursor = if rescan {
-        let mut start = resolved.at(0);
-        start.last_ordinal = None;
-        start.carry.extra = without_turn_context(start.carry.extra.take());
-        start
+        rescan_start(&resolved)
     } else {
         resolved.clone()
     };
@@ -304,6 +301,37 @@ pub fn read_window(
     })
 }
 
+/// Where a rescan of the rollout `resolved` is in starts: its start, or,
+/// in an epoch opened by placing the cursor by ordinal (a migrated or
+/// rewritten rollout), where that epoch began, since what lies before it
+/// was recorded from the replaced rollout under keys that need not match.
+fn rescan_start(resolved: &JsonlCursor) -> JsonlCursor {
+    let extra = resolved.carry.extra.as_ref();
+    let floor = extra
+        .and_then(|extra| extra.get(EPOCH_FLOOR_CARRY))
+        .and_then(Value::as_u64);
+    let floor_context = extra
+        .and_then(|extra| extra.get(EPOCH_FLOOR_TURN_CONTEXT_CARRY))
+        .and_then(Value::as_u64);
+    let mut start = resolved.at(floor.unwrap_or(0).min(resolved.byte_offset));
+    start.last_ordinal = None;
+    let mut extra = match start.carry.extra.take() {
+        Some(Value::Object(extra)) => extra,
+        _ => Map::new(),
+    };
+    extra.remove(TURN_CONTEXT_CARRY);
+    if let (Some(_), Some(context)) = (floor, floor_context) {
+        extra.insert(TURN_CONTEXT_CARRY.into(), json!(context));
+    }
+    start.carry.extra = (!extra.is_empty()).then_some(Value::Object(extra));
+    start
+}
+
+/// The carry keys that record where an epoch placed by ordinal began, and
+/// the `turn_context` in force there.
+const EPOCH_FLOOR_CARRY: &str = "epoch_floor";
+const EPOCH_FLOOR_TURN_CONTEXT_CARRY: &str = "epoch_floor_turn_context";
+
 /// `from` placed in the rollout `body` now holds, at `path`, and the reason
 /// the next epoch opens if it had to be moved (see the module docs).
 fn resolve(
@@ -331,7 +359,14 @@ fn resolve(
         from.file_id = Some(meta.file_id.clone());
         from.byte_offset = 0;
         from.last_ordinal = None;
-        from.carry.extra = without_turn_context(from.carry.extra.take());
+        from.carry.extra = without_keys(
+            from.carry.extra.take(),
+            &[
+                TURN_CONTEXT_CARRY,
+                EPOCH_FLOOR_CARRY,
+                EPOCH_FLOOR_TURN_CONTEXT_CARRY,
+            ],
+        );
         return Ok((from, Some(EpochReason::Reverted)));
     }
     let placed = by_ordinal(body, meta, &from)?;
@@ -393,14 +428,17 @@ fn by_ordinal(
         Some(Value::Object(extra)) => extra,
         _ => Map::new(),
     };
+    extra.remove(EPOCH_FLOOR_TURN_CONTEXT_CARRY);
     match turn_context {
         Some(offset) => {
             extra.insert(TURN_CONTEXT_CARRY.into(), json!(offset));
+            extra.insert(EPOCH_FLOOR_TURN_CONTEXT_CARRY.into(), json!(offset));
         }
         None => {
             extra.remove(TURN_CONTEXT_CARRY);
         }
     }
+    extra.insert(EPOCH_FLOOR_CARRY.into(), json!(start));
     let mut placed = from.at(start);
     placed.file_id = Some(meta.file_id.clone());
     placed.last_ordinal = previous_ordinal.or(after);
@@ -408,10 +446,12 @@ fn by_ordinal(
     Ok(placed)
 }
 
-fn without_turn_context(extra: Option<Value>) -> Option<Value> {
+fn without_keys(extra: Option<Value>, keys: &[&str]) -> Option<Value> {
     match extra {
         Some(Value::Object(mut extra)) => {
-            extra.remove(TURN_CONTEXT_CARRY);
+            for key in keys {
+                extra.remove(*key);
+            }
             (!extra.is_empty()).then_some(Value::Object(extra))
         }
         other => other,
