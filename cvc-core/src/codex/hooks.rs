@@ -1,8 +1,10 @@
 //! Installing CVC's Codex hooks, the way Codex documents them: entries in a
 //! `hooks.json` file, for the project (`.codex/hooks.json` in every checkout
-//! of the repository: Codex 0.177.4 reads a linked worktree's project hooks
-//! from the worktree's own `.codex/hooks.json`, not the main checkout's) or
-//! for the user (`$CODEX_HOME/hooks.json`).
+//! of the repository) or for the user (`$CODEX_HOME/hooks.json`). Which file
+//! Codex 0.177.4 reads in a linked worktree was seen to differ between live
+//! runs: in one it loaded no project hooks there at all, in another it used
+//! the main checkout's file and asked for no approval. Writing every
+//! checkout's own file covers both.
 //!
 //! Only `hooks.json` is ever written. Codex runs a hook only once the person
 //! has reviewed and approved it in Codex (`/hooks`), and records that
@@ -264,6 +266,59 @@ pub fn create_in_worktree(layout: &RepositoryLayout, command: &str) -> Result<()
         None => return Err(CreateRefused::IgnoreUnknown.into()),
     }
     create(&file, command)
+}
+
+/// What [`recheck_after_checkout`] did to a checkout's project hooks file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// Nothing to do: no file, no entry of CVC's in it, or Git ignores it.
+    Nothing,
+    /// Git tracks the file on the branch now checked out, and it holds an
+    /// entry of CVC's: it is the branch's, and was left as it is.
+    Tracked,
+    /// The file held only CVC's entries and Git would not ignore it: removed.
+    /// `ignore_unknown` is set when Git gave no answer rather than "no".
+    RemovedFile { ignore_unknown: bool },
+    /// The file held the person's entries too: only CVC's were removed.
+    RemovedEntries {
+        removed: usize,
+        ignore_unknown: bool,
+    },
+}
+
+/// After a checkout that switched branches in the checkout at `root`: when
+/// its project hooks file holds CVC's entries (the machine-specific path of
+/// `cvc`) and Git, asked with `git check-ignore`, does not say it ignores
+/// the file on the branch now checked out (that branch's `.gitignore`
+/// un-ignores it, or Git gives no answer), the file could be committed.
+/// CVC's entries are then removed: the whole file when it holds nothing else
+/// (and `.codex` when that leaves it empty), else only CVC's entries. A file
+/// Git tracks is the branch's and is left alone. Fail closed: the path goes
+/// rather than staying where a commit could carry it.
+pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
+    let file = checkout_file(root);
+    if !check_dir(&file.dir)? || !installed(&file) {
+        return Ok(Recheck::Nothing);
+    }
+    if tracked_in(root)? {
+        return Ok(Recheck::Tracked);
+    }
+    let ignore_unknown =
+        match crate::claude_code::settings::git_ignores(root, PROJECT_HOOKS_RELATIVE_PATH) {
+            Some(true) => return Ok(Recheck::Nothing),
+            Some(false) => false,
+            None => true,
+        };
+    let (removed, deleted_file) = uninstall(&file)?;
+    if deleted_file {
+        // The directory goes only when nothing else is in it.
+        let _ = fs::remove_dir(&file.dir);
+        return Ok(Recheck::RemovedFile { ignore_unknown });
+    }
+    Ok(Recheck::RemovedEntries {
+        removed,
+        ignore_unknown,
+    })
 }
 
 /// Writes CVC's entries into `file`, keeping everything else in it. An
@@ -569,6 +624,61 @@ mod tests {
         assert_eq!(written, json!({"hooks": {}}));
         // No temporary file is left beside it.
         assert_eq!(fs::read_dir(&file.dir).unwrap().count(), 1);
+    }
+
+    /// Public issue 260: after a branch switch, a file of CVC's that Git
+    /// would no longer ignore goes (only CVC's entries, when the person's
+    /// are in it too); one Git ignores or tracks stays as it is.
+    #[test]
+    fn a_hooks_file_git_no_longer_ignores_loses_cvcs_entries_and_only_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repository = git2::Repository::init(temp.path()).unwrap();
+        let root = fs::canonicalize(temp.path()).unwrap();
+        let file = checkout_file(&root);
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+
+        fs::write(root.join(".git/info/exclude"), "/.codex/hooks.json\n").unwrap();
+        install(&file, &command()).unwrap();
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+        assert!(installed(&file));
+
+        // The branch's .gitignore un-ignores it: the CVC-only file goes.
+        fs::write(root.join(".gitignore"), "!/.codex/hooks.json\n").unwrap();
+        assert_eq!(
+            recheck_after_checkout(&root).unwrap(),
+            Recheck::RemovedFile {
+                ignore_unknown: false
+            }
+        );
+        assert!(!file.dir.exists());
+
+        // The person's own entries stay, and only they.
+        let own = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}});
+        fs::create_dir_all(&file.dir).unwrap();
+        fs::write(&file.path, own.to_string()).unwrap();
+        install(&file, &command()).unwrap();
+        assert_eq!(
+            recheck_after_checkout(&root).unwrap(),
+            Recheck::RemovedEntries {
+                removed: 4,
+                ignore_unknown: false
+            }
+        );
+        let left: Value = serde_json::from_slice(&fs::read(&file.path).unwrap()).unwrap();
+        assert_eq!(left, own);
+        // Nothing of CVC's is left to remove.
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Nothing);
+
+        // A file the branch tracks is the branch's.
+        install(&file, &command()).unwrap();
+        let mut index = repository.index().unwrap();
+        index
+            .add_path(Path::new(PROJECT_HOOKS_RELATIVE_PATH))
+            .unwrap();
+        index.write().unwrap();
+        let before = fs::read(&file.path).unwrap();
+        assert_eq!(recheck_after_checkout(&root).unwrap(), Recheck::Tracked);
+        assert_eq!(fs::read(&file.path).unwrap(), before);
     }
 
     #[cfg(unix)]

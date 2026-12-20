@@ -646,4 +646,173 @@ fn a_project_install_skips_a_checkout_where_git_does_not_ignore_the_file() {
         fixture.repo.join(".codex/hooks.json").is_file(),
         "{printed}"
     );
+    // Public issue 260: status, from any checkout, reports each checkout on
+    // its own and names the cause of the skip, calls the project installed
+    // since every checkout it could write holds CVC's hooks, and does not
+    // advise a reinstall that would skip the checkout again.
+    let status = fixture.cvc_ok(&["harness", "status", "codex"]);
+    assert!(
+        status.contains("project_hooks_installed: yes\n"),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!(
+            "note: skipped {}: Git does not ignore .codex/hooks.json there (a .gitignore rule overrides CVC's info/exclude entry)",
+            unignoring.display()
+        )),
+        "{status}"
+    );
+    assert!(!status.contains("problem:"), "{status}");
+    let here = fixture
+        .cvc_command(&["harness", "status", "codex"])
+        .current_dir(&unignoring)
+        .output()
+        .unwrap();
+    let here = String::from_utf8_lossy(&here.stdout);
+    assert!(
+        here.contains(&format!(
+            "note: skipped {} (this checkout): ",
+            unignoring.display()
+        )),
+        "{here}"
+    );
+
+    // An install run from the skipped checkout says, first, that this
+    // checkout is skipped and why.
+    let output = fixture
+        .cvc_command(&["harness", "install", "codex", "--binary", binary])
+        .current_dir(&unignoring)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .lines()
+            .next()
+            .is_some_and(|line| line.starts_with(&format!(
+            "  warning: this checkout ({}) is skipped: Git does not ignore .codex/hooks.json there",
+            unignoring.display()
+        ))),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(unignoring.join(".codex/hooks.json")).unwrap(),
+        own
+    );
+}
+
+/// The checkout of `branch` in `root`, through Git and its hooks; returns
+/// what Git printed (a hook's output goes to Git's stderr).
+fn switch(fixture: &Fixture, root: &Path, branch: &str) -> String {
+    let output = fixture
+        .command("git")
+        .arg("-C")
+        .arg(root)
+        .args(["switch", "-q", branch])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Public issue 260: checking out, in an installed checkout, a branch whose
+/// `.gitignore` un-ignores `.codex/hooks.json` would leave the file, with the
+/// absolute path of `cvc`, where `git add` takes it. Git's post-checkout hook
+/// removes it (CVC's entries only, when the file holds the person's too) and
+/// says so in one line. Branches that ignore it change nothing.
+#[test]
+fn checking_out_a_branch_that_un_ignores_the_hooks_file_removes_cvcs_entries() {
+    let fixture = acknowledged();
+    let start = String::from_utf8(
+        fixture
+            .command("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    fixture.git(&["switch", "-q", "-c", "unignoring"]);
+    fs::write(fixture.repo.join(".gitignore"), "!/.codex/hooks.json\n").unwrap();
+    fixture.git(&["add", ".gitignore"]);
+    fixture.git(&["commit", "-q", "-m", "un-ignore the Codex hooks"]);
+    fixture.git(&["switch", "-q", "-c", "ignoring", &start]);
+    fixture.git(&["switch", "-q", &start]);
+
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    let file = fixture.repo.join(".codex/hooks.json");
+    assert!(file.is_file());
+
+    // A branch that ignores the file: nothing happens, nothing is printed.
+    let printed = switch(&fixture, &fixture.repo, "ignoring");
+    assert!(file.is_file() && !printed.contains("CVC"), "{printed}");
+
+    // A branch that un-ignores it: the CVC-only file goes, with one line.
+    let printed = switch(&fixture, &fixture.repo, "unignoring");
+    assert!(
+        !file.exists() && !fixture.repo.join(".codex").exists(),
+        "{printed}"
+    );
+    let lines: Vec<_> = printed
+        .lines()
+        .filter(|line| line.contains("CVC"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{printed}");
+    assert!(
+        lines[0].starts_with("CVC: removed .codex/hooks.json from this worktree: Git does not ignore the file on this branch"),
+        "{printed}"
+    );
+    let status = fixture
+        .command("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).is_empty());
+
+    // With the person's own hooks in it, only CVC's entries go.
+    switch(&fixture, &fixture.repo, &start);
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    let mut hooks: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    hooks["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"hooks": [{"type": "command", "command": "notify-send done"}]}));
+    fs::write(&file, serde_json::to_vec_pretty(&hooks).unwrap()).unwrap();
+    let printed = switch(&fixture, &fixture.repo, "unignoring");
+    assert!(
+        printed.contains("CVC: removed CVC's 4 Codex hook entries from .codex/hooks.json in this worktree: Git does not ignore the file on this branch; your own entries in it stay"),
+        "{printed}"
+    );
+    let left: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        left,
+        serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}})
+    );
+}
+
+/// Public issue 260: a project uninstall keeps the `info/exclude` line, on
+/// purpose, and says so.
+#[test]
+fn a_project_uninstall_keeps_the_exclude_line_and_says_so() {
+    let fixture = acknowledged();
+    let binary = env!("CARGO_BIN_EXE_cvc");
+    fixture.cvc_ok(&["harness", "install", "codex", "--binary", binary]);
+    let removed = fixture.cvc_ok(&["harness", "uninstall", "codex"]);
+    assert!(
+        removed.contains("The /.codex/hooks.json line stays in the repository's info/exclude"),
+        "{removed}"
+    );
+    let exclude = fs::read_to_string(fixture.repo.join(".git/info/exclude")).unwrap();
+    assert!(
+        exclude.lines().any(|line| line == "/.codex/hooks.json"),
+        "{exclude}"
+    );
 }

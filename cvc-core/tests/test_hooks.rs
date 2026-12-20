@@ -1164,3 +1164,48 @@ fn post_checkout_hook_runs_each_recorded_binary_once() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Public issue 260: a branch switch starts nothing in a checkout without a
+/// `.codex/hooks.json`, and starts only the Codex record's binary, with
+/// Git's arguments, in one that has one.
+#[cfg(unix)]
+#[test]
+fn a_branch_switch_with_a_codex_hooks_file_runs_only_the_codex_record() -> anyhow::Result<()> {
+    let run = HookRun::new()?;
+    let layout = RepositoryLayout::discover(run.tmp.path())?;
+    run.record(&run.stub(&run.path("claude"), "claude", 0));
+    let codex = run.stub(&run.path("codex"), "codex", 7);
+    cvc_core::harness::record::write_record(&layout, cvc_core::harness::HarnessId::Codex, &codex)?;
+    let switch = [NEW_OID, "2222222222222222222222222222222222222222", "1"];
+    let output = run.run(&switch);
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert_eq!(run.calls(), "");
+
+    fs::create_dir_all(run.path(".codex"))?;
+    fs::write(run.path(".codex/hooks.json"), "{}")?;
+    let output = run.run(&switch);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        run.calls(),
+        format!("codex hook post-checkout {}\n", switch.join(" "))
+    );
+    // A file checkout (flag 0) still starts nothing.
+    run.run(&[NEW_OID, NEW_OID, "0"]);
+    assert_eq!(run.calls().lines().count(), 1);
+
+    // A Codex binary that is gone is reported on one line, and the switch
+    // goes on.
+    cvc_core::harness::record::write_record(
+        &layout,
+        cvc_core::harness::HarnessId::Codex,
+        &run.path("gone"),
+    )?;
+    let output = run.run(&switch);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see \"cvc harness status codex\"\n"
+    );
+    Ok(())
+}

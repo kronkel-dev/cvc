@@ -637,7 +637,12 @@ fn ingest_rescan_rereads_the_session_and_changes_nothing_already_recorded() {
     for _ in 0..2 {
         let stdout = fixture.cvc_ok(&["ingest", "claude-code", "--transcript", path, "--rescan"]);
         assert!(stdout.contains("0 new thought(s)"), "{stdout}");
-        assert!(stdout.contains("7 already recorded"), "{stdout}");
+        assert!(
+            stdout.contains(
+                "up to date, nothing new to record: 0 new thought(s), 7 recorded by earlier runs"
+            ),
+            "{stdout}"
+        );
         assert_eq!(fixture.interaction_count(), 7);
         assert_eq!(fixture.cursor(), cursor);
     }
@@ -782,7 +787,9 @@ fn log_shows_the_persons_first_line_or_a_label_not_the_stimulus_markers() {
 
 /// Public issue 102: the post-commit hook names the commit it ran for, so an
 /// agent's quiet commit still leaves exact evidence in its tool output. With
-/// nothing linked and no harness installed it stays silent, as before.
+/// nothing linked and no harness installed it stays silent, as before; and
+/// (public issue 260) a person's commit, with no agent marker, stays silent
+/// with the harness installed too.
 #[test]
 fn post_commit_hook_names_the_commit_when_the_harness_is_installed() {
     let fixture = Fixture::new();
@@ -792,7 +799,16 @@ fn post_commit_hook_names_the_commit_when_the_harness_is_installed() {
 
     fixture.acknowledge_capture();
     fixture.cvc_ok(&["harness", "install", "claude-code"]);
-    let named = fixture.cvc_ok(&["hook", "post-commit"]);
+    let human = fixture.cvc_ok(&["hook", "post-commit"]);
+    assert!(human.is_empty(), "{human}");
+    let output = fixture
+        .command(env!("CARGO_BIN_EXE_cvc"))
+        .args(["hook", "post-commit"])
+        .env("CLAUDECODE", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let named = String::from_utf8(output.stdout).unwrap();
     let head = git2::Repository::open(&fixture.repo)
         .unwrap()
         .head()

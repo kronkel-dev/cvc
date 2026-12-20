@@ -43,9 +43,18 @@ pub struct HookInstallOutcome {
 /// `<previous HEAD> <new HEAD> <branch flag>`, and only a checkout that starts
 /// from the null ref with the flag set to 1 (`git worktree add`, `git clone`)
 /// is relevant. The `case` filters on exactly that without starting `cvc`, so
-/// `git checkout`/`git switch` and file checkouts pay for a shell pattern
-/// match and nothing else. The binary it runs narrows this further: it acts
-/// only inside a linked worktree.
+/// file checkouts, and `git checkout`/`git switch` in a checkout without a
+/// `.codex/hooks.json`, pay for a shell pattern match and nothing else. The
+/// binary it runs narrows this further: it acts only inside a linked
+/// worktree.
+///
+/// The one other case is a branch switch (a real previous ref, flag 1) in a
+/// checkout that has a `.codex/hooks.json`: the branch now checked out may
+/// have a `.gitignore` that un-ignores it, and CVC's entries in it hold the
+/// machine-specific path of `cvc`. The block then runs only the binary of
+/// the Codex record, which removes CVC's entries if Git no longer ignores the
+/// file ([`crate::codex::hooks::recheck_after_checkout`]); a record or binary
+/// it cannot use there is reported on one line.
 ///
 /// It runs the binary named in the repository's harness record
 /// (`<common dir>/cvc/harness/claude-code.path`, see
@@ -84,17 +93,23 @@ pub struct HookInstallOutcome {
 /// later change to the block upgrades it where it stands, with the user's
 /// content above and below untouched. Bump the version when the block changes.
 pub const POST_CHECKOUT_HOOK: &str = r#"
-# CVC Hook: post-checkout begin (v2)
+# CVC Hook: post-checkout begin (v3)
 cvc_status=$?
+cvc_mode=
 case "${3:-}:${1:-}" in
-1:*[!0]*|1:) ;;
-1:*)
+1:*[!0]*) [ ! -f .codex/hooks.json ] || cvc_mode=switch ;;
+1:) ;;
+1:*) cvc_mode=new ;;
+esac
+if [ -n "$cvc_mode" ]; then
     cvc_common=$(git rev-parse --git-common-dir 2>/dev/null) || cvc_common=
     cvc_dir="$cvc_common/cvc/harness"
     cvc_stop=
     cvc_ran=
     for cvc_harness in claude-code codex; do
         [ -z "$cvc_stop" ] || break
+        # After a branch switch only Codex's file is checked.
+        [ "$cvc_mode" = new ] || [ "$cvc_harness" = codex ] || continue
         case "$cvc_harness" in
         claude-code) cvc_agent='Claude Code' ;;
         *) cvc_agent=Codex ;;
@@ -120,26 +135,39 @@ case "${3:-}:${1:-}" in
                 fi
             fi
         fi
+        cvc_problem=
         case "$cvc_state" in
-        bad)
-            printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_record" "$cvc_harness" >&2 || :
-            ;;
+        bad) cvc_problem=record ;;
         run)
             if [ ! -e "$cvc_bin" ]; then
-                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                cvc_problem=missing
             elif [ "$cvc_bin" = "$cvc_ran" ]; then
                 :
             elif [ -f "$cvc_bin" ] && [ -x "$cvc_bin" ]; then
                 "$cvc_bin" hook post-checkout "$@" || :
                 cvc_ran=$cvc_bin
             else
-                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                cvc_problem=executable
             fi
             ;;
         esac
+        if [ -n "$cvc_problem" ] && [ "$cvc_mode" = switch ]; then
+            printf 'CVC: .codex/hooks.json was not checked against this branch: the Codex harness record or the cvc it names is unusable; see "cvc harness status codex"\n' >&2 || :
+        else
+            case "$cvc_problem" in
+            record)
+                printf 'CVC: %s hooks not installed in this worktree: the harness record %.200s is unusable; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_record" "$cvc_harness" >&2 || :
+                ;;
+            missing)
+                printf 'CVC: %s hooks not installed in this worktree: %.200s does not exist; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                ;;
+            executable)
+                printf 'CVC: %s hooks not installed in this worktree: %.200s is not an executable file; run `cvc harness install %s` here\n' "$cvc_agent" "$cvc_bin" "$cvc_harness" >&2 || :
+                ;;
+            esac
+        fi
     done
-    ;;
-esac
+fi
 (exit "$cvc_status")
 # CVC Hook: post-checkout end
 "#;
