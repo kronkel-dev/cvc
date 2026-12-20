@@ -191,10 +191,14 @@ impl Fixture {
 
     fn links_of(&self, thread: &str, key: &str) -> Vec<String> {
         let id = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), key);
+        self.links_of_id(&id.to_string())
+    }
+
+    fn links_of_id(&self, id: &str) -> Vec<String> {
         self.conn()
             .prepare("SELECT git_commit_hash FROM artifact_links WHERE interaction_id=?1")
             .unwrap()
-            .query_map(params![id.as_str()], |row| row.get(0))
+            .query_map(params![id], |row| row.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
@@ -759,4 +763,135 @@ fn the_start_is_the_rollouts_own_start_directory() {
             "{first}"
         );
     }
+}
+
+/// A paginated rollout line at `T0 + seconds`.
+fn record(ordinal: u64, seconds: i64, kind: &str, payload: Value) -> String {
+    let at = chrono::DateTime::from_timestamp(T0 + seconds, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    json!({"timestamp": at, "ordinal": ordinal, "type": kind, "payload": payload}).to_string()
+}
+
+fn item(thread: &str, turn: &str, item: Value) -> Value {
+    json!({"type": "item_completed", "thread_id": thread, "turn_id": turn, "item": item, "completed_at_ms": 0})
+}
+
+fn user(text: &str) -> Value {
+    json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": text, "text_elements": []}]})
+}
+
+fn agent(text: &str) -> Value {
+    json!({"type": "AgentMessage", "id": "a", "content": [{"type": "Text", "text": text}], "phase": "final_answer"})
+}
+
+/// A thread reverted after its first turn, whose new turn commits, in a
+/// rollout without `token_usage_record`s: the new responses reuse the undone
+/// ones' ordinals, and must not be taken for them.
+#[test]
+fn a_reverted_rollouts_new_responses_are_not_taken_for_the_undone_ones() {
+    let fixture = Fixture::new();
+    let thread = "00000000-0000-7000-8000-00000000c0a1";
+    let worktree = fixture.root.to_str().unwrap().to_owned();
+    let meta = |base: Option<Value>| {
+        let mut payload = json!({"id": thread, "session_id": thread, "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": worktree, "cli_version": "0.160.1", "source": "cli", "history_mode": "paginated"});
+        if let Some(base) = base {
+            payload["history_base"] = base;
+        }
+        record(0, 0, "session_meta", payload)
+    };
+    let kept = vec![
+        record(
+            1,
+            1,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t1"}),
+        ),
+        record(
+            2,
+            1,
+            "turn_context",
+            json!({"turn_id": "t1", "cwd": worktree, "model": "m"}),
+        ),
+        record(3, 2, "event_msg", item(thread, "t1", user("first"))),
+        record(4, 3, "event_msg", item(thread, "t1", agent("one"))),
+        record(
+            5,
+            4,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t1"}),
+        ),
+    ];
+    let mut original = vec![meta(None)];
+    original.extend(kept.iter().cloned());
+    original.extend([
+        record(
+            6,
+            5,
+            "event_msg",
+            json!({"type": "task_started", "turn_id": "t2"}),
+        ),
+        record(7, 6, "event_msg", item(thread, "t2", user("second"))),
+        record(8, 7, "event_msg", item(thread, "t2", agent("two, undone"))),
+        record(
+            9,
+            8,
+            "event_msg",
+            json!({"type": "task_complete", "turn_id": "t2"}),
+        ),
+    ]);
+    let path = fixture.home.root().join(DAY).join(Fixture::name(thread));
+    fs::write(&path, original.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+    let before = fixture.rows_of(thread);
+    let undone = derived_interaction_id(HarnessId::Codex, &format!("codex:{thread}"), "ord:8");
+    let stored: i64 = fixture.count(&format!(
+        "SELECT COUNT(*) FROM interactions WHERE id='{undone}'"
+    ));
+    assert_eq!(stored, 1, "the undone response is keyed by its ordinal");
+
+    let commit = fixture.commit(30);
+    let mut reverted = vec![meta(Some(
+        json!({"thread_id": "r0", "end_ordinal_exclusive": 6, "end_byte_offset": 0}),
+    ))];
+    reverted.extend(kept);
+    reverted.extend([
+        record(6, 20, "event_msg", json!({"type": "task_started", "turn_id": "t3"})),
+        record(7, 21, "event_msg", item(thread, "t3", user("again"))),
+        record(8, 25, "response_item", json!({"type": "function_call", "name": "exec_command",
+            "arguments": json!({"cmd": "git commit -q -m again"}).to_string(), "call_id": "c1"})),
+        record(9, 31, "response_item", json!({"type": "function_call_output", "call_id": "c1",
+            "output": format!("Process exited with code 0\nOutput:\nCVC: Linked 0 thought(s) to commit {commit}.\n")})),
+        record(10, 32, "event_msg", item(thread, "t3", agent("committed"))),
+        record(11, 33, "event_msg", json!({"type": "task_complete", "turn_id": "t3"})),
+    ]);
+    fs::write(&path, reverted.join("\n") + "\n").unwrap();
+    fixture.ingest(&path, false).unwrap();
+    assert!(
+        fixture.rows_of(thread) > before,
+        "the new responses are recorded"
+    );
+    // The committing response is a response of its own, linked to its
+    // commit; the undone one is kept as it was.
+    let digest = ThreadMeta::from_first_line(reverted[0].as_bytes())
+        .unwrap()
+        .file_id
+        .sha256;
+    let committing = derived_interaction_id(
+        HarnessId::Codex,
+        &format!("codex:{thread}"),
+        &format!("ord:{}:8", &digest[..16]),
+    );
+    assert_ne!(committing, undone);
+    assert_eq!(fixture.links_of_id(&committing.to_string()), [commit]);
+    let text: String = fixture
+        .conn()
+        .query_row(
+            "SELECT model_response FROM interactions WHERE id=?1",
+            params![undone.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(text.contains("two, undone"), "{text}");
 }
