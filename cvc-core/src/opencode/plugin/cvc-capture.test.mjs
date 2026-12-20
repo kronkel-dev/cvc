@@ -2,7 +2,7 @@
 // for OpenCode 1.x's and 2.x's plugin APIs as OpenCode's source defines them
 // (1.x packages/plugin/src/index.ts `Hooks`; 2.x packages/plugin/src/promise
 // `Plugin.define({ id, setup })`). The cvc binary is a stand-in script that
-// records the payload it was started with. Run: node --test cvc-core/src/opencode/plugin/
+// records the payload it was started with. Run: node --test cvc-core/src/opencode/plugin/cvc-capture.test.mjs
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync } from "node:fs";

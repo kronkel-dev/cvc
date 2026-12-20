@@ -254,7 +254,7 @@ jobs:
       - name: Check the plugin's syntax
         run: sed 's/__CVC_BINARY__/"\/bin\/true"/' cvc-core/src/opencode/plugin/cvc-capture.js > "$RUNNER_TEMP/cvc-capture.mjs" && node --check "$RUNNER_TEMP/cvc-capture.mjs"
       - name: Test the plugin
-        run: node --test cvc-core/src/opencode/plugin/
+        run: node --test cvc-core/src/opencode/plugin/cvc-capture.test.mjs
 
   installer-unix:
     name: Shell installer (${{ matrix.os }})
