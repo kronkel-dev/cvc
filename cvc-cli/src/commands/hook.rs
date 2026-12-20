@@ -401,10 +401,6 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     }
 
     let db_path = cvc_dir.join("index.db");
-    let mut store = CvcStore::open_initialized(&db_path)?; // Hook caller still swallows all errors.
-
-    let count = linker::link_current_commit_to_floating_nodes(repo, &store)?;
-
     // Name the commit, so the line this hook leaves in an agent's tool output
     // is exact evidence even when the agent committed quietly (`-q` prints no
     // summary): harness ingestion links the committing response from it.
@@ -416,11 +412,36 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
     // `HarnessId::commit_marker`) in a repository where capture is
     // acknowledged. The line does not name the agent: ingest links only a
     // commit it finds in its own session's tool output, so the line links
-    // nothing by itself.
-    if count > 0
-        || cvc_core::claude_code::settings::installed(&layout)
-        || commit_from_capturing_agent_session(repo)
-    {
+    // nothing by itself. Both are decided by reading alone.
+    let evidence_wanted = cvc_core::claude_code::settings::installed(&layout)
+        || commit_from_capturing_agent_session(repo);
+
+    // An agent's sandbox (Codex's `workspace-write` keeps `.git` read-only)
+    // can leave the store unwritable to a commit that still happened. The
+    // hook then writes nothing and warns of nothing, and still names the
+    // commit where that evidence is wanted: the session's own ingest, which
+    // runs outside the sandbox, links it from the agent's record later.
+    if store_is_read_only(&db_path) {
+        if evidence_wanted {
+            match head_short_sha(repo) {
+                Some(short) => println!(
+                    "CVC: the CVC store is read-only here; nothing linked yet to commit {short}."
+                ),
+                None => println!(
+                    "CVC: the CVC store is read-only here; nothing linked yet to this commit."
+                ),
+            }
+        } else {
+            eprintln!("CVC: the CVC store is read-only here; this commit was not linked.");
+        }
+        return Ok(());
+    }
+
+    let mut store = CvcStore::open_initialized(&db_path)?; // Hook caller still swallows all errors.
+
+    let count = linker::link_current_commit_to_floating_nodes(repo, &store)?;
+
+    if count > 0 || evidence_wanted {
         match head_short_sha(repo) {
             Some(short) => println!("CVC: Linked {count} thought(s) to commit {short}."),
             None => println!("CVC: Linked {count} thought(s) to this commit."),
@@ -445,6 +466,39 @@ fn run_post_commit_logic(current_dir: &std::path::Path) -> Result<()> {
 fn commit_from_capturing_agent_session(repo: &Repository) -> bool {
     !HarnessId::commit_markers_in(|name| env::var_os(name)).is_empty()
         && privacy::capture_acknowledged(repo).unwrap_or(false)
+}
+
+/// Whether the store at `db_path` exists and this process cannot open it for
+/// writing: a read-only file system, a sandbox that denies the write, or
+/// permissions. Asked by opening the file for appending, which changes
+/// nothing; a store that does not exist is not read-only (opening it reports
+/// what is wrong).
+fn store_is_read_only(db_path: &Path) -> bool {
+    if !db_path.is_file() {
+        return false;
+    }
+    match fs::OpenOptions::new().append(true).open(db_path) {
+        Ok(_) => false,
+        Err(error) => is_read_only_error(&error),
+    }
+}
+
+/// Whether `error` says a write was refused, rather than anything else.
+fn is_read_only_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EROFS) | Some(libc::EACCES) | Some(libc::EPERM)
+    ) {
+        return true;
+    }
+    false
 }
 
 /// The first twelve hex digits of HEAD's commit id: unambiguous in practice,
