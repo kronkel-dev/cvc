@@ -272,7 +272,14 @@ fn located(
     let subagent = parent
         .as_ref()
         .is_some_and(|parent| parent.kind == RelationKind::Subagent);
-    let family_root = if subagent && meta.session_id != meta.thread_id {
+    // The root's family only when the parent is of the same session: the
+    // parent is the session's root, or names the same root itself.
+    let same_session = parent.as_ref().is_some_and(|parent| {
+        parent.agent_id == meta.session_id
+            || locate_thread(home, index, &parent.agent_id)
+                .is_some_and(|(_, parent_meta)| parent_meta.session_id == meta.session_id)
+    });
+    let family_root = if subagent && meta.session_id != meta.thread_id && same_session {
         conversation(&meta.session_id)?
     } else {
         conversation_id.clone()

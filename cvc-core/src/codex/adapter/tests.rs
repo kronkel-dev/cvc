@@ -957,3 +957,27 @@ fn a_rescan_after_a_migration_records_nothing_again() {
         "a rescan records nothing again"
     );
 }
+
+#[test]
+fn a_childs_family_follows_its_parent() {
+    let fixture = Fixture::new();
+    fixture.rollout("v0.160.1/family-root.jsonl", "");
+    let other = "00000000-0000-7000-8000-00000000c0b2";
+    let text = fixture
+        .fixture_text("v0.160.1/family-child.jsonl", "")
+        .replacen(
+            &format!("\"session_id\":\"{ROOT_THREAD}\""),
+            &format!("\"session_id\":\"{other}\""),
+            1,
+        );
+    let child = fixture.home.root().join(DAY).join(Fixture::name(CHILD));
+    fs::write(&child, text).unwrap();
+    write_test_index(&fixture.home, &[], &[(ROOT_THREAD, CHILD)]);
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, located.conversation_id);
+
+    // The same child, of the root's own session: in the root's family.
+    let child = fixture.rollout("v0.160.1/family-child.jsonl", "");
+    let located = Adapter.admit_file(&child, None).unwrap();
+    assert_eq!(located.family_root, format!("codex:{ROOT_THREAD}"));
+}
