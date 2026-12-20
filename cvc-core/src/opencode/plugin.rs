@@ -4,13 +4,23 @@
 //! user (`$XDG_CONFIG_HOME/opencode/plugins/`, default
 //! `~/.config/opencode/plugins/`).
 //!
+//! OpenCode 1.19.6 loads only the plugin of the checkout it runs in, even in
+//! a worktree nested inside the main checkout, so a project install writes
+//! the plugin into every checkout of the repository
+//! ([`checkout_roots`]), and Git's `post-checkout` hook gives a worktree
+//! created later its own ([`create_in_worktree`]). A branch switch that
+//! stops Git ignoring the file removes it ([`recheck_after_checkout`]): it
+//! holds a machine-specific path no commit may carry.
+//!
 //! The file is [`TEMPLATE`] with the absolute path of the cvc binary in it
 //! and nothing else, so CVC recognises its own file exactly
 //! ([`binary_of`]): a file of that name with any other content is the
 //! person's, and is never overwritten or removed. Nothing else in OpenCode's
 //! configuration is read or written, and the plugin itself reads no session
 //! data (see the template's own header).
-use crate::claude_code::settings::{binary_problem, ensure_exclude_entry};
+use crate::claude_code::settings::{
+    binary_problem, create_file, ensure_exclude_entry, git_ignores,
+};
 use crate::harness::adapter::HookEnv;
 use crate::repository::RepositoryLayout;
 use anyhow::{anyhow, bail, Context, Result};
@@ -75,16 +85,49 @@ pub fn binary_of(content: &str) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// The checkout's plugin file: OpenCode loads `.opencode/plugins/` from the
-/// directories between where it starts and the checkout's root.
+/// This checkout's plugin file: OpenCode loads `.opencode/plugins/` of the
+/// checkout it runs in.
 pub fn project_file(layout: &RepositoryLayout) -> Result<PluginFile> {
     let root = layout.worktree_root()?;
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    Ok(PluginFile {
+    Ok(checkout_file(&root))
+}
+
+/// The plugin file of the checkout at `root`.
+pub fn checkout_file(root: &Path) -> PluginFile {
+    PluginFile {
         base: root.join(".opencode"),
         dir: root.join(".opencode").join("plugins"),
         path: root.join(PROJECT_RELATIVE_PATH),
-    })
+    }
+}
+
+/// The root of every checkout of `layout`'s repository that exists: the main
+/// checkout first, when the repository has one, then the linked worktrees
+/// by path, nested ones included. A worktree whose directory is gone (not
+/// yet pruned) is left out.
+pub fn checkout_roots(layout: &RepositoryLayout) -> Result<Vec<PathBuf>> {
+    let repository =
+        git2::Repository::open(layout.common_git_dir()).context("failed to open the repository")?;
+    let mut roots: Vec<PathBuf> = repository
+        .workdir()
+        .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+        .into_iter()
+        .collect();
+    let mut linked: Vec<PathBuf> = Vec::new();
+    for name in repository.worktrees()?.iter().flatten() {
+        let Ok(worktree) = repository.find_worktree(name) else {
+            continue;
+        };
+        if let Ok(root) = fs::canonicalize(worktree.path()) {
+            if root.is_dir() && !linked.contains(&root) && !roots.contains(&root) {
+                linked.push(root);
+            }
+        }
+    }
+    linked.sort();
+    roots.extend(linked);
+    Ok(roots)
 }
 
 /// The user's plugin file: `$XDG_CONFIG_HOME/opencode/plugins/`, else
@@ -143,32 +186,179 @@ fn read_file(file: &PluginFile) -> Result<Option<String>> {
     }
 }
 
-/// Prepares a checkout: refuses a plugin file Git tracks, adds it to
-/// `info/exclude`, and says whether Git ignores it (`false`: a `.gitignore`
-/// rule overrides the entry).
-pub fn prepare_project(layout: &RepositoryLayout) -> Result<bool> {
-    let repository = layout.repository();
+/// Whether Git tracks the plugin file in the checkout at `root`, whose own
+/// index is read.
+fn tracked_in(root: &Path) -> Result<bool> {
+    let repository = git2::Repository::open(root)
+        .with_context(|| format!("failed to open the checkout at {}", root.display()))?;
     let index = repository.index().context("failed to read the Git index")?;
-    if index
+    Ok(index
         .get_path(Path::new(PROJECT_RELATIVE_PATH), 0)
-        .is_some()
-    {
-        bail!(
-            "refusing to install: Git tracks {PROJECT_RELATIVE_PATH}, and CVC's plugin holds a machine-specific path that must not be committed; use `--scope user`"
-        );
-    }
-    drop(index);
+        .is_some())
+}
+
+/// Adds the plugin file to the repository's `info/exclude`.
+fn exclude(layout: &RepositoryLayout) -> Result<()> {
     ensure_exclude_entry(
         layout,
         EXCLUDE_LINE,
         "# CVC: machine-specific OpenCode plugin path, never committed",
-    )?;
-    // Opened again, so that the entry just added is read.
-    let reopened =
-        git2::Repository::open(layout.worktree_root()?).context("failed to open the checkout")?;
-    Ok(reopened
-        .is_path_ignored(PROJECT_RELATIVE_PATH)
-        .unwrap_or(false))
+    )
+    .map(drop)
+}
+
+/// Why a checkout gets no plugin, or why [`create_in_worktree`] wrote none.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CreateRefused {
+    #[error("Git tracks {PROJECT_RELATIVE_PATH} in this worktree")]
+    Tracked,
+    #[error("{PROJECT_RELATIVE_PATH} already exists in this worktree")]
+    Exists,
+    #[error("Git does not ignore {PROJECT_RELATIVE_PATH} in this worktree (a .gitignore rule overrides CVC's info/exclude entry)")]
+    NotIgnored,
+    #[error("Git could not say whether it ignores {PROJECT_RELATIVE_PATH} in this worktree")]
+    IgnoreUnknown,
+}
+
+/// Whether Git, asked with `git check-ignore` in the checkout at `root`,
+/// says it ignores the plugin file.
+fn ignored_in(root: &Path) -> Option<CreateRefused> {
+    match git_ignores(root, PROJECT_RELATIVE_PATH) {
+        Some(true) => None,
+        Some(false) => Some(CreateRefused::NotIgnored),
+        None => Some(CreateRefused::IgnoreUnknown),
+    }
+}
+
+/// Prepares the project scope for the checkouts at `roots`: refuses a plugin
+/// file Git tracks in any of them, adds it to the shared `info/exclude`, and
+/// returns, for each root, why it must be skipped, if it must: Git, asked
+/// with `git check-ignore` in that checkout once the entry is in, does not
+/// say it ignores the file (a `.gitignore` rule there overrides the entry,
+/// or Git gives no answer). The plugin holds the absolute path of `cvc`, so
+/// it is never written where a commit could carry it.
+pub fn prepare_project(
+    layout: &RepositoryLayout,
+    roots: &[PathBuf],
+) -> Result<Vec<Option<CreateRefused>>> {
+    for root in roots {
+        if tracked_in(root)? {
+            bail!(
+                "refusing to install: Git tracks {PROJECT_RELATIVE_PATH} in {}, and CVC's plugin holds a machine-specific path that must not be committed; use `--scope user`",
+                root.display()
+            );
+        }
+    }
+    exclude(layout)?;
+    Ok(roots.iter().map(|root| ignored_in(root)).collect())
+}
+
+/// Writes the plugin for `binary` into the new worktree `layout` is in, for
+/// Git's `post-checkout` hook. It only ever creates the file: one that is
+/// there already, whatever it is, is the branch's or the person's
+/// ([`CreateRefused::Exists`]), and one that appears meanwhile is kept. It
+/// runs unattended, so it also creates nothing unless Git, asked once the
+/// `info/exclude` entry is in, says it ignores the file; a tracked file, or
+/// a `.opencode` or `plugins` that is not a real directory, is refused too.
+pub fn create_in_worktree(layout: &RepositoryLayout, binary: &Path) -> Result<()> {
+    let content = render(binary)?;
+    let root = layout.worktree_root()?;
+    let file = checkout_file(root);
+    for dir in [&file.base, &file.dir] {
+        check_dir(dir)?;
+    }
+    match fs::symlink_metadata(&file.path) {
+        Ok(_) => return Err(CreateRefused::Exists.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {}", file.path.display()))
+        }
+    }
+    if tracked_in(root)? {
+        return Err(CreateRefused::Tracked.into());
+    }
+    exclude(layout)?;
+    if let Some(refused) = ignored_in(root) {
+        return Err(refused.into());
+    }
+    fs::create_dir_all(&file.dir)
+        .with_context(|| format!("failed to create {}", file.dir.display()))?;
+    for dir in [&file.base, &file.dir] {
+        check_dir(dir)?;
+    }
+    create_file(&file.dir, &file.path, content.as_bytes()).map_err(|error| {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
+        {
+            CreateRefused::Exists.into()
+        } else {
+            error
+        }
+    })
+}
+
+/// What [`recheck_after_checkout`] did to a checkout's plugin file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recheck {
+    /// Nothing to do: no file, a file that is not CVC's, or Git ignores it.
+    Nothing,
+    /// Git tracks CVC's plugin on the branch now checked out: it is the
+    /// branch's, and was left as it is.
+    Tracked,
+    /// CVC's plugin, which Git would not ignore, was removed (its
+    /// directories stay). `ignore_unknown` is set when Git gave no answer
+    /// rather than "no".
+    Removed { ignore_unknown: bool },
+}
+
+/// After a checkout in the checkout at `root` (a branch switch, or leaving
+/// an unborn branch): when its plugin file is CVC's (it holds the
+/// machine-specific path of `cvc`) and Git, asked with `git check-ignore`,
+/// does not say it ignores the file on the branch now checked out, the file
+/// could be committed, and is removed. A file Git tracks is the branch's and
+/// is left alone; a file that is not exactly CVC's is the person's and is
+/// never touched. Fail closed: the path goes rather than stay where a commit
+/// could carry it.
+pub fn recheck_after_checkout(root: &Path) -> Result<Recheck> {
+    let file = checkout_file(root);
+    if !check_dir(&file.base)? || !check_dir(&file.dir)? {
+        return Ok(Recheck::Nothing);
+    }
+    let ours = match read_file(&file) {
+        Ok(Some(content)) => binary_of(&content).is_some(),
+        // A link or anything else at that path is not CVC's file.
+        Ok(None) | Err(_) => false,
+    };
+    if !ours {
+        return Ok(Recheck::Nothing);
+    }
+    if tracked_in(root)? {
+        return Ok(Recheck::Tracked);
+    }
+    let ignore_unknown = match ignored_in(root) {
+        None => return Ok(Recheck::Nothing),
+        Some(refused) => refused == CreateRefused::IgnoreUnknown,
+    };
+    fs::remove_file(&file.path)
+        .with_context(|| format!("failed to remove {}", file.path.display()))?;
+    Ok(Recheck::Removed { ignore_unknown })
+}
+
+/// Refuses what [`install`] would refuse for `file`, writing nothing: a
+/// linked or non-directory `.opencode` or `plugins`, a link at the file's
+/// path, or a file there that is not CVC's.
+pub fn check(file: &PluginFile) -> Result<()> {
+    for dir in [&file.base, &file.dir] {
+        check_dir(dir)?;
+    }
+    match read_file(file)? {
+        Some(existing) if binary_of(&existing).is_none() => bail!(
+            "refusing to overwrite {}: it is not CVC's plugin (remove or rename it first)",
+            file.path.display()
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Writes the plugin for `binary` into `file`. A file there that is not
