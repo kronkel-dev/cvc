@@ -410,6 +410,18 @@ pub struct FamilyRead<S> {
     pub unread: bool,
 }
 
+/// What [`RecordSource::settle`] knows of the run it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleRun {
+    pub finality: Finality,
+    /// Every record of the family was read to its end and no member failed:
+    /// only then may the adapter take what is left for good.
+    pub complete: bool,
+    /// The run's deadline (a hook's): tidying past it is left to a later
+    /// run.
+    pub deadline: Option<std::time::Instant>,
+}
+
 /// Claude Code's 0.7.x cursor row, which every Claude Code batch also writes
 /// for older binaries sharing the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,7 +611,7 @@ pub trait RecordSource {
     }
 
     /// After a run's batches have committed: the root and the members this
-    /// run ingested, with `finality` the run's. An adapter that keeps a
+    /// run ingested, and what [`SettleRun`] says of the run. An adapter that keeps a
     /// record of its own (Cursor's spool) removes from it what is now
     /// recorded. A failure is returned once the rescue has run, so it never
     /// costs a link. The default does nothing.
@@ -608,7 +620,7 @@ pub trait RecordSource {
         _root: &Located<Self::Source>,
         _members: &[Located<Self::Source>],
         _store: &CvcStore,
-        _finality: Finality,
+        _run: &SettleRun,
     ) -> Result<(), Self::Error> {
         Ok(())
     }

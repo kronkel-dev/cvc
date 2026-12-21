@@ -746,16 +746,25 @@ fn run<A: HarnessAdapter>(
     };
 
     // What the adapter keeps of the record is tidied last, so that a
-    // failure there costs no link.
-    let settled = adapter.settle(&located, &ingested, store, run.options.finality);
+    // failure there costs no link, and is reported after every other one.
+    let settled = adapter.settle(
+        &located,
+        &ingested,
+        store,
+        &crate::harness::adapter::SettleRun {
+            finality: run.options.finality,
+            complete: failure.is_none() && !cut_short,
+            deadline: run.options.deadline,
+        },
+    );
     if let Some(error) = failure {
         return Err(error);
     }
-    settled.map_err(EngineError::Adapter)?;
     let (linked, not_replayed) = match rescued {
         Some(outcome) => outcome?,
         None => (FamilyLinks::default(), 0),
     };
+    settled.map_err(EngineError::Adapter)?;
     Ok(EngineReport {
         root,
         members: reports,

@@ -275,11 +275,12 @@ fn spool_files(fixture: &Fixture) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// `cvc delete-local` takes with it what the session's spool still holds
-/// of recorded turns, and the whole spool once the conversation holds
-/// nothing more.
+/// `cvc delete-local` of a recorded Cursor thought succeeds and leaves what
+/// is not recorded yet (an event of a turn still open) to the normal flow,
+/// even when the conversation then holds no thought. (The removal of what
+/// is recorded is tested in `cvc-core`.)
 #[test]
-fn delete_local_purges_the_spooled_text_of_what_it_deletes() {
+fn delete_local_leaves_what_is_not_recorded_yet() {
     let fixture = acknowledged();
     let all = runs(&fixture, "v2.0.25/headless-shell.hooks.jsonl", "");
     // The turn, up to its stop: recorded by the detached ingest.
@@ -288,9 +289,7 @@ fn delete_local_purges_the_spooled_text_of_what_it_deletes() {
         assert_eq!(output.status.code(), Some(0), "{output:?}");
     }
     wait_for(&fixture, 1);
-    // A spool written after the record (as a crash between a commit and its
-    // compaction would leave), holding the recorded turn's text again.
-    let recorded = spool_files(&fixture);
+    assert!(spool_files(&fixture).is_empty());
     let id: String = rusqlite::Connection::open(fixture.index_db_path())
         .unwrap()
         .query_row(
@@ -299,15 +298,12 @@ fn delete_local_purges_the_spooled_text_of_what_it_deletes() {
             |row| row.get(0),
         )
         .unwrap();
+    // A new prompt event, not recorded yet.
     let (payload, env) = &all[1];
     hook(&fixture, payload, env);
-    assert!(spool_bytes(&fixture).contains("Print the current branch"));
+    let pending = spool_bytes(&fixture);
     fixture.cvc_ok(&["delete-local", &id]);
-    assert!(
-        !spool_bytes(&fixture).contains("Print the current branch"),
-        "{recorded:?}"
-    );
-    assert!(spool_files(&fixture).is_empty());
+    assert_eq!(spool_bytes(&fixture), pending);
 }
 
 /// Where nothing may be recorded, the hook still prints `{}` and never

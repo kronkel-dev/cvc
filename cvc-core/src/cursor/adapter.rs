@@ -648,48 +648,83 @@ impl RecordSource for Adapter {
         root: &Located<Source>,
         members: &[Located<Source>],
         store: &crate::db::CvcStore,
-        finality: Finality,
+        run: &crate::harness::adapter::SettleRun,
     ) -> Result<(), CursorIngestError> {
+        let past_deadline = || {
+            run.deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        };
         for located in std::iter::once(root).chain(members) {
-            compact_recorded(store, &located.source.cvc_dir, &located.conversation_id)?;
+            // Never past the run's deadline: the next run compacts.
+            if past_deadline() {
+                return Ok(());
+            }
+            match compact_recorded(
+                store,
+                &located.source.cvc_dir,
+                &located.conversation_id,
+                run.deadline,
+            ) {
+                Err(CursorIngestError::Io(error))
+                    if error.kind() == std::io::ErrorKind::WouldBlock && run.deadline.is_some() =>
+                {
+                    return Ok(())
+                }
+                other => other?,
+            }
         }
-        // Once the root is finished (a final run left its spool empty), the
-        // spools of its subagents that no relation confirms are removed:
-        // nothing will record them. So are the marks of members whose
-        // spools are gone.
+        // Once the root is finished (a final run that read the whole family
+        // without a failure left its spool empty), the spools of its
+        // subagents that no relation confirms are removed: nothing will
+        // record them. A confirmed subagent keeps its spool whether or not
+        // this run read it; its mark goes once its spool is gone.
         let cvc_dir = &root.source.cvc_dir;
-        if finality == Finality::Final && !root.source.spool().exists() {
-            let confirmed: Vec<&str> = members
-                .iter()
-                .map(|member| member.source.conversation.as_str())
-                .collect();
-            let mut family: Vec<String> = std::iter::once(root.source.conversation.clone())
-                .chain(confirmed.iter().map(|agent| (*agent).to_owned()))
-                .collect();
-            let marks = spool::marks(cvc_dir);
-            loop {
-                let mut grew = false;
-                for (child, parent) in &marks {
-                    let in_family = parent
-                        .as_deref()
-                        .is_some_and(|parent| family.iter().any(|agent| agent == parent));
-                    if !in_family || family.contains(child) && !confirmed.contains(&child.as_str())
-                    {
-                        continue;
-                    }
-                    if confirmed.contains(&child.as_str()) {
-                        if !spool::path(cvc_dir, child).exists() {
-                            spool::remove_mark(cvc_dir, child)?;
-                        }
-                        continue;
-                    }
-                    spool::remove(cvc_dir, child)?;
-                    family.push(child.clone());
-                    grew = true;
+        if run.finality != Finality::Final
+            || !run.complete
+            || past_deadline()
+            || root.source.spool().exists()
+        {
+            return Ok(());
+        }
+        let confirmed: Vec<String> = crate::harness::family::Family::from_relations(
+            store,
+            HarnessId::Cursor,
+            &root.family_root,
+        )?
+        .members()
+        .filter_map(|member| {
+            member
+                .strip_prefix(HarnessId::Cursor.reserved_prefix())
+                .map(str::to_owned)
+        })
+        .collect();
+        let mut family: Vec<String> = std::iter::once(root.source.conversation.clone())
+            .chain(confirmed.iter().cloned())
+            .collect();
+        let marks = spool::marks(cvc_dir);
+        let mut removed: Vec<String> = Vec::new();
+        loop {
+            let mut grew = false;
+            for (child, parent) in &marks {
+                let in_family = parent
+                    .as_deref()
+                    .is_some_and(|parent| family.iter().any(|agent| agent == parent));
+                if !in_family || removed.contains(child) {
+                    continue;
                 }
-                if !grew {
-                    break;
+                if confirmed.contains(child) {
+                    if !spool::path(cvc_dir, child).exists() {
+                        spool::remove_mark(cvc_dir, child)?;
+                    }
+                    continue;
                 }
+                spool::remove(cvc_dir, child)?;
+                removed.push(child.clone());
+                family.push(child.clone());
+                grew = true;
+            }
+            if !grew {
+                break;
             }
         }
         Ok(())
@@ -832,6 +867,7 @@ fn compact_recorded(
     store: &crate::db::CvcStore,
     cvc_dir: &Path,
     conversation_id: &str,
+    deadline: Option<Instant>,
 ) -> Result<(), CursorIngestError> {
     let agent = agent_id(conversation_id);
     if !is_safe_identifier(agent) {
@@ -842,14 +878,15 @@ fn compact_recorded(
         .as_ref()
         .map(<JsonlCursor as crate::harness::cursor::CursorCodec>::decode_stored)
     {
-        spool::open_for_read(cvc_dir, agent, &committed, None)?;
+        spool::open_for_read(cvc_dir, agent, &committed, deadline)?;
     }
     Ok(())
 }
 
 /// After `cvc delete-local` of an interaction of `conversation_id`: what the
-/// conversation's spool still holds of recorded turns is removed, and the
-/// whole spool when the conversation holds no interaction any more.
+/// conversation's spool still holds of recorded turns (everything before its
+/// committed cursor) is removed. What is not recorded yet, the open turn of
+/// a session still running included, stays to the normal flow.
 pub fn purge_after_delete(
     store: &crate::db::CvcStore,
     layout: &RepositoryLayout,
@@ -861,12 +898,7 @@ pub fn purge_after_delete(
     {
         return Ok(());
     }
-    let cvc_dir = layout.cvc_dir();
-    if store.conversation_interaction_count(conversation_id)? == 0 {
-        spool::remove(&cvc_dir, agent)?;
-        return Ok(());
-    }
-    compact_recorded(store, &cvc_dir, conversation_id)
+    compact_recorded(store, &layout.cvc_dir(), conversation_id, None)
 }
 
 /// The transcript at `transcript`, read whole (bounded) and parsed. It only

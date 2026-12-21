@@ -205,19 +205,23 @@ fn lock(cvc_dir: &Path, conversation: &str, deadline: Option<Instant>) -> io::Re
     let wait = deadline.map_or(LOCK_WAIT, |deadline| {
         LOCK_WAIT.min(deadline.saturating_duration_since(Instant::now()))
     });
-    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, wait)?
-        .ok_or_else(|| other("another cvc process held the Cursor spool's lock"))
+    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, wait)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another cvc process held the Cursor spool's lock",
+        )
+    })
 }
 
-/// The compaction files a killed compaction of `spool` left beside it
-/// (`<digest>.tmp-<pid>`). Only removed under the spool's lock, when no
-/// compaction of it can be running.
+/// The files a killed compaction or mark write of `spool` left beside it
+/// (`<digest>.tmp-<pid>`, `<digest>.subagent-tmp-<pid>`). Only removed under
+/// the spool's lock, when no such write of it can be running.
 fn stale_temporaries(spool: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (spool.parent(), spool.file_stem().and_then(|s| s.to_str()))
     else {
         return Vec::new();
     };
-    let prefix = format!("{stem}.tmp-");
+    let prefixes = [format!("{stem}.tmp-"), format!("{stem}.subagent-tmp-")];
     fs::read_dir(dir)
         .map(|entries| {
             entries
@@ -226,7 +230,7 @@ fn stale_temporaries(spool: &Path) -> Vec<PathBuf> {
                     entry
                         .file_name()
                         .to_str()
-                        .is_some_and(|name| name.starts_with(&prefix))
+                        .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
                 })
                 .map(|entry| entry.path())
                 .collect()
@@ -277,7 +281,7 @@ pub fn usage(cvc_dir: &Path) -> (usize, u64, usize) {
         if name.ends_with(".jsonl") {
             spools += 1;
             bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
-        } else if name.contains(".tmp-") {
+        } else if name.contains(".tmp-") || name.contains(".subagent-tmp-") {
             temporaries += 1;
         }
     }
@@ -573,6 +577,11 @@ fn mark_path(cvc_dir: &Path, conversation: &str) -> PathBuf {
 pub fn mark_subagent(cvc_dir: &Path, conversation: &str, parent: Option<&str>) -> io::Result<()> {
     let _lock = lock(cvc_dir, conversation, None)?;
     ensure_dir(cvc_dir)?;
+    // A mark or compaction write can run only under this lock: any file one
+    // left is stale.
+    for temporary in stale_temporaries(&path(cvc_dir, conversation)) {
+        let _ = fs::remove_file(temporary);
+    }
     let mark = mark_path(cvc_dir, conversation);
     match read_mark(&mark) {
         Some((_, Some(_))) => return Ok(()),
