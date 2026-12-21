@@ -3,9 +3,9 @@
 //! An agent's shell carries the environment it was started with, and a
 //! command that prints its environment puts every value into the command's
 //! output, which the transcript keeps. The shared scrubber finds a value by
-//! the shape of a known credential, or after a key that is exactly `token`,
-//! `secret`, `password` and the like; a variable whose name only ends in one
-//! of them holds a value of no known shape and is not one it finds.
+//! the shape of a known credential, or where it is assigned to a
+//! credential-named name; a value of no known shape that is printed alone
+//! (`echo $NAME`) is not one it finds.
 //!
 //! So before the seal scrubs anything, the planner replaces such values in
 //! every text it records (the stimulus, the response, the reasoning, tool
@@ -30,9 +30,10 @@
 //!    [`MIN_LEARNED`] characters are replaced this way.
 //!
 //! The name and the punctuation stay, so that what the command did can
-//! still be read; the value becomes [`WITHHELD`]. This errs towards
-//! replacing too much: any text that looks like such an assignment loses
-//! its value.
+//! still be read; the value becomes [`WITHHELD`]. The seal's scrub that
+//! follows can then redact such an assignment, name and all, as it does any
+//! other. This errs towards replacing too much: any text that looks like
+//! such an assignment loses its value.
 use regex::Regex;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -398,13 +399,22 @@ mod tests {
         );
     }
 
-    /// The shared scrubber does not find these by itself, which is why the
-    /// planner replaces them first.
+    /// The shared scrubber finds such a value where it is assigned, but not
+    /// where it is printed alone, which is why the planner learns it first.
     #[test]
-    fn the_shared_scrubber_alone_keeps_such_a_value() {
-        let input = format!("EXAMPLE_SESSION_TOKEN={}", value());
-        let scrubbed = crate::privacy::scrub(&input).unwrap();
-        assert!(scrubbed.contains(&value()), "{scrubbed}");
-        assert!(!text(&input).contains(&value()));
+    fn the_shared_scrubber_alone_keeps_a_value_printed_alone() {
+        let v = value();
+        let assigned = format!("EXAMPLE_SESSION_TOKEN={v}");
+        let scrubbed = crate::privacy::scrub(&assigned).unwrap();
+        assert!(!scrubbed.contains(&v), "{scrubbed}");
+        // What the planner replaced, scrubbed again by the seal.
+        let sealed = crate::privacy::scrub(&text(&assigned)).unwrap();
+        assert!(!sealed.contains(&v), "{sealed}");
+        let alone = format!("$ echo $EXAMPLE_SESSION_TOKEN\n{v}\n");
+        let scrubbed = crate::privacy::scrub(&alone).unwrap();
+        assert!(scrubbed.contains(&v), "{scrubbed}");
+        let mut redactor = Redactor::default();
+        redactor.learn_text(&assigned);
+        assert!(!redactor.text(&alone).contains(&v));
     }
 }
