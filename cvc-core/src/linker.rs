@@ -1,6 +1,6 @@
 use crate::db::CvcStore;
 use crate::harness::HarnessId;
-use crate::models::{CommitSha, Interaction, InteractionId};
+use crate::models::{CaptureSource, CommitSha, Interaction, InteractionId};
 use chrono::{DateTime, Duration, Utc};
 use git2::{DiffOptions, Repository};
 use std::collections::{HashMap, HashSet};
@@ -115,12 +115,15 @@ pub fn link_current_commit_with_policy(
     // A harness that records its own commit evidence links its thoughts by
     // that evidence alone (`HarnessId::links_only_by_own_commit_evidence`;
     // every harness, Claude Code included): the window would hand another
-    // session's commit its finished or undone responses. MCP, VS Code and
-    // legacy rows keep the window.
+    // session's commit its finished or undone responses. A thought imported
+    // from someone else's history (`sync_import`) arrives with its own links
+    // or stays floating: no local commit claims it by time or by path. MCP,
+    // VS Code, `cvc run` and legacy rows keep the window.
     let excluded: Vec<&str> = HarnessId::ALL
         .into_iter()
         .filter(|harness| harness.links_only_by_own_commit_evidence())
         .map(HarnessId::capture_source_str)
+        .chain([CaptureSource::SyncImport.as_db_str()])
         .collect();
     let eligible: Vec<Interaction> = db
         .floating_interactions_for_linker(&capture_worktree, &excluded)?
