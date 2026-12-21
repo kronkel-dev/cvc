@@ -8,8 +8,8 @@ const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "pa
 
 // VS Code's openWalkthrough takes a category string or { category, step }; see src/walkthrough.ts.
 test("a walkthrough step is the { category, step } object VS Code's openWalkthrough takes", () => {
-  assert.deepStrictEqual(walkthroughStep("kronkel.cvc", "volute.welcome", "volute.welcome.privacy"), {
-    category: "kronkel.cvc#volute.welcome",
+  assert.deepStrictEqual(walkthroughStep("kronkel.cvc-vscode", "volute.welcome", "volute.welcome.privacy"), {
+    category: "kronkel.cvc-vscode#volute.welcome",
     step: "volute.welcome.privacy",
   });
 });
@@ -21,5 +21,5 @@ test("the privacy step is a step of the welcome walkthrough in the manifest", ()
 });
 
 test("the manifest's publisher and name make the extension id the release publishes", () => {
-  assert.strictEqual(`${manifest.publisher}.${manifest.name}`, "kronkel.cvc");
+  assert.strictEqual(`${manifest.publisher}.${manifest.name}`, "kronkel.cvc-vscode");
 });

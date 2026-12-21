@@ -34,11 +34,15 @@
 // Usage (run from the extension directory so `npm exec` resolves vsce):
 //   node ../.github/scripts/publish-vsix-convergent.mjs --version 0.7.0 --dir ../release-assets [--dry-run] [--attempts 3]
 //   node .github/scripts/publish-vsix-convergent.mjs --self-test
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-export const EXTENSION = 'kronkel.cvc';
+// The extension id is `<publisher>.<name>` of cvc-plugin/package.json, read from there so the manifest
+// and this script cannot drift (today kronkel.cvc-vscode).
+const { publisher: PUBLISHER, name: EXTENSION_NAME } = JSON.parse(readFileSync(fileURLToPath(new URL('../../cvc-plugin/package.json', import.meta.url)), 'utf8'));
+export const EXTENSION = `${PUBLISHER}.${EXTENSION_NAME}`;
 export const EXPECTED_TARGETS = Object.freeze(['linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64']);
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BACKOFF_SECONDS = Object.freeze([30, 60, 120]);
@@ -258,10 +262,11 @@ export function describeOutcome(result) {
 
 async function selfTest() {
   const assert = (condition, message) => { if (!condition) throw new Error(`self-test failed: ${message}`); };
-  const parsed = parseVsixName('cvc-win32-x64-0.7.0.vsix');
-  assert(parsed.name === 'cvc' && parsed.target === 'win32-x64' && parsed.version === '0.7.0', 'parse platform VSIX name');
-  assert(parseVsixName('cvc-darwin-arm64-1.2.3.vsix').target === 'darwin-arm64', 'parse arm target');
-  let threw = false; try { parseVsixName('cvc-0.7.0.vsix'); } catch { threw = true; }
+  assert(EXTENSION === 'kronkel.cvc-vscode', 'the extension id is publisher.name of the manifest');
+  const parsed = parseVsixName('cvc-vscode-win32-x64-0.7.0.vsix');
+  assert(parsed.name === 'cvc-vscode' && parsed.target === 'win32-x64' && parsed.version === '0.7.0', 'parse platform VSIX name');
+  assert(parseVsixName('cvc-vscode-darwin-arm64-1.2.3.vsix').target === 'darwin-arm64', 'parse arm target');
+  let threw = false; try { parseVsixName('cvc-vscode-0.7.0.vsix'); } catch { threw = true; }
   assert(threw, 'reject a universal VSIX name');
   const metadata = { versions: [
     { version: '0.7.0', targetPlatform: 'linux-x64' },
@@ -277,7 +282,7 @@ async function selfTest() {
   assert(threw, 'metadata without versions is rejected');
 
   // First publish: vsce 4.1.0 prints `undefined` and exits 0 for an extension the gallery has never
-  // listed (`vsce show kronkel.cvc --json`, checked against the real gallery); that is an empty listing.
+  // listed (`vsce show kronkel.cvc-vscode --json`, checked against the real gallery); that is an empty listing.
   assert(parseShowOutput('undefined\n', 0, '0.7.0').size === 0, 'first publish: an unknown extension is an empty listing');
   assert(parseShowOutput(JSON.stringify(metadata), 0, '0.7.0').size === 2, 'a known extension is read as before');
   for (const [what, stdout, status] of [
@@ -297,16 +302,16 @@ async function selfTest() {
     try { validatePackages('/r', '0.7.0', fileNames); } catch (error) { assert(pattern.test(error.message), `${what}: unexpected message ${JSON.stringify(error.message)}`); return; }
     throw new Error(`self-test failed: ${what} was accepted`);
   };
-  const found = validatePackages('/r', '0.7.0', ['cvc-darwin-arm64-0.7.0.vsix', 'cvc-linux-x64-0.7.0.vsix']);
-  assert(found.size === 2 && found.get('linux-x64') === resolve('/r', 'cvc-linux-x64-0.7.0.vsix'), 'valid files map target to resolved path');
+  const found = validatePackages('/r', '0.7.0', ['cvc-vscode-darwin-arm64-0.7.0.vsix', 'cvc-vscode-linux-x64-0.7.0.vsix']);
+  assert(found.size === 2 && found.get('linux-x64') === resolve('/r', 'cvc-vscode-linux-x64-0.7.0.vsix'), 'valid files map target to resolved path');
   rejects([], /No \.vsix files in \/r/, 'empty directory');
-  rejects(['cvc-linux-x64-0.6.0.vsix'], /is version 0\.6\.0, release is 0\.7\.0/, 'wrong version');
-  rejects(['cvc-linux-x64-0.7.0.vsix', 'other-linux-x64-0.7.0.vsix'], /Duplicate VSIX for target linux-x64/, 'duplicate target');
-  rejects(['cvc-alpine-x64-0.7.0.vsix'], /Unexpected targets: alpine-x64/, 'unexpected target');
+  rejects(['cvc-vscode-linux-x64-0.6.0.vsix'], /is version 0\.6\.0, release is 0\.7\.0/, 'wrong version');
+  rejects(['cvc-vscode-linux-x64-0.7.0.vsix', 'other-linux-x64-0.7.0.vsix'], /Duplicate VSIX for target linux-x64/, 'duplicate target');
+  rejects(['cvc-vscode-alpine-x64-0.7.0.vsix'], /Unexpected targets: alpine-x64/, 'unexpected target');
 
   // The real publish invocation authenticates with OIDC and passes no token. The
   // fake world below replaces `publish`, so this is the only check of its arguments.
-  assert(publishArguments('/r/cvc-linux-x64-0.7.0.vsix').join(' ') === 'publish --oidc --packagePath /r/cvc-linux-x64-0.7.0.vsix', 'publish uses --oidc, passes no token and names exactly one package');
+  assert(publishArguments('/r/cvc-vscode-linux-x64-0.7.0.vsix').join(' ') === 'publish --oidc --packagePath /r/cvc-vscode-linux-x64-0.7.0.vsix', 'publish uses --oidc, passes no token and names exactly one package');
 
   // Convergence against a fake world: a fake clock that only the injected
   // `sleep`, `fetchLive` and `publish` advance, so nothing waits or touches the
@@ -317,7 +322,7 @@ async function selfTest() {
   // pre-publish read) and the reads since the last publish call, and returns the
   // listed targets or throws.
   const ALL = [...EXPECTED_TARGETS];
-  const packages = new Map(ALL.map(target => [target, `/r/cvc-${target}-0.7.0.vsix`]));
+  const packages = new Map(ALL.map(target => [target, `/r/cvc-vscode-${target}-0.7.0.vsix`]));
   const countOf = (items, item) => items.filter(candidate => candidate === item).length;
   function world({ listing, publishStatus = () => 0, silentlyAccepted = [], fetchSeconds = 0 }) {
     let clock = 0;

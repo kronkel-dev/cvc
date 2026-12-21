@@ -304,6 +304,20 @@ already exist, so stop. Any other error, including a network failure or a reply 
 npm that words its errors differently, fails the command; treat that as unconfirmed
 absence and do not tag.
 
+The Marketplace also requires the extension's short `name` (`cvc-plugin/package.json`)
+to be unique across **all** publishers, not only ours: v0.8.1's Marketplace job was
+rejected for `kronkel.cvc` because publisher `volute` already holds the name `cvc`.
+This read-only check asks the public gallery whether any extension other than ours
+already uses our manifest `name`:
+
+```bash
+node .github/scripts/check-marketplace-name.mjs
+```
+
+It must print `OK` and exit 0. It exits 1 and names the other extension if the name is
+taken, and also fails if the gallery is unreachable or answers unreadably; treat both
+as unconfirmed and do not tag. Its offline `--self-test` runs in CI.
+
 ## Create the release tag
 
 First run the signing preflight. It fails fast if the ceremony machine is missing
@@ -489,7 +503,7 @@ while its artifacts remain available. Never republish a successful channel.
 
 Marketplace publishing is convergent: the publish step queries the Marketplace for the
 targets already live at the release version (for an extension never listed, such as
-`kronkel.cvc` before its first release, `vsce` 4.1.0 prints `undefined` and exits 0, which
+`kronkel.cvc-vscode` before its first release, `vsce` 4.1.0 prints `undefined` and exits 0, which
 the script reads as an empty listing; any other unreadable reply aborts), publishes only the missing ones, retries
 transient gallery timeouts (re-checking liveness before each retry, since a timed-out
 upload can succeed server-side), then waits up to 10 minutes, polling every 30 seconds,
@@ -500,10 +514,10 @@ targets missing, publish exactly those targets through a reviewed, channel-speci
 recovery.
 The gallery indexes an accepted upload asynchronously, so a publish that succeeded can
 take several minutes to be listed (v0.7.0 took about four). If the job is still red
-but its log shows `Published kronkel.cvc (<target>) vX.Y.Z.` for the missing targets and
+but its log shows `Published kronkel.cvc-vscode (<target>) vX.Y.Z.` for the missing targets and
 the error says they were accepted but not yet listed, that is gallery propagation
 delay, not a failed publication. Confirm with
-`cd cvc-plugin && npm ci && npm exec --no -- vsce show kronkel.cvc --json`, which uses
+`cd cvc-plugin && npm ci && npm exec --no -- vsce show kronkel.cvc-vscode --json`, which uses
 the `vsce` pinned in `cvc-plugin/package-lock.json`, and look for the release version
 under each of the four `targetPlatform` values. If all four are listed, the
 publication is complete: a rerun is only needed to turn the run green, and it skips
