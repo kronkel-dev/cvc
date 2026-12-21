@@ -1,0 +1,202 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [
+        "abc1234"
+      ],
+      "context": [
+        "README.md",
+        "greeting.txt",
+        "hello.txt"
+      ],
+      "id": "291f3a55-e4dd-8139-86c8-71d27585e8ca",
+      "key": "gen:00000000-0000-4000-8000-000000000306",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "done",
+      "start": "Spool(364)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Create greeting.txt containing hi, then commit only that file with the message 'add greeting'. Reply with one word: done."
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "read_file",
+          "text": "# demo\n\nA throwaway repository.\n"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_terminal_command",
+          "text": ""
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_terminal_command",
+          "text": "README.md\nnotes.txt\n"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "write",
+          "text": "Wrote greeting.txt"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_terminal_command",
+          "text": "[main abc1234] add greeting\n 1 file changed, 1 insertion(+)\n create mode 100644 greeting.txt\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:00:08+00:00",
+      "tools": [
+        {
+          "arguments": "{\"file_path\":\"/fixture/worktree/README.md\"}",
+          "name": "read_file",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"command\":\"git status --short\",\"description\":\"Check the working tree\"}",
+          "name": "run_terminal_command",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"command\":\"ls\",\"description\":\"List the files\"}",
+          "name": "run_terminal_command",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"content\":\"hi\\n\",\"file_path\":\"/fixture/worktree/greeting.txt\"}",
+          "name": "write",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"command\":\"git add greeting.txt && git commit -m \\\"add greeting\\\" && git status --short\",\"description\":\"Commit greeting.txt\"}",
+          "name": "run_terminal_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [
+        "todo.txt"
+      ],
+      "id": "14802e14-7606-8563-b61b-548b541a13be",
+      "key": "gen:00000000-0000-4000-8000-000000000315",
+      "model": null,
+      "parent": "291f3a55-e4dd-8139-86c8-71d27585e8ca",
+      "reasoning": null,
+      "response": "I'll ask a subagent and open the file.\n\n3",
+      "start": "Spool(8058)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Ask one explore subagent how many lines notes.txt has, then open todo.txt yourself. Reply with the number only."
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "GetDynamicTools",
+          "text": "{\"description\": \"Start a subagent for a task (abridged for the fixture).\", \"inputSchema\": {\"properties\": {\"description\": {\"description\": \"A short label.\", \"type\": \"string\"}, \"file_attachments\": {\"description\": \"Files to attach.\", \"items\": {\"type\": \"string\"}, \"type\": \"array\"}, \"interrupt\": {\"description\": \"Interrupt a running subagent.\", \"type\": \"boolean\"}, \"model\": {\"description\": \"The model to use.\", \"type\": \"string\"}, \"prompt\": {\"description\": \"The task.\", \"type\": \"string\"}, \"resume\": {\"description\": \"A subagent to resume.\", \"type\": \"string\"}, \"run_in_background\": {\"description\": \"Run without waiting.\", \"type\": \"boolean\"}, \"subagent_type\": {\"description\": \"The kind of subagent.\", \"enum\": [\"general-purpose\", \"explore\", \"plan\", \"type-4\", \"type-5\", \"type-6\"], \"type\": \"string\"}}, \"required\": [\"prompt\", \"description\"], \"type\": \"object\"}, \"tool\": \"Task\"}"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "list_dir",
+          "text": "{\"success\":{\"files\":[\"notes.txt\"],\"pattern\":\"notes.txt\",\"totalFiles\":1}}"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "list_dir",
+          "text": "{\"success\":{\"files\":[],\"pattern\":\"todo.txt\",\"totalFiles\":0}}"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "read_file",
+          "text": "File not found"
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "spawn_subagent",
+          "text": "{\"success\":{\"agentId\":\"00000000-0000-4000-8000-000000000318\",\"conversationSteps\":[{\"assistantMessage\":{\"text\":\"3\"}}],\"durationMs\":\"3300\"}}"
+        }
+      ],
+      "timestamp": "2026-12-01T10:00:17+00:00",
+      "tools": [
+        {
+          "arguments": "{\"namespace\":\"agents\",\"toolName\":\"Task\"}",
+          "name": "GetDynamicTools",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"pattern\":\"notes.txt\",\"target_directory\":\"/fixture/worktree\"}",
+          "name": "list_dir",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"pattern\":\"todo.txt\",\"target_directory\":\"/fixture/worktree\"}",
+          "name": "list_dir",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"file_path\":\"/fixture/worktree/todo.txt\"}",
+          "name": "read_file",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"background\":false,\"description\":\"Count lines in notes.\",\"prompt\":\"Count the lines in notes.txt and reply with the number only.\"}",
+          "name": "spawn_subagent",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "Notification": 3,
+      "PostCompact": 1,
+      "SessionEnd": 1,
+      "SessionStart": 1,
+      "compaction": 1,
+      "sessionEnd": 1,
+      "sessionStart": 1,
+      "shutdown": 1
+    }
+  },
+  "first_prompt": "Create greeting.txt containing hi, then commit only that file with the message 'add greeting'. Reply with one word: done.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 18330,
+    "carry_extra": {
+      "last_generation": "gen:00000000-0000-4000-8000-000000000315"
+    }
+  }
+}

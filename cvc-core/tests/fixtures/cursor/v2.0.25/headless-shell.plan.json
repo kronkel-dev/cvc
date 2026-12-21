@@ -1,0 +1,57 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "f13f5154-51ec-8fb1-b645-376e20c2679e",
+      "key": "gen:00000000-0000-4000-8000-000000000302",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "I'll check the branch.\n\ndone",
+      "start": "Spool(192)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Print the current branch, then reply with one word: done."
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_terminal_command",
+          "text": "main\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:00:02+00:00",
+      "tools": [
+        {
+          "arguments": "{\"command\":\"git branch --show-current\",\"description\":\"Show the current branch\"}",
+          "name": "run_terminal_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "SessionEnd": 1,
+      "SessionStart": 1,
+      "shutdown": 1
+    }
+  },
+  "first_prompt": "Print the current branch, then reply with one word: done.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 1609,
+    "carry_extra": {
+      "last_generation": "gen:00000000-0000-4000-8000-000000000302"
+    }
+  }
+}
