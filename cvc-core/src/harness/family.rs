@@ -34,10 +34,13 @@
 //! links the family's still-floating responses up to the commit, segmented so
 //! each commit claims only the reasoning since the previous one.
 //!
-//! The rescue is the only way a harness's thoughts reach a commit: the
-//! post-commit linker leaves every harness's captures alone
+//! For a harness's own local captures, the rescue is the only automatic way
+//! to a commit: the post-commit linker leaves them alone
 //! ([`HarnessId::links_only_by_own_commit_evidence`]), Claude Code's included
-//! since 0.8.0. Links are `generated`: the honest
+//! since 0.8.0, and it leaves every thought imported by sync alone too, which
+//! keeps the links it arrived with or stays floating. (Exact rewrite and
+//! squash relinking carry existing links to rewritten commits and are
+//! unaffected.) Links are `generated`: the honest
 //! existing relation, recorded through the same trusted batch path the linker
 //! uses, with no wire-format change.
 //!
@@ -507,7 +510,9 @@ pub(crate) fn link_family_evidence(
 /// was pushed is still reached through its remote-tracking branch.
 /// Fail-closed: a commit the walk does not find, because the repository
 /// cannot be walked or the commit lies past [`REACH_SLACK_SECS`] before the
-/// oldest of them, is not reached.
+/// oldest of them, is not reached. libgit2's time-sorted walk yields every
+/// reachable commit in committer-date order, whatever the topology, so a
+/// commit dated before its own parent does not end the walk early.
 fn reachable(repo: &Repository, commits: &[(Oid, String, i64)]) -> HashSet<Oid> {
     let mut found = HashSet::new();
     let mut wanted: HashSet<Oid> = commits.iter().map(|(oid, _, _)| *oid).collect();
@@ -578,6 +583,25 @@ mod tests {
         let parents: Vec<_> = parents.iter().collect();
         repo.commit(None, &signature, &signature, "c", &tree, &parents)
             .unwrap()
+    }
+
+    /// A branch tip dated far before its own parent does not end the walk:
+    /// the time-sorted walk yields the parent first, so it is found. A commit
+    /// no reference reaches is still not reached.
+    #[test]
+    fn an_out_of_order_commit_date_does_not_end_the_reachability_walk() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let now = 1_800_000_000;
+        let wanted = commit(&repo, now - 100, None);
+        let skewed = commit(&repo, now - 30 * 24 * 60 * 60, Some(wanted));
+        let lost = commit(&repo, now - 50, Some(wanted));
+        repo.reference("refs/heads/main", skewed, true, "tip")
+            .unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let ask = |oid: Oid| (oid, oid.to_string(), now - 100);
+        let reached = reachable(&repo, &[ask(wanted), ask(lost)]);
+        assert_eq!(reached, HashSet::from([wanted]));
     }
 
     /// Commit evidence is resolved by object id only: a ref named like the
