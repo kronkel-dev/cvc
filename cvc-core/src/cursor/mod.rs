@@ -46,11 +46,15 @@
 //! credential files are never opened by this module or by any other of
 //! CVC's. Environment values of credential-named variables are replaced in
 //! every text ([`crate::antigravity::redact`]).
+pub mod adapter;
 pub mod event;
+pub mod home;
+pub mod hooks;
 pub mod planner;
 pub mod spool;
 pub mod transcript;
 
+pub use adapter::Adapter;
 pub use event::{Event, EventError, Kind};
 pub use planner::{generation_key, plan, spawns};
 pub use spool::{SpoolLine, Window};

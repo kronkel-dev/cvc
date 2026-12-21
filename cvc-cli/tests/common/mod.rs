@@ -81,6 +81,19 @@ impl Fixture {
         // Codex's and OpenCode's homes follow HOME below, never the
         // developer's own.
         command.env_remove("CODEX_HOME");
+        // The grok CLI's home, and what its hook runner and Cursor set for a
+        // hook, when the tests run under one of them.
+        for name in [
+            "GROK_HOME",
+            "GROK_HOOK_EVENT",
+            "GROK_HOOK_NAME",
+            "GROK_SESSION_ID",
+            "GROK_WORKSPACE_ROOT",
+            "CURSOR_PROJECT_DIR",
+            "CURSOR_VERSION",
+        ] {
+            command.env_remove(name);
+        }
         for name in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "OPENCODE_DB"] {
             command.env_remove(name);
         }

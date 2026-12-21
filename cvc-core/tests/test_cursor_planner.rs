@@ -72,6 +72,8 @@ fn spooled(runs: &[(i64, Map<String, Value>)], conversation: &str) -> Vec<SpoolL
         .map(|(seq, payload)| SpoolLine {
             v: SPOOL_VERSION,
             received_ms: RECEIVED_BASE_MS + seq * 1000,
+            root: None,
+            subagent: false,
             event: event::read(payload).unwrap(),
         })
         .filter(|line| line.event.conversation == conversation)
@@ -451,6 +453,8 @@ fn line(seq: i64, value: Value) -> SpoolLine {
     SpoolLine {
         v: SPOOL_VERSION,
         received_ms: RECEIVED_BASE_MS + seq * 1000,
+        root: None,
+        subagent: false,
         event: event::read(&payload(value)).unwrap(),
     }
 }

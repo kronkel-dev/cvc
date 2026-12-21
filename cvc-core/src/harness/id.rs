@@ -151,10 +151,10 @@ impl HarnessId {
         }
     }
 
-    /// The variable this harness sets in the environment of the commands its
-    /// agent runs, which Git's hooks inherit, so that the post-commit hook can
-    /// tell that a commit may have come from one of its sessions. `None` for a
-    /// harness whose marker is not confirmed.
+    /// The variables this harness sets in the environment of the commands
+    /// its agent runs, which Git's hooks inherit, so that the post-commit hook
+    /// can tell that a commit may have come from one of its sessions. Any one
+    /// of them is enough. Empty for a harness whose marker is not confirmed.
     ///
     /// A marker only makes the post-commit hook print the line that names the
     /// commit (`to commit <sha>`), which is evidence for that session's own
@@ -163,35 +163,41 @@ impl HarnessId {
     /// session, or an agent's embedded terminal) costs one line of output.
     /// Attribution trailers such as `Co-authored-by:` are never markers: they
     /// name no session and people remove them.
-    pub const fn commit_marker(self) -> Option<CommitMarker> {
+    pub const fn commit_markers(self) -> &'static [CommitMarker] {
         match self {
-            HarnessId::ClaudeCode => Some(CommitMarker::Flag("CLAUDECODE")),
+            HarnessId::ClaudeCode => &[CommitMarker::Flag("CLAUDECODE")],
             // The running thread (a subagent's own id); set since about
             // Codex 0.100, even under `shell_environment_policy.include_only`.
-            HarnessId::Codex => Some(CommitMarker::Id("CODEX_THREAD_ID")),
+            HarnessId::Codex => &[CommitMarker::Id("CODEX_THREAD_ID")],
             // OpenCode 2.x sets it for its shell tool; for 1.x, which sets
             // only the process-wide `OPENCODE=1` (inherited by its embedded
             // terminal too), CVC's plugin is to inject it (#196).
-            HarnessId::OpenCode => Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
-            // Seen in the Cursor 3.29 application bundle; not documented.
-            HarnessId::Cursor => Some(CommitMarker::Flag("CURSOR_AGENT")),
+            HarnessId::OpenCode => &[CommitMarker::Id("OPENCODE_SESSION_ID")],
+            // The agent's shells set both in the `grok` CLI 2.0.25 (#199);
+            // the desktop app's `CURSOR_AGENT=1` was seen in the Cursor 3.29
+            // application bundle and is not documented.
+            HarnessId::Cursor => &[
+                CommitMarker::Flag("CURSOR_AGENT"),
+                CommitMarker::Flag("GROK_AGENT"),
+            ],
             // Every shell Antigravity's agent runs, sandboxed or not, and
             // the Git hooks its commands run (#203, Antigravity CLI 1.6.1).
-            HarnessId::Antigravity => Some(CommitMarker::Flag("ANTIGRAVITY_AGENT")),
+            HarnessId::Antigravity => &[CommitMarker::Flag("ANTIGRAVITY_AGENT")],
         }
     }
 
-    /// The harnesses whose [`commit_marker`](Self::commit_marker) is set in
-    /// an environment, read through `var` (`std::env::var_os`, or a test's
-    /// own table), in [`HarnessId::ALL`] order. Nested agents (Codex started
-    /// from a Claude Code shell) set several; each is listed.
+    /// The harnesses one of whose [`commit_markers`](Self::commit_markers)
+    /// is set in an environment, read through `var` (`std::env::var_os`, or
+    /// a test's own table), in [`HarnessId::ALL`] order. Nested agents (Codex
+    /// started from a Claude Code shell) set several; each is listed once.
     pub fn commit_markers_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<HarnessId> {
         Self::ALL
             .into_iter()
             .filter(|harness| {
                 harness
-                    .commit_marker()
-                    .is_some_and(|marker| marker.is_set(var(marker.variable()).as_deref()))
+                    .commit_markers()
+                    .iter()
+                    .any(|marker| marker.is_set(var(marker.variable()).as_deref()))
             })
             .collect()
     }
@@ -348,13 +354,16 @@ impl CommitMarker {
     }
 }
 
-/// The variable of every [`HarnessId::commit_marker`] there is, so that a test
-/// that runs `cvc` or Git's hooks can keep the agent it runs in from changing
-/// their output.
+/// The variable of every [`HarnessId::commit_markers`] there is, so that a
+/// test that runs `cvc` or Git's hooks can keep the agent it runs in from
+/// changing their output.
 pub fn commit_marker_variables() -> impl Iterator<Item = &'static str> {
-    HarnessId::ALL
-        .into_iter()
-        .filter_map(|harness| harness.commit_marker().map(CommitMarker::variable))
+    HarnessId::ALL.into_iter().flat_map(|harness| {
+        harness
+            .commit_markers()
+            .iter()
+            .map(|marker| marker.variable())
+    })
 }
 
 /// The interaction id of the response `response_key` in `conversation_id`
@@ -475,7 +484,9 @@ impl PassiveChannel {
             PassiveChannel::Harness(HarnessId::Antigravity) => Some(
                 "Antigravity: CVC's hook, and `cvc ingest antigravity`, read the transcript of each Antigravity conversation started in this repository (transcript_full.jsonl, or transcript.jsonl, in Antigravity's brain directory), and record each response: prompts, the tool output Antigravity recorded (file contents, command output), responses, the reasoning the transcript exposes, tool calls with their arguments and the paths they touched. To find this repository's conversations, a scan also reads, from Antigravity's conversation index, each conversation's id, workspaces and parent. The context Antigravity adds to prompts and the environment values of credential-named variables are not stored, and Antigravity's settings, credential, log and conversation database files are never opened. A conversation is recorded whole, including its work in other folders and repositories.",
             ),
-            PassiveChannel::Harness(HarnessId::Cursor) => None,
+            PassiveChannel::Harness(HarnessId::Cursor) => Some(
+                "Cursor (Grok Build): CVC's hooks, and `cvc ingest cursor`, keep each hook event of each session of Cursor's desktop app or of the grok CLI started in this repository (the prompt, each tool call with its arguments and output, the response and the reasoning the hooks deliver, and the start and end of each subagent) in a spool in this repository's CVC directory until it is recorded, read the session's agent transcript (in ~/.grok/agent-host or ~/.cursor/projects), and record each prompt's turn: prompts, subagents' tasks, the tool output the hooks delivered (file contents, command output), responses, the reasoning the hooks expose, tool calls with their arguments and the paths they touched. Of each hook payload only those fields and the session's ids are read, never your e-mail address. The environment values of credential-named variables are not stored, and Cursor's and Grok's settings, credential and state files (state.vscdb, ai-code-tracking.db among them) are never opened. A session is recorded whole, including its work in other folders and repositories.",
+            ),
         }
     }
 }
@@ -494,25 +505,28 @@ mod tests {
 
     #[test]
     fn commit_markers_are_pinned() {
-        let pinned = [
-            (
-                HarnessId::ClaudeCode,
-                Some(CommitMarker::Flag("CLAUDECODE")),
-            ),
-            (HarnessId::Codex, Some(CommitMarker::Id("CODEX_THREAD_ID"))),
+        let pinned: [(HarnessId, &[CommitMarker]); 5] = [
+            (HarnessId::ClaudeCode, &[CommitMarker::Flag("CLAUDECODE")]),
+            (HarnessId::Codex, &[CommitMarker::Id("CODEX_THREAD_ID")]),
             (
                 HarnessId::OpenCode,
-                Some(CommitMarker::Id("OPENCODE_SESSION_ID")),
+                &[CommitMarker::Id("OPENCODE_SESSION_ID")],
             ),
-            (HarnessId::Cursor, Some(CommitMarker::Flag("CURSOR_AGENT"))),
+            (
+                HarnessId::Cursor,
+                &[
+                    CommitMarker::Flag("CURSOR_AGENT"),
+                    CommitMarker::Flag("GROK_AGENT"),
+                ],
+            ),
             (
                 HarnessId::Antigravity,
-                Some(CommitMarker::Flag("ANTIGRAVITY_AGENT")),
+                &[CommitMarker::Flag("ANTIGRAVITY_AGENT")],
             ),
         ];
         assert_eq!(pinned.len(), HarnessId::ALL.len());
-        for (harness, marker) in pinned {
-            assert_eq!(harness.commit_marker(), marker, "{harness}");
+        for (harness, markers) in pinned {
+            assert_eq!(harness.commit_markers(), markers, "{harness}");
         }
         assert_eq!(
             commit_marker_variables().collect::<Vec<_>>(),
@@ -521,6 +535,7 @@ mod tests {
                 "CODEX_THREAD_ID",
                 "OPENCODE_SESSION_ID",
                 "CURSOR_AGENT",
+                "GROK_AGENT",
                 "ANTIGRAVITY_AGENT"
             ]
         );
@@ -539,6 +554,11 @@ mod tests {
                 vec![HarnessId::OpenCode],
             ),
             (vec![("CURSOR_AGENT", "1")], vec![HarnessId::Cursor]),
+            (vec![("GROK_AGENT", "1")], vec![HarnessId::Cursor]),
+            (
+                vec![("CURSOR_AGENT", "1"), ("GROK_AGENT", "1")],
+                vec![HarnessId::Cursor],
+            ),
             (
                 vec![("ANTIGRAVITY_AGENT", "1")],
                 vec![HarnessId::Antigravity],
@@ -559,6 +579,8 @@ mod tests {
             vec![("CURSOR_AGENT", "0")],
             vec![("CURSOR_AGENT", "yes")],
             vec![("CURSOR_AGENT", "")],
+            vec![("GROK_AGENT", "0")],
+            vec![("GROK_AGENT", "true")],
             vec![("CODEX_THREAD_ID", "")],
             vec![("CODEX_THREAD_ID", " \t\n")],
             vec![("OPENCODE_SESSION_ID", "")],
@@ -569,6 +591,8 @@ mod tests {
             vec![("OPENCODE", "1"), ("AGENT", "1"), ("AI_AGENT", "opencode")],
             vec![("CODEX_SESSION_ID", "s"), ("CODEX_TOOL_CALL_ID", "c")],
             vec![("CURSOR_CONVERSATION_ID", "c"), ("CURSOR_REQUEST_ID", "r")],
+            // Grok's hook processes: a hook is not the agent's command.
+            vec![("GROK_HOOK_EVENT", "stop"), ("GROK_SESSION_ID", "s")],
             vec![
                 ("ANTIGRAVITY_CONVERSATION_ID", "c"),
                 ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "r"),
@@ -781,6 +805,7 @@ mod tests {
                 PassiveChannel::Harness(HarnessId::ClaudeCode),
                 PassiveChannel::Harness(HarnessId::Codex),
                 PassiveChannel::Harness(HarnessId::OpenCode),
+                PassiveChannel::Harness(HarnessId::Cursor),
                 PassiveChannel::Harness(HarnessId::Antigravity),
             ]
         );

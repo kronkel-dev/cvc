@@ -870,6 +870,7 @@ mod tests {
                 HarnessId::ClaudeCode,
                 HarnessId::Codex,
                 HarnessId::OpenCode,
+                HarnessId::Cursor,
                 HarnessId::Antigravity
             ]
         );

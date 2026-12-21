@@ -238,6 +238,9 @@ impl<'a> Planning<'a> {
     }
 
     fn run(mut self) -> Plan<JsonlCursor> {
+        if self.window.transcript_unread {
+            self.drift.skip("transcript-unread");
+        }
         self.read();
         self.close_all_if_final();
         self.finish()

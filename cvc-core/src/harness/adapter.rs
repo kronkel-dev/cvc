@@ -244,6 +244,24 @@ pub trait HookCaller {
     fn detached_payload(&self, _request: &HookRequest) -> Option<Map<String, Value>> {
         None
     }
+    /// Whether a failed hook run says nothing: exit status 0 and nothing on
+    /// stderr, the contract printed as always. For an agent that copies a
+    /// hook's stderr into its own log and ignores its exit status
+    /// (Antigravity); `cvc harness status` says what keeps capture from
+    /// working. The default: a failure is visible, exit status 1 and one
+    /// line on stderr, never status 2.
+    fn hides_failures(&self) -> bool {
+        false
+    }
+    /// Whether a run for `request` ingests once the event itself is
+    /// recorded ([`RecordSource::record_event`]). An agent whose payloads are
+    /// its record (Cursor) records every event and ingests only on those
+    /// that can close a response (a turn's stop, the session's end), so that
+    /// a tool call's hook does no more than keep its payload. The default:
+    /// every run ingests.
+    fn ingests(&self, _request: &HookRequest) -> bool {
+        true
+    }
 }
 
 // ---- the record ---------------------------------------------------------------------
@@ -367,7 +385,10 @@ pub enum Admission<S> {
 #[derive(Clone, Copy)]
 pub struct HookEvent<'a> {
     pub layout: &'a RepositoryLayout,
-    pub store: &'a CvcStore,
+    /// `None` where the event is recorded by a hook that then starts a
+    /// detached run ([`HookCaller::detached_payload`]): that hook does not
+    /// open the store.
+    pub store: Option<&'a CvcStore>,
     pub policy: &'a PreparedPolicy,
     /// Held for the whole step: the event is recorded only while the
     /// acknowledgement covers the harness's channel here.
@@ -490,6 +511,11 @@ pub trait RecordSource {
     ) -> Result<Located<Self::Source>, Self::Error> {
         self.locate_file(path, id)
     }
+
+    /// Whether [`Self::record_event`] records anything: a hook that starts
+    /// a detached run then records the event itself first, so that the
+    /// events keep the order the agent sent them in.
+    const RECORDS_EVENTS: bool = false;
 
     /// The one write an adapter makes before the engine: it records the hook
     /// event itself, when the payload is (part of) the agent's record (Cursor

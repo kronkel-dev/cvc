@@ -3282,13 +3282,13 @@ mod tests {
             );
         }
 
-        // A channel this build has no notice for cannot be acknowledged, and
-        // nothing is recorded; the legacy channels are written once each, in
-        // channel order.
-        let before = privacy_value(&repo);
-        let cursor = PassiveChannel::Harness(HarnessId::Cursor);
-        assert!(acknowledge_capture_channels_as(&repo, me, &[cursor]).is_err());
-        assert_eq!(privacy_value(&repo), before);
+        // Every channel of this build has a notice, so each can be
+        // acknowledged (a channel without one is refused, and nothing is
+        // recorded); the legacy channels are written once each, in channel
+        // order.
+        assert!(PassiveChannel::ALL
+            .iter()
+            .all(|channel| channel.notice().is_some()));
         acknowledge_capture_channels_as(
             &repo,
             me,

@@ -67,9 +67,12 @@
 //!    run the deadline stopped between batches exits 0 too, and the next
 //!    event goes on from the cursors.
 //!
-//! For an agent that waits for each hook to finish (Antigravity, whose
-//! adapter gives a [`HookCaller::detached_payload`]), step 9 is not run in
-//! the hook: [`DetachCapture`] starts the same command again, detached, with
+//! For an agent that waits for each hook to finish (Antigravity and Cursor,
+//! whose adapters give a [`HookCaller::detached_payload`]), the engine of
+//! step 9 is not run in the hook: [`DetachCapture`] records the event itself
+//! where the adapter's payloads are its record (Cursor's spool, without
+//! opening the store), then, for an event that can close a response
+//! ([`HookCaller::ingests`]), starts the same command again, detached, with
 //! that allow-listed payload, and returns. That run decides everything again
 //! and ingests.
 use super::{explain, load_policy};
@@ -192,7 +195,26 @@ impl<A: HarnessAdapter> Capture<A> for DetachCapture {
         if let Admission::PassOver = adapter.admit_hook(run.request, run.layout, run.foreign_env)? {
             return Ok(Captured::PassedOver);
         }
+        // An agent whose payloads are its record has the event recorded
+        // here, before the hook returns, while the agent waits for it: that
+        // keeps the events in the order the agent sent them. The store is
+        // not opened.
+        if A::RECORDS_EVENTS {
+            let policy = load_policy(run.layout)?;
+            adapter.record_event(
+                run.request,
+                &HookEvent {
+                    layout: run.layout,
+                    store: None,
+                    policy: &policy,
+                    grant: &run.grant,
+                },
+            )?;
+        }
         drop(run.grant);
+        if !adapter.ingests(run.request) {
+            return Ok(Captured::Recorded);
+        }
         let binary = env::current_exe().context("cannot tell which cvc is running")?;
         let directory = run
             .layout
@@ -308,12 +330,15 @@ impl<A: HarnessAdapter> Capture<A> for EngineCapture {
             run.request,
             &HookEvent {
                 layout: run.layout,
-                store: &store,
+                store: Some(&store),
                 policy: &policy,
                 grant: &run.grant,
             },
         )?;
         drop(run.grant);
+        if !adapter.ingests(run.request) {
+            return Ok(Captured::Recorded);
+        }
         // The hook reads from the cursor, always (only an operator rescans),
         // in batches, and is over by the deadline: the lock wait, the
         // database's waits and every batch are bounded by it.

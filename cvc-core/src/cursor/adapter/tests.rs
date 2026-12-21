@@ -1,0 +1,259 @@
+//! The Cursor adapter's own decisions, and its spool on disk.
+use super::*;
+use crate::cursor::event::Kind;
+use crate::harness::adapter::hook_request;
+use crate::harness::cursor::{CursorCodec, EpochReason};
+use serde_json::json;
+use std::collections::HashMap;
+use std::ffi::OsString;
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(object) => object,
+        _ => unreachable!(),
+    }
+}
+
+fn env(pairs: &[(&str, &str)]) -> HashMap<String, OsString> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
+        .collect()
+}
+
+fn grok(event: &str) -> Value {
+    json!({
+        "hookEventName": event.to_ascii_lowercase(),
+        "hook_event_name": event,
+        "session_id": "s1",
+        "sessionId": "s1",
+        "cwd": "/w/sub",
+        "workspaceRoot": "/w",
+        "prompt": "a person's prompt",
+        "promptId": "g1",
+        "permission_mode": "default",
+    })
+}
+
+#[test]
+fn both_formats_are_cursors_and_antigravitys_is_not() {
+    let adapter = Adapter;
+    let none = env(&[]);
+    let ours = CallerVerdict::Ours { foreign_env: None };
+    assert_eq!(adapter.classify(&object(grok("Stop")), &none), ours);
+    assert_eq!(
+        adapter.classify(
+            &object(json!({"cursor_version": "3.35.11", "hook_event_name": "stop"})),
+            &none
+        ),
+        ours
+    );
+    assert_eq!(
+        adapter.classify(
+            &object(json!({"conversationId": "c", "workspacePaths": ["/w"]})),
+            &none
+        ),
+        CallerVerdict::Foreign(Some(HarnessId::Antigravity))
+    );
+}
+
+#[test]
+fn a_request_names_the_session_its_start_and_its_worktree() {
+    let adapter = Adapter;
+    let request = hook_request(&adapter, object(grok("UserPromptSubmit"))).unwrap();
+    assert_eq!(request.session.as_deref(), Some("s1"));
+    assert_eq!(request.cwd, Some(PathBuf::from("/w/sub")));
+    assert_eq!(request.roots, [PathBuf::from("/w")]);
+    assert_eq!(
+        adapter.start(&request, &env(&[])),
+        StartLocation::Directory(PathBuf::from("/w"))
+    );
+    // Only allow-listed keys reach the adapter.
+    assert!(request.extra.contains_key("prompt"));
+    assert!(!request.extra.contains_key("permission_mode"));
+
+    let cursor = hook_request(
+        &adapter,
+        object(json!({
+            "cursor_version": "3.35.11", "hook_event_name": "stop",
+            "conversation_id": "c1", "generation_id": "g1",
+            "workspace_roots": ["/a", "/b"], "user_email": "someone@example.invalid"
+        })),
+    )
+    .unwrap();
+    assert_eq!(cursor.session.as_deref(), Some("c1"));
+    // A window of several roots starts in the first.
+    assert_eq!(cursor.cwd, Some(PathBuf::from("/a")));
+    assert!(!cursor.extra.contains_key("user_email"));
+
+    let error = adapter
+        .request(object(
+            json!({"cursor_version": "1", "workspace_roots": "/a"}),
+        ))
+        .unwrap_err();
+    assert!(error.to_string().contains("`workspace_roots` is a string"));
+    let bare = hook_request(&adapter, object(json!({"hook_event_name": "Stop"}))).unwrap();
+    assert_eq!(
+        adapter.start(&bare, &env(&[("GROK_WORKSPACE_ROOT", "/g")])),
+        StartLocation::Directory(PathBuf::from("/g"))
+    );
+    assert_eq!(adapter.start(&bare, &env(&[])), StartLocation::Unknown);
+    assert!(adapter.check_complete(&bare).is_err());
+}
+
+/// A stop ingests, and only a session's end is final; a tool call's hook
+/// only keeps its event; a subagent's events are left to its parent.
+#[test]
+fn only_a_turns_end_ingests_and_only_a_sessions_end_is_final() {
+    let adapter = Adapter;
+    let request = |payload: Value| hook_request(&adapter, object(payload)).unwrap();
+    assert!(adapter.ingests(&request(grok("Stop"))));
+    assert!(adapter.ingests(&request(grok("SessionEnd"))));
+    assert!(!adapter.ingests(&request(grok("PostToolUse"))));
+    assert!(!adapter.ingests(&request(grok("UserPromptSubmit"))));
+    let mut child = grok("SubagentStop");
+    child["agent_type"] = json!("general-purpose");
+    child["agent_id"] = json!("s1");
+    assert!(!adapter.ingests(&request(child)));
+    // A session's end ingests in the hook itself, briefly: the CLI ends its
+    // hooks' processes when it exits.
+    assert!(adapter
+        .detached_payload(&request(grok("SessionEnd")))
+        .is_none());
+    assert!(adapter.detached_payload(&request(grok("Stop"))).is_some());
+    assert!(adapter.budget(Some("SessionEnd")) < adapter.budget(Some("Stop")));
+    assert_eq!(adapter.finality(Some("Stop")), Finality::Incremental);
+    assert_eq!(adapter.finality(Some("sessionEnd")), Finality::Final);
+    assert_eq!(
+        adapter.contract(Some("PostToolUse")),
+        OutputContract::EmptyObject
+    );
+}
+
+/// The detached run gets the ids and paths it needs, never what was said,
+/// and its own run reads it as an ingest that keeps no event.
+#[test]
+fn the_detached_payload_carries_no_text() {
+    let adapter = Adapter;
+    let mut payload = grok("Stop");
+    payload["last_assistant_message"] = json!("the response");
+    payload["transcript_path"] = json!("/h/t.jsonl");
+    let request = hook_request(&adapter, object(payload)).unwrap();
+    let detached = adapter.detached_payload(&request).unwrap();
+    let text = Value::Object(detached.clone()).to_string();
+    assert!(!text.contains("a person's prompt"));
+    assert!(!text.contains("the response"));
+    let again = hook_request(&adapter, detached).unwrap();
+    assert_eq!(again.session.as_deref(), Some("s1"));
+    assert_eq!(again.event.as_deref(), Some("Stop"));
+    assert_eq!(again.record, Some(PathBuf::from("/h/t.jsonl")));
+    assert!(adapter.ingests(&again));
+}
+
+/// What the spool keeps: the event's texts with credential values replaced
+/// and scrubbed.
+#[test]
+fn a_spooled_event_is_sealed() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let policy = crate::privacy::PreparedPolicy::load(temp.path()).unwrap();
+    let value = "fixture-value-0123456789";
+    let event = event::read(&object(json!({
+        "hook_event_name": "PostToolUse", "hookEventName": "post_tool_use",
+        "session_id": "s1", "tool_name": "run_terminal_command", "tool_use_id": "t1",
+        "tool_input": {"command": format!("echo {value}")},
+        "tool_response": {"type": "Bash", "exit_code": 0,
+            "output_for_prompt": json!({"exitCode": 0, "output": format!("DEPLOY_API_TOKEN={value}\n")}).to_string()},
+    })))
+    .unwrap();
+    let sealed = sealed(event, &policy);
+    let stored = serde_json::to_string(&sealed).unwrap();
+    assert!(!stored.contains(value), "{stored}");
+    let Kind::Tool(tool) = sealed.kind else {
+        panic!("a tool event");
+    };
+    assert!(tool.output.unwrap().contains(redact::WITHHELD));
+}
+
+fn line(conversation: &str, n: i64) -> SpoolLine {
+    SpoolLine {
+        v: SPOOL_VERSION,
+        received_ms: n,
+        root: Some("/w".to_owned()),
+        subagent: false,
+        event: event::Event {
+            format: event::Format::Grok,
+            name: "SessionStart".to_owned(),
+            conversation: conversation.to_owned(),
+            generation: None,
+            at_ms: None,
+            model: None,
+            kind: Kind::SessionStart,
+        },
+    }
+}
+
+/// A read drops what the committed cursor says is recorded, the cursor that
+/// commits next opens a new epoch, and nothing unrecorded is lost; a spool
+/// left with nothing is deleted.
+#[test]
+fn the_spool_keeps_only_what_is_not_recorded() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path();
+    for n in 0..3 {
+        spool::append(cvc, &line("c1", n)).unwrap();
+    }
+    let path = spool::path(cvc, "c1");
+    let first =
+        spool::open_for_read(cvc, "c1", &JsonlCursor::start(path.to_string_lossy())).unwrap();
+    assert_eq!(first.replaced, None);
+    let len = first.len;
+    let one_line = spool::render(&line("c1", 0)).len() as u64;
+    let recorded = first.trusted.at(one_line);
+    let second = spool::open_for_read(cvc, "c1", &recorded).unwrap();
+    assert_eq!(second.replaced, Some(EpochReason::Recreated));
+    assert_eq!(second.trusted.byte_offset, 0);
+    assert_eq!(second.len, len - one_line);
+    let window_bytes = fs::read(&path).unwrap();
+    let window = Window::parse(&window_bytes, 0, &second.trusted).unwrap();
+    assert_eq!(window.lines.len(), 2);
+    // The old cursor no longer fits: the next read starts the new epoch's
+    // spool from its start, which holds only what was not recorded.
+    let again = spool::open_for_read(cvc, "c1", &recorded).unwrap();
+    assert_eq!(again.trusted.byte_offset, 0);
+    assert_eq!(again.replaced, Some(EpochReason::Recreated));
+    let done = again.trusted.at(again.len);
+    let empty = spool::open_for_read(cvc, "c1", &done).unwrap();
+    assert!(empty.file.is_none());
+    assert!(!path.exists());
+    assert_eq!(empty.trusted.byte_offset, 0);
+    assert_eq!(empty.trusted.epoch(), done.epoch());
+    // The conversation's own name is the spool's, and a scan lists it.
+    spool::append(cvc, &line("c2", 9)).unwrap();
+    let listed = spool::conversations(cvc);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].conversation, "c2");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_spool_is_its_owners_only_and_never_a_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path();
+    spool::append(cvc, &line("c1", 0)).unwrap();
+    let path = spool::path(cvc, "c1");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(spool::dir(cvc)).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let elsewhere = temp.path().join("elsewhere.jsonl");
+    fs::write(&elsewhere, "").unwrap();
+    let linked = spool::path(cvc, "c3");
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+    assert!(spool::append(cvc, &line("c3", 0)).is_err());
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"");
+}

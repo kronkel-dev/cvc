@@ -347,6 +347,12 @@ impl HookCaller for Adapter {
         STOP_HINT
     }
 
+    /// Antigravity copies a hook's stderr into its own log and ignores its
+    /// exit status.
+    fn hides_failures(&self) -> bool {
+        true
+    }
+
     /// Antigravity waits for its hooks, so the ingest runs detached, from
     /// this allow-listed copy of the payload.
     fn detached_payload(&self, request: &HookRequest) -> Option<Map<String, Value>> {
