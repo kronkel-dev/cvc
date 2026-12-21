@@ -158,11 +158,7 @@ listed lockfiles:
    `version` lives only here, and the entry in `.claude-plugin/marketplace.json`
    deliberately carries none)
 8. The `cvc` entry's `source.ref` in `.claude-plugin/marketplace.json`, set to `vX.Y.Z`
-   (with the `v`: it names the release tag, see the next paragraphs), and the same
-   `source.ref` in `.claude-plugin/legacy-volute/marketplace.json`, the deprecated
-   `volute` catalog kept for v0.8.0 and the release after it (remove the file, its
-   checks in `.github/scripts/check-claude-plugin.mjs` and `check-release-version.mjs`,
-   and the docs' one-line notes when the deprecation period ends)
+   (with the `v`: it names the release tag, see the next paragraphs)
 
 Also update `Cargo.lock`. The reviewer is tested by CI but is not separately
 version-published. Use the package manager to preserve lockfile consistency (for
@@ -246,7 +242,7 @@ their version from). Inspect the resulting diff, including both lockfiles. Commi
 DCO sign-off, push the branch, and open a PR to `main`:
 
 ```bash
-git add cvc-core/Cargo.toml cvc-cli/Cargo.toml cvc-lsp/Cargo.toml cvc-mcp/Cargo.toml Cargo.lock cvc-plugin/package.json cvc-plugin/package-lock.json npm/cvc-mcp/package.json plugins/claude-code/.claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/legacy-volute/marketplace.json docs/releases/vX.Y.Z.md
+git add cvc-core/Cargo.toml cvc-cli/Cargo.toml cvc-lsp/Cargo.toml cvc-mcp/Cargo.toml Cargo.lock cvc-plugin/package.json cvc-plugin/package-lock.json npm/cvc-mcp/package.json plugins/claude-code/.claude-plugin/plugin.json .claude-plugin/marketplace.json docs/releases/vX.Y.Z.md
 git commit -s -m "chore: release vX.Y.Z"
 git push origin release/vX.Y.Z
 ```
@@ -471,11 +467,6 @@ After all jobs complete, verify:
   CLAUDE_CONFIG_DIR="$claude_dir" claude plugin marketplace add meirka8/volute
   CLAUDE_CONFIG_DIR="$claude_dir" claude plugin install cvc@kronkel
   ```
-
-  While the deprecated `volute` catalog exists, also check it from a second clean
-  directory: `claude plugin marketplace add
-  https://raw.githubusercontent.com/meirka8/volute/main/.claude-plugin/legacy-volute/marketplace.json`,
-  then `claude plugin install cvc@volute`. It must install the same plugin version.
 
   Find the cached copy of the plugin under `$claude_dir/plugins`. Its
   `.claude-plugin/plugin.json` must report version X.Y.Z, and its files must be the
