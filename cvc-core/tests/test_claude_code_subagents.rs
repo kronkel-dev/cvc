@@ -12,7 +12,9 @@ use cvc_core::claude_code::{
     ingest, ingest_with, IngestError, IngestMode, IngestOptions, IngestReport, HARNESS,
 };
 use cvc_core::db::{CvcStore, HarnessCursorUpdate};
-use cvc_core::models::{Author, Conversation, Interaction, TombstoneReasonCode};
+use cvc_core::models::{
+    Author, CommitSha, Conversation, Interaction, InteractionId, TombstoneReasonCode,
+};
 use cvc_core::privacy::{ClaudeCodeCapture, PreparedPolicy};
 use cvc_core::repository::RepositoryLayout;
 use git2::Repository;
@@ -615,8 +617,9 @@ fn a_subagents_own_commit_links_the_whole_family() {
     assert_floating(&store, &sub_id, "req_S3");
 }
 
-/// What the time-window linker (or anyone) already linked is not the rescue's
-/// to touch, and nothing ends up with a second link.
+/// What is already linked (by the time-window linker before 0.8.0, or by
+/// anyone) is not the rescue's to touch, and nothing ends up with a second
+/// link.
 #[test]
 fn responses_that_are_already_linked_are_left_untouched() {
     let fixture = Fixture::new();
@@ -624,8 +627,9 @@ fn responses_that_are_already_linked_are_left_untouched() {
     let sub_id = sub(SESSION, AGENT);
     let (t1, t2) = (now() - 900, now() - 600);
 
-    // The first commit comes with no transcript evidence of its own: only the
-    // post-commit linker sees it, and links what is in the store.
+    // The first commit comes with no transcript evidence of its own. Since
+    // 0.8.0 the post-commit linker leaves Claude Code's thoughts alone (#256)
+    // ...
     let sha1 = fixture.commit_at("first.rs", t1);
     let main = Script::main(SESSION, &fixture.root)
         .prompt(t1 - 200, "Build the feature")
@@ -641,7 +645,26 @@ fn responses_that_are_already_linked_are_left_untouched() {
         &store,
     )
     .unwrap();
-    assert_eq!(linked, 3, "the linker linked what it could see");
+    assert_eq!(linked, 0, "the linker links no Claude Code thought");
+    // ... but a store an earlier version linked keeps its links: they are
+    // recorded here as that linker recorded them.
+    let ids: Vec<InteractionId> = [
+        (SESSION, "req_A"),
+        (sub_id.as_str(), "req_S1"),
+        (sub_id.as_str(), "req_S2"),
+    ]
+    .into_iter()
+    .map(|(conversation, request)| derived_interaction_id(conversation, request))
+    .collect();
+    let linked = store
+        .link_automatic_interactions(
+            &ids,
+            &CommitSha::new(sha1.clone()),
+            "temporal",
+            Some("fixture@example.invalid"),
+        )
+        .unwrap();
+    assert_eq!(linked, 3);
     for (conversation, request) in [
         (SESSION, "req_A"),
         (sub_id.as_str(), "req_S1"),

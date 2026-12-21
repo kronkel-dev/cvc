@@ -1,0 +1,130 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "ef8a71cf-39f4-866f-9ec5-14964a272dd9",
+      "key": "step:1:7953f374",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Start \"sleep 5; echo ready\" in the background, and ask one research subagent how many lines notes.txt has. Report both."
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:02+00:00",
+      "tools": [
+        {
+          "arguments": "{\"CommandLine\":\"sleep 5; echo ready\",\"WaitMsBeforeAsync\":500,\"toolSummary\":\"Background sleep\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"Prompt\":\"Count the lines in notes.txt and reply with just the number.\",\"Role\":\"Line Counter\",\"TypeName\":\"research\"}",
+          "name": "invoke_subagent",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "22e49ff5-0e76-86d1-ba73-29f06c0ed174",
+      "key": "step:4:e6f92a52",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "ef8a71cf-39f4-866f-9ec5-14964a272dd9",
+      "reasoning": null,
+      "response": "Started the background command and the subagent; waiting for both.",
+      "start": "Step(4)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Tool is running as a background task with task id: 00000000-0000-4000-8000-000000000301/task-2\nTask Description: sleep 5; echo ready\nTask logs are available at: file:///fixture/agy-data/brain/00000000-0000-4000-8000-000000000301/.system_generated/tasks/task-2.log\nProceed with other work, or tell the user that the command was launched and end the turn."
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "invoke_subagent",
+          "text": "Created the following subagent:\n{\n  \"conversationId\": \"00000000-0000-4000-8000-000000000302\",\n  \"logAbsoluteUri\": \"file:///fixture/agy-data/brain/00000000-0000-4000-8000-000000000302/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\": [\n    \"file:///fixture/worktree\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:07+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "d7aa5532-55af-8ceb-af85-c9cd1357ddf9",
+      "key": "step:6:abbf91ca",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "22e49ff5-0e76-86d1-ba73-29f06c0ed174",
+      "reasoning": null,
+      "response": "The subagent answered 3; waiting for the background command.",
+      "start": "Step(6)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "meta",
+          "name": null,
+          "text": "3"
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:18+00:00",
+      "tools": [],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "a558ed29-ea0c-854c-806d-6f3be53ac18a",
+      "key": "step:8:20a35b93",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "d7aa5532-55af-8ceb-af85-c9cd1357ddf9",
+      "reasoning": null,
+      "response": "notes.txt has 3 lines, and the background command printed ready.",
+      "start": "Step(8)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "meta",
+          "name": null,
+          "text": "Task id \"00000000-0000-4000-8000-000000000301/task-2\" finished with result:\nDuration: 5s\nCommand exited with code 0.\n\nCommand output:\nready\r\n\n\nLog: file:///fixture/agy-data/brain/00000000-0000-4000-8000-000000000301/.system_generated/tasks/task-2.log"
+        }
+      ],
+      "timestamp": "2026-12-01T10:10:22+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 2
+    }
+  },
+  "first_prompt": "Start \"sleep 5; echo ready\" in the background, and ask one research subagent how many lines notes.txt has. Report both.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 3857,
+    "carry_extra": {
+      "recorded_response": "step:8:20a35b93"
+    }
+  }
+}

@@ -203,12 +203,12 @@ fn the_check_script_probes_with_the_payload_hook_mode_is_tested_with() {
 }
 
 /// The consent message tells a user how to stop the plugin's hooks with
-/// `/plugin disable cvc@volute`: the plugin's name from its manifest and the
+/// `/plugin disable cvc@kronkel`: the plugin's name from its manifest and the
 /// marketplace's name, as Claude Code writes a plugin's id. The marketplace
 /// installs the plugin from this repository's release tag, which is the
 /// crate's version, so the tag cannot drift from the release.
 #[test]
-fn the_plugin_is_cvc_at_volute_and_is_installed_from_the_release_tag() {
+fn the_plugin_is_cvc_at_kronkel_and_is_installed_from_the_release_tag() {
     let manifest = read_json(".claude-plugin/plugin.json");
     let marketplace: Value = {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -220,7 +220,7 @@ fn the_plugin_is_cvc_at_volute_and_is_installed_from_the_release_tag() {
         serde_json::from_str(&text).unwrap()
     };
     assert_eq!(manifest["name"], "cvc");
-    assert_eq!(marketplace["name"], "volute");
+    assert_eq!(marketplace["name"], "kronkel");
     let plugins = marketplace["plugins"]
         .as_array()
         .expect("the marketplace lists plugins");

@@ -55,7 +55,7 @@ pub mod adapter;
 pub mod home;
 pub mod hooks;
 pub mod index;
-mod ordered_json;
+pub(crate) mod ordered_json;
 pub mod planner;
 pub mod reader;
 pub mod rollout;

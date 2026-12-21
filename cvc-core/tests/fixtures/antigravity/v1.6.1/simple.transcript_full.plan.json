@@ -1,0 +1,42 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "ca2534b6-740f-88e2-9945-53d0a21f999c",
+      "key": "step:1:5cc85793",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": "Hello.",
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Say hello in one word. Do not use any tools."
+        }
+      ],
+      "timestamp": "2026-12-01T10:00:02+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 2
+    }
+  },
+  "first_prompt": "Say hello in one word. Do not use any tools.",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 435,
+    "carry_extra": {
+      "recorded_response": "step:1:5cc85793"
+    }
+  }
+}

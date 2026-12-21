@@ -92,8 +92,8 @@ harnesses! {
     ClaudeCode => crate::claude_code::Adapter,
     Codex => crate::codex::Adapter,
     OpenCode => crate::opencode::Adapter,
-    // Cursor => crate::cursor::Adapter,           (#198)
-    // Antigravity => crate::antigravity::Adapter, (#202)
+    Cursor => crate::cursor::Adapter,
+    Antigravity => crate::antigravity::Adapter,
 }
 
 /// Whether `A` is the adapter registered for its harness, the only adapter
@@ -105,9 +105,10 @@ pub(crate) fn is_registered<A: HarnessAdapter>() -> bool {
     registered
 }
 
-/// This crate's own unit tests register a stand-in adapter for a harness that
-/// has none in the build, on the test's own thread. It exists in no other
-/// build: nothing outside the crate's unit tests can register an adapter.
+/// This crate's own unit tests register a stand-in adapter for a harness, on
+/// the test's own thread, beside the harness's own adapter. It exists in no
+/// other build: nothing outside the crate's unit tests can register an
+/// adapter.
 #[cfg(test)]
 pub(crate) mod test_registry {
     use super::{registered_adapter, HarnessAdapter, HarnessId};
@@ -118,12 +119,13 @@ pub(crate) mod test_registry {
         static ADAPTERS: RefCell<Vec<(HarnessId, TypeId)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Registers `A` for its harness on this thread. A harness that has an
-    /// adapter in the build cannot be registered again.
+    /// Registers `A` for its harness on this thread. The harness's own
+    /// adapter cannot be registered again.
     pub(crate) fn register<A: HarnessAdapter>() {
         assert!(
-            registered_adapter(A::ID).is_none(),
-            "{} has an adapter in this build",
+            registered_adapter(A::ID) != Some(TypeId::of::<A>()),
+            "{} is the adapter of {} in this build",
+            std::any::type_name::<A>(),
             A::ID
         );
         ADAPTERS.with(|adapters| adapters.borrow_mut().push((A::ID, TypeId::of::<A>())));

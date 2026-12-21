@@ -80,7 +80,15 @@ pub(crate) async fn run(harness: HarnessId, args: IngestArgs) -> Result<()> {
         return Err(super::harness::not_available(harness));
     }
     if args.hook {
-        return shell::run_hook(harness);
+        let result = shell::run_hook(harness);
+        // An agent that copies a hook's stderr into its own log, and ignores
+        // its exit status (Antigravity), is told nothing: the hook that
+        // starts a detached run prints its contract and nothing else, and
+        // `cvc harness status` says what keeps capture from working.
+        if result.is_err() && harness::with_adapter(harness, HidesFailures).unwrap_or(false) {
+            return Ok(());
+        }
+        return result;
     }
     let target = match (args.transcript, args.session, args.scan) {
         (Some(path), session, _) => Target::File(path, session),
@@ -105,6 +113,18 @@ pub(crate) async fn run(harness: HarnessId, args: IngestArgs) -> Result<()> {
         println!("{line}");
     }
     Ok(())
+}
+
+/// Whether the adapter's hook hides a failure
+/// ([`cvc_core::harness::adapter::HookCaller::hides_failures`]).
+struct HidesFailures;
+
+impl AdapterVisitor for HidesFailures {
+    type Output = bool;
+
+    fn visit<A: HarnessAdapter>(self, adapter: &A) -> bool {
+        adapter.hides_failures()
+    }
 }
 
 /// An operator's run, for whichever adapter the registry has.

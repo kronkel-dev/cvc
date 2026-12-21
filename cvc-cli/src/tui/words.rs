@@ -2024,7 +2024,7 @@ pub fn remote_rows(
 /// capture on but no harness in this checkout, that names both ways to record
 /// Claude Code sessions, since the user-scoped plugin leaves nothing in the
 /// checkout to tell it from not recording at all. The plugin takes two
-/// commands in Claude Code (the marketplace has to be added before `cvc@volute`
+/// commands in Claude Code (the marketplace has to be added before `cvc@kronkel`
 /// can be installed), so they are given one to a line, ready to paste. With
 /// capture off because the acknowledgement on record was given for another
 /// checkout or user (a copied repository, or an older cvc), one more line says
@@ -2047,7 +2047,7 @@ pub fn empty_state(
             "No conversations captured yet.",
             "To record Claude Code sessions, run these in Claude Code:",
             "  /plugin marketplace add meirka8/volute",
-            "  /plugin install cvc@volute",
+            "  /plugin install cvc@kronkel",
             "or, for this checkout only, run in a shell: cvc harness install claude-code",
         ],
         CaptureAcknowledgement::Acknowledged => &[
@@ -4045,7 +4045,7 @@ mod tests {
                 "No conversations captured yet.",
                 "To record Claude Code sessions, run these in Claude Code:",
                 "  /plugin marketplace add meirka8/volute",
-                "  /plugin install cvc@volute",
+                "  /plugin install cvc@kronkel",
                 "or, for this checkout only, run in a shell: cvc harness install claude-code",
             ]
         );

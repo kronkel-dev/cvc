@@ -376,10 +376,16 @@ fn the_registry_has_claude_code_codex_and_opencode_and_knows_the_others_by_name(
         with_adapter(HarnessId::OpenCode, Name),
         Some((HarnessId::OpenCode, "OpenCode session"))
     );
-    for harness in [HarnessId::Cursor, HarnessId::Antigravity] {
-        assert!(!harness.available(), "{harness}");
-        assert_eq!(with_adapter(harness, Name), None);
-    }
+    assert!(HarnessId::Antigravity.available());
+    assert_eq!(
+        with_adapter(HarnessId::Antigravity, Name),
+        Some((HarnessId::Antigravity, "Antigravity conversation"))
+    );
+    assert!(HarnessId::Cursor.available());
+    assert_eq!(
+        with_adapter(HarnessId::Cursor, Name),
+        Some((HarnessId::Cursor, "Cursor conversation"))
+    );
 }
 
 /// Every codec round-trips and refuses what it did not write.

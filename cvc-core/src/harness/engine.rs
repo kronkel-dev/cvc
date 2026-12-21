@@ -141,9 +141,11 @@
 //! pending; it replays the stored evidence in the last two cases only. A
 //! rescue for a commit the run read alone (its cursor's response, read
 //! again) links from that commit, with every stored commit as a boundary.
+//! A commit the run read claims nothing either when nothing reaches it any
+//! more (an amend or a reset left it behind); it still bounds.
 //! Claude Code's 0.7.x-compatible entry points store their evidence but
-//! neither replay it nor bound by it, so that what they link stays exactly
-//! what 0.7.x linked.
+//! neither replay it nor bound by it, so that they link at most what 0.7.x
+//! linked: the same, less any commit nothing reaches (#251).
 //!
 //! # Cursors
 //!
@@ -673,11 +675,13 @@ fn run<A: HarnessAdapter>(
         ),
     };
     let mut reports = Vec::new();
+    let mut ingested = Vec::new();
     for mut member in members {
         match ingest_target(adapter, &run, &mut budget, &mut member) {
             Ok(target) => {
                 commit_bearing.extend(target.commit_bearing);
                 reports.push(target.report);
+                ingested.push(member);
             }
             Err(error) => {
                 failure = Some(error);
@@ -743,6 +747,18 @@ fn run<A: HarnessAdapter>(
         (carried.backlog, carried.rescue_pending)
     };
 
+    // What the adapter keeps of the record is tidied last, so that a
+    // failure there costs no link, and is reported after every other one.
+    let settled = adapter.settle(
+        &located,
+        &ingested,
+        store,
+        &crate::harness::adapter::SettleRun {
+            finality: run.options.finality,
+            complete: failure.is_none() && !cut_short,
+            deadline: run.options.deadline,
+        },
+    );
     if let Some(error) = failure {
         return Err(error);
     }
@@ -750,6 +766,7 @@ fn run<A: HarnessAdapter>(
         Some(outcome) => outcome?,
         None => (FamilyLinks::default(), 0),
     };
+    settled.map_err(EngineError::Adapter)?;
     Ok(EngineReport {
         root,
         members: reports,
@@ -770,8 +787,8 @@ fn run<A: HarnessAdapter>(
 /// commit author.
 ///
 /// Claude Code's 0.7.x-compatible entry points never replay: they keep 0.7.x's
-/// rescue, from the commits their own run read only, so what they link stays
-/// exactly what 0.7.x linked. Their batches still store their evidence, for
+/// rescue, from the commits their own run read only, held to reachability
+/// like every rescue (#251). Their batches still store their evidence, for
 /// the gated runs after them.
 ///
 /// Returns the links and how many stored commits were not replayed: those
@@ -826,8 +843,6 @@ fn rescue<E: std::error::Error + Send + Sync + 'static>(
         commit_bearing,
         &stored,
         linked_by.as_deref(),
-        // Claude Code's 0.7.x-compatible entry points keep 0.7.x's rule.
-        run.consent == Consent::Covered,
         undone,
     )?;
     Ok((rescued.links, elsewhere + rescued.unreachable))
@@ -1125,6 +1140,7 @@ fn ingest_batch<A: HarnessAdapter>(
                 worktree_root: run.worktree_root,
                 rescan,
                 limit,
+                deadline: run.options.deadline,
             },
         )
         .map_err(EngineError::Adapter)?;

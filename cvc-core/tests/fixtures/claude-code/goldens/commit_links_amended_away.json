@@ -1,0 +1,55 @@
+{
+  "final": {
+    "artifact_links": [],
+    "context_items": [],
+    "conversation_share_policy": [],
+    "conversation_shares": [],
+    "conversations": [
+      {"created_at":1789473597,"id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","title":"Add a feature and commit it"}
+    ],
+    "derivation_events": [],
+    "derivation_observations": [],
+    "harness_ingest_cursors": [
+      {"byte_offset":2480,"harness":"claude-code","session_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","transcript_path":"__WORKTREE__/proj/5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f.jsonl","updated_at":"__WALL_CLOCK__"}
+    ],
+    "interaction_shares": [],
+    "interactions": [
+      {"author":"human","capture_source":"claude_code","capture_worktree":"__WORKTREE_FINGERPRINT__","conversation_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","id":"6307f51b-a892-86ab-ae38-900c3adaf2cf","model_cot":"I will design the feature first.","model_name":"m","model_response":null,"parent_id":null,"scrubber_version":1,"source_request_id":"req_A","timestamp":1789473597,"user_prompt":"[prompt ~cvc-9a5d3c7da91fbdda] Add a feature and commit it","visibility":"private"},
+      {"author":"system","capture_source":"claude_code","capture_worktree":"__WORKTREE_FINGERPRINT__","conversation_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","id":"1303e26d-cab3-8e8a-9c55-dbe0195d78aa","model_cot":null,"model_name":"m","model_response":null,"parent_id":"6307f51b-a892-86ab-ae38-900c3adaf2cf","scrubber_version":1,"source_request_id":"req_B","timestamp":1789473598,"user_prompt":"[no stimulus recorded]","visibility":"private"},
+      {"author":"system","capture_source":"claude_code","capture_worktree":"__WORKTREE_FINGERPRINT__","conversation_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","id":"3ad8442a-88b3-80c1-9cc2-3ed85ea2eb3b","model_cot":null,"model_name":"m","model_response":"Committed.","parent_id":"1303e26d-cab3-8e8a-9c55-dbe0195d78aa","scrubber_version":1,"source_request_id":"req_C","timestamp":1789473601,"user_prompt":"[tool_result Bash ~cvc-6955581f73846136] [main 01a1f91] feature\n 1 file changed","visibility":"private"}
+    ],
+    "publications": [],
+    "tombstones": [],
+    "tool_executions": [
+      {"arguments":"{\"command\":\"git commit -am feature\"}","id":1,"interaction_id":"1303e26d-cab3-8e8a-9c55-dbe0195d78aa","status":"success","tool_name":"Bash","tool_protocol":"native"}
+    ]
+  },
+  "golden": "cvc-core/claude-code-golden/v2",
+  "legend": [
+    "__WORKTREE__: the fixture repository's canonical root, always 240 bytes long",
+    "__TMPDIR__: the temporary directory holding that root",
+    "__WORKTREE_FINGERPRINT__: the capture_worktree hash of that root",
+    "__WALL_CLOCK__: a wall-clock column whose value lies within the test's run",
+    "marker-<n>: the random UUID of a redaction marker, numbered by first appearance",
+    "$long_string: a string over 4096 bytes, as its length, SHA-256, head and tail",
+    "{rows, sha256, first, last}: over 20 rows, by count, SHA-256 of their compact JSON, 3 each end",
+    "same_as_final: a step's rows for a table (or all its changes) are exactly the final rows",
+    "published.files: each file's byte length, SHA-256 and, as one string, its content",
+    "published.files content: every non-node file, and every node (first and last 3 if over 20)"
+  ],
+  "published": {
+    "empty_trees": ["events","ranges"],
+    "files": [
+      {"bytes":1,"content":"5","mode":"100644","path":"FORMAT","sha256":"ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d"},
+      {"bytes":728,"content":"{\n  \"interaction\": {\n    \"id\": \"1303e26d-cab3-8e8a-9c55-dbe0195d78aa\",\n    \"conversation_id\": \"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f\",\n    \"parent_id\": \"6307f51b-a892-86ab-ae38-900c3adaf2cf\",\n    \"timestamp\": \"2026-09-15T11:59:58Z\",\n    \"author\": \"system\",\n    \"user_prompt\": \"[no stimulus recorded]\",\n    \"model_name\": \"m\",\n    \"model_cot\": null,\n    \"model_response\": null,\n    \"source_request_id\": \"req_B\"\n  },\n  \"context_items\": [],\n  \"tool_executions\": [\n    {\n      \"id\": 1,\n      \"interaction_id\": \"1303e26d-cab3-8e8a-9c55-dbe0195d78aa\",\n      \"tool_protocol\": \"native\",\n      \"tool_name\": \"Bash\",\n      \"arguments\": \"{\\\"command\\\":\\\"git commit -am feature\\\"}\",\n      \"status\": \"success\"\n    }\n  ],\n  \"artifact_links\": []\n}","mode":"100644","path":"nodes/13/1303e26d-cab3-8e8a-9c55-dbe0195d78aa.json","sha256":"c2b806939589793eaa580dd5353cf62bbc95bb82b1ae7dea5729904dd8f973e0"},
+      {"bytes":551,"content":"{\n  \"interaction\": {\n    \"id\": \"3ad8442a-88b3-80c1-9cc2-3ed85ea2eb3b\",\n    \"conversation_id\": \"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f\",\n    \"parent_id\": \"1303e26d-cab3-8e8a-9c55-dbe0195d78aa\",\n    \"timestamp\": \"2026-09-15T12:00:01Z\",\n    \"author\": \"system\",\n    \"user_prompt\": \"[tool_result Bash ~cvc-6955581f73846136] [main 01a1f91] feature\\n 1 file changed\",\n    \"model_name\": \"m\",\n    \"model_cot\": null,\n    \"model_response\": \"Committed.\",\n    \"source_request_id\": \"req_C\"\n  },\n  \"context_items\": [],\n  \"tool_executions\": [],\n  \"artifact_links\": []\n}","mode":"100644","path":"nodes/3a/3ad8442a-88b3-80c1-9cc2-3ed85ea2eb3b.json","sha256":"955669c4964f46bdf7cc35787fa9d166edf30e1c572b5dd7c142ac7c7dda06b8"},
+      {"bytes":516,"content":"{\n  \"interaction\": {\n    \"id\": \"6307f51b-a892-86ab-ae38-900c3adaf2cf\",\n    \"conversation_id\": \"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f\",\n    \"parent_id\": null,\n    \"timestamp\": \"2026-09-15T11:59:57Z\",\n    \"author\": \"human\",\n    \"user_prompt\": \"[prompt ~cvc-9a5d3c7da91fbdda] Add a feature and commit it\",\n    \"model_name\": \"m\",\n    \"model_cot\": \"I will design the feature first.\",\n    \"model_response\": null,\n    \"source_request_id\": \"req_A\"\n  },\n  \"context_items\": [],\n  \"tool_executions\": [],\n  \"artifact_links\": []\n}","mode":"100644","path":"nodes/63/6307f51b-a892-86ab-ae38-900c3adaf2cf.json","sha256":"d01a73c3fe6e14fd8a6f96a76ae50498684a5d2908e2cdcf50bdd1905f4d75c8"}
+    ]
+  },
+  "scenario": "commit_links_amended_away",
+  "steps": [
+    {"changes":{},"outcome":{"commit":{"file":"a.rs","sha":"01a1f9198fd3b7bb0c3ecc44c9465a20e2740c83","time":1789473600}},"step":"commit a.rs"},
+    {"changes":{},"outcome":{"amend":{"sha":"a4fc97b060a3c10aff4630c9356895034b589613","time":1789473610}},"step":"amend"},
+    {"changes":{"same_as_final":true},"outcome":{"ingest":{"mode":"final","rescan":false,"session_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","transcript":"__WORKTREE__/proj/5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f.jsonl"},"report":{"already_present":0,"cursor":2480,"inserted":3,"linked_from_commits":0,"lost":0,"omitted_context_items":0,"omitted_tool_calls":0,"pending_responses":0,"session_id":"5f2a7c9d-1e60-4c8d-9e3b-0b7d2c4e6a1f","subagent_inserted":0,"subagent_linked":0,"subagent_sessions":0,"transcript_len":3138,"unrecorded_block_types":[],"unrecorded_blocks":0,"withheld":0,"withheld_reasons":[]}},"step":"final"}
+  ]
+}

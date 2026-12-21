@@ -2,7 +2,8 @@
 
 //! Public issue 188: the post-commit hook names the commit when an agent's
 //! marker is in the environment Git's hooks inherit (`CLAUDECODE=1`,
-//! `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `CURSOR_AGENT=1`) in a
+//! `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`, `CURSOR_AGENT=1` or
+//! `GROK_AGENT=1`, `ANTIGRAVITY_AGENT=1`) in a
 //! repository whose capture is acknowledged. The marker only decides whether
 //! the line is printed; it never links a commit.
 mod common;
@@ -12,11 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Every marker this build recognises, with a value that sets it.
-const MARKERS: [(&str, &str); 4] = [
+const MARKERS: [(&str, &str); 6] = [
     ("CLAUDECODE", "1"),
     ("CODEX_THREAD_ID", "019a0000-0000-7000-8000-00000000c0de"),
     ("OPENCODE_SESSION_ID", "ses_0000000000000000000000000a"),
     ("CURSOR_AGENT", "1"),
+    ("GROK_AGENT", "1"),
+    ("ANTIGRAVITY_AGENT", "1"),
 ];
 
 fn bin_dir(fixture: &Fixture) -> PathBuf {
@@ -85,11 +88,6 @@ fn acknowledge_capture(fixture: &Fixture) {
     cvc_core::privacy::acknowledge_capture_channels(&fixture.open_repo(), &channels).unwrap();
 }
 
-/// The markers of the agents whose channel the acknowledgement can cover in
-/// this build, and of those it cannot (they have no adapter yet).
-const COVERED: [(&str, &str); 3] = [MARKERS[0], MARKERS[1], MARKERS[2]];
-const NOT_COVERABLE: [(&str, &str); 1] = [MARKERS[3]];
-
 fn initialized() -> Fixture {
     let fixture = Fixture::new();
     fixture.cvc_ok(&["init"]);
@@ -113,13 +111,9 @@ fn links_and_thoughts(fixture: &Fixture) -> (i64, i64) {
 fn every_marker_names_a_quiet_commit_where_capture_covers_its_agent() {
     let fixture = initialized();
     acknowledge_capture(&fixture);
-    for (name, value) in COVERED {
+    for (name, value) in MARKERS {
         let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
         assert!(names_head(&output, &fixture.repo), "{name}: {output}");
-    }
-    for (name, value) in NOT_COVERABLE {
-        let output = quiet_commit(&fixture, &fixture.repo, name, &[(name, value)]);
-        assert!(!output.contains(" to commit "), "{name}: {output}");
     }
     // Nested agents (Codex started from a Claude Code shell) set several
     // markers; the line is printed once.
@@ -148,6 +142,12 @@ fn empty_unknown_and_unconfirmed_markers_name_nothing() {
         vec![("CURSOR_AGENT", "0")],
         vec![("CURSOR_AGENT", "true")],
         vec![("CURSOR_AGENT", "")],
+        vec![("GROK_AGENT", "0")],
+        vec![("GROK_AGENT", "")],
+        // Cursor's and grok's ids, and grok's hook runner's variables, are
+        // not markers.
+        vec![("CURSOR_CONVERSATION_ID", "c"), ("CURSOR_REQUEST_ID", "r")],
+        vec![("GROK_HOOK_EVENT", "stop"), ("GROK_SESSION_ID", "s")],
         vec![("CODEX_THREAD_ID", "")],
         vec![("CODEX_THREAD_ID", "   ")],
         vec![("OPENCODE_SESSION_ID", "")],
@@ -156,8 +156,10 @@ fn empty_unknown_and_unconfirmed_markers_name_nothing() {
         vec![("OPENCODE", "1"), ("AGENT", "1")],
         // Codex's root-session id alone is not its marker.
         vec![("CODEX_SESSION_ID", "019a0000-0000-7000-8000-000000000001")],
-        // Antigravity's marker is unconfirmed until #203.
-        vec![("ANTIGRAVITY_AGENT", "1")],
+        // Antigravity's flag set to anything but 1, and its ids alone
+        // (a hook process has its conversation id and no flag).
+        vec![("ANTIGRAVITY_AGENT", "0")],
+        vec![("ANTIGRAVITY_CONVERSATION_ID", "c")],
     ] {
         let output = quiet_commit(&fixture, &fixture.repo, "unmarked", &env);
         assert!(!output.contains(" to commit "), "{env:?}: {output}");
@@ -177,7 +179,7 @@ fn a_marker_names_a_commit_made_in_a_linked_worktree() {
         "-b",
         "linked",
     ]);
-    for (name, value) in COVERED {
+    for (name, value) in MARKERS {
         let output = quiet_commit(&fixture, &worktree, name, &[(name, value)]);
         assert!(names_head(&output, &worktree), "{name}: {output}");
     }
@@ -191,7 +193,7 @@ fn a_marker_inherited_by_a_persons_terminal_links_nothing() {
     let fixture = initialized();
     acknowledge_capture(&fixture);
     assert_eq!(links_and_thoughts(&fixture), (0, 0));
-    for (name, value) in COVERED {
+    for (name, value) in MARKERS {
         let output = quiet_commit(&fixture, &fixture.repo, "by hand", &[(name, value)]);
         assert!(names_head(&output, &fixture.repo), "{name}: {output}");
         assert_eq!(links_and_thoughts(&fixture), (0, 0), "{name}");

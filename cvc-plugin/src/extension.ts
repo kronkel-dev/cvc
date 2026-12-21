@@ -14,6 +14,7 @@ import { getActiveWorkspaceRoot } from "./setup/workspaceRoot";
 import { getTrustedGitPath } from "./setup/gitPath";
 import { BindingToken } from "./setup/bindingToken";
 import { resolveShareFlow } from "./setup/shareFlow";
+import { PRIVACY_STEP_ID, walkthroughStep, WELCOME_WALKTHROUGH_ID } from "./walkthrough";
 
 let client: VoluteLanguageClient | undefined;
 let chatSessionWatcher: ChatSessionWatcher | undefined;
@@ -66,7 +67,7 @@ function updatePrivacyIndicator(status: PrivacyStatus | undefined): void {
   privacyStatusBar.show();
 }
 
-async function showPrivacyNotice(): Promise<void> {
+async function showPrivacyNotice(extensionId: string): Promise<void> {
   const choice = await vscode.window.showInformationMessage(
     "CVC records this workspace’s VS Code chats, and Claude Code sessions started in this repository, only after you acknowledge capture.",
     { modal: true, detail: "VS Code: the extension reads the GitHub Copilot chat session files VS Code keeps for this workspace and records each chat request: your prompt, Copilot’s response, the reasoning the chat exposes and the model’s name. It records no tool executions or context items. Claude Code: the acknowledgement also covers Claude Code capture in this repository and all its worktrees, and turns on Claude Code hooks that are already installed (the cvc plugin, or cvc harness install claude-code), which record from their next event. Acknowledging installs nothing. The terminal shows what each records before you type the phrase. Data is stored in this repository’s Git common directory under cvc/index.db and is private by default. Sharing uses the hidden refs/cvc/main Git ref only after separate remote consent/share. Scrubbing helps detect secrets but cannot guarantee removal; Git sharing can be permanent." },
@@ -75,7 +76,7 @@ async function showPrivacyNotice(): Promise<void> {
     "Open terminal to acknowledge",
   );
   if (choice === "Learn more") {
-    await vscode.commands.executeCommand("workbench.action.openWalkthrough", "volute.welcome#volute.welcome.privacy");
+    await vscode.commands.executeCommand("workbench.action.openWalkthrough", walkthroughStep(extensionId, WELCOME_WALKTHROUGH_ID, PRIVACY_STEP_ID));
   } else if (choice === "Open terminal to acknowledge") {
     await vscode.commands.executeCommand("volute.acknowledgePrivacyCapture");
   }
@@ -108,13 +109,13 @@ async function ensureLanguageClient(
       if (client === localClient) {client = undefined;}
       return false;
     }
-    outputChannel.appendLine("Volute Language Server started successfully");
+    outputChannel.appendLine("Kronkel Language Server started successfully");
   } catch {
     await localClient.stop();
     if (client === localClient) {client = undefined;}
-    outputChannel.appendLine("Failed to start Volute Language Server");
+    outputChannel.appendLine("Failed to start Kronkel Language Server");
     vscode.window.showErrorMessage(
-      "Volute CVC: Failed to start language server. See the output channel for status.",
+      "Kronkel CVC: Failed to start language server. See the output channel for status.",
     );
     return false;
   }
@@ -138,8 +139,8 @@ async function ensureLanguageClient(
 export async function activate(
   context: vscode.ExtensionContext,
 ): Promise<void> {
-  const outputChannel = vscode.window.createOutputChannel("Volute CVC");
-  outputChannel.appendLine("Activating Volute CVC extension...");
+  const outputChannel = vscode.window.createOutputChannel("Kronkel CVC");
+  outputChannel.appendLine("Activating Kronkel CVC extension...");
   privacyStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   privacyStatusBar.command = "volute.refreshPrivacyStatus";
   context.subscriptions.push(privacyStatusBar);
@@ -217,7 +218,7 @@ export async function activate(
         });
         chatSessionWatcher = undefined;
         updatePrivacyIndicator(privacyStatus);
-        await showPrivacyNotice();
+        await showPrivacyNotice(context.extension.id);
         return;
       }
       updatePrivacyIndicator(privacyStatus);
@@ -247,7 +248,7 @@ export async function activate(
         return;
       }
       if (runCvcTask("Acknowledge Privacy", ["privacy", "acknowledge-capture"])) {
-        vscode.window.showInformationMessage("Complete the terminal challenge, then run ‘Volute: Refresh Privacy Status’.");
+        vscode.window.showInformationMessage("Complete the terminal challenge, then run ‘Kronkel: Refresh Privacy Status’.");
       }
     }),
 
@@ -284,14 +285,14 @@ export async function activate(
       }
       const localClient = client;
       if (localClient) {
-        outputChannel.appendLine("Restarting Volute Language Server...");
+        outputChannel.appendLine("Restarting Kronkel Language Server...");
         await localClient.restart(() => bindingToken?.isActive() === true && vscode.workspace.isTrusted);
         if (!bindingToken?.isActive() || !vscode.workspace.isTrusted) {
           await localClient.stop();
           if (client === localClient) {client = undefined;}
           return;
         }
-        outputChannel.appendLine("Volute Language Server restarted");
+        outputChannel.appendLine("Kronkel Language Server restarted");
         // Refresh timeline after server restart
         timelineProvider?.refresh();
       } else {
@@ -350,7 +351,7 @@ export async function activate(
         const running = await ensureLanguageClient(context, outputChannel);
         if (!bindingToken?.isActive() || !vscode.workspace.isTrusted || !running) { return; }
         vscode.window.showInformationMessage(
-          "Volute CVC: All required components are installed! ✓",
+          "Kronkel CVC: All required components are installed! ✓",
         );
         if (!wasRunning) {
           // The server just came up: continue with the privacy status and,
@@ -381,7 +382,7 @@ function runCvcTask(name: string, args: string[], presentation?: vscode.TaskPres
   }
   if (!cvcBinary || !path.isAbsolute(cvcBinary)) {
     void vscode.window.showWarningMessage(
-      "Volute CVC: the cvc CLI could not be resolved. Install it or set volute.cvcCliPath, then run ‘Volute: Check Setup’.",
+      "Kronkel CVC: the cvc CLI could not be resolved. Install it or set volute.cvcCliPath, then run ‘Kronkel: Check Setup’.",
     );
     return false;
   }

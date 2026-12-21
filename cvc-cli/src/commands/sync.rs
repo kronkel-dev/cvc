@@ -89,10 +89,10 @@ fn capturable_channels() -> Vec<PassiveChannel> {
 }
 
 /// What acknowledging starts: the channels already installed. It names the
-/// VS Code extension, the Claude Code and Codex hooks and the OpenCode
-/// plugin, the channels this build can capture through, and must be reworded
-/// when a channel is added.
-const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, and so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`).";
+/// VS Code extension, the Claude Code, Codex, Antigravity and Cursor hooks
+/// and the OpenCode plugin, the channels this build can capture through, and
+/// must be reworded when a channel is added.
+const ACKNOWLEDGING_TURNS_ON: &str = "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`), and so do CVC's Cursor hooks in a folder Cursor or the grok CLI trusts (`cvc harness install cursor`).";
 
 /// What `cvc privacy acknowledge-capture` shows before its phrase: what each
 /// of `channels` reads and records, and what the acknowledgement covers.
@@ -625,9 +625,25 @@ fn refuse_unshare_that_cannot_happen(
     }
 }
 pub async fn delete_local(id: &str) -> Result<()> {
-    let (_, store) = open(&env::current_dir()?)?;
+    let (repo, store) = open(&env::current_dir()?)?;
     let id: InteractionId = id.parse().context("invalid interaction id")?;
+    let conversation = store
+        .get_interaction(&id)?
+        .map(|interaction| interaction.conversation_id);
     store.tombstone_local(&id, TombstoneReasonCode::UserRequested, None)?;
+    // Cursor keeps hook events in a spool until they are recorded: what it
+    // still holds of recorded turns goes too; what is not recorded yet stays.
+    // Only for a Cursor conversation: nothing about the repository's layout
+    // can fail the command for another agent's thought.
+    if let Some(conversation) = conversation.filter(|conversation| {
+        cvc_core::harness::HarnessId::from_conversation_id(conversation)
+            == Some(cvc_core::harness::HarnessId::Cursor)
+    }) {
+        let layout = cvc_core::repository::RepositoryLayout::from_repository(repo)
+            .context("the thought is suppressed, but Cursor's spool could not be purged")?;
+        cvc_core::cursor::adapter::purge_after_delete(&store, &layout, &conversation)
+            .context("the thought is suppressed, but Cursor's spool could not be purged")?;
+    }
     println!("Local CVC projection suppressed. This does not erase remote Git objects or history.");
     Ok(())
 }
@@ -2286,6 +2302,8 @@ mod capture_notice_tests {
                 PassiveChannel::Harness(HarnessId::ClaudeCode),
                 PassiveChannel::Harness(HarnessId::Codex),
                 PassiveChannel::Harness(HarnessId::OpenCode),
+                PassiveChannel::Harness(HarnessId::Cursor),
+                PassiveChannel::Harness(HarnessId::Antigravity),
             ]
         );
         assert!(channels.iter().all(|channel| channel.notice().is_some()));
@@ -2305,11 +2323,13 @@ mod capture_notice_tests {
         assert_eq!(
             capture_notice(&channels),
             format!(
-                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\n  {}\n  {}\nThis acknowledgement covers VS Code, Claude Code, Codex and OpenCode, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, and so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`).",
+                "Once you type the phrase below, CVC records without asking each time, privately, in this repository's local CVC store (inside .git, shared by all its worktrees; git push does not carry it):\n  {}\n  {}\n  {}\n  {}\n  {}\n  {}\nThis acknowledgement covers VS Code, Claude Code, Codex, OpenCode, Cursor and Antigravity, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.\nText is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.\nAcknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`), and so do CVC's Cursor hooks in a folder Cursor or the grok CLI trusts (`cvc harness install cursor`).",
                 PassiveChannel::Vscode.notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::ClaudeCode).notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::Codex).notice().unwrap(),
                 PassiveChannel::Harness(HarnessId::OpenCode).notice().unwrap(),
+                PassiveChannel::Harness(HarnessId::Cursor).notice().unwrap(),
+                PassiveChannel::Harness(HarnessId::Antigravity).notice().unwrap(),
             )
         );
     }

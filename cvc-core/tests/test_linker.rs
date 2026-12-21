@@ -454,3 +454,102 @@ fn legacy_rows_without_an_origin_stay_linkable_from_any_worktree() -> anyhow::Re
     let _ = repo;
     Ok(())
 }
+
+/// Stores `id` as captured by `source`, in `worktree` (`None`: no recorded
+/// origin, as imported and legacy rows have), the way the capture path of
+/// that source stores it.
+fn relabel(
+    temp_dir: &TempDir,
+    id: &InteractionId,
+    source: &str,
+    worktree: Option<&str>,
+) -> anyhow::Result<()> {
+    let conn = rusqlite::Connection::open(temp_dir.path().join("cvc.db"))?;
+    let changed = conn.execute(
+        "UPDATE interactions SET capture_source = ?1, capture_worktree = ?2 WHERE id = ?3",
+        rusqlite::params![source, worktree, id.to_string()],
+    )?;
+    anyhow::ensure!(changed == 1, "no row {id}");
+    Ok(())
+}
+
+fn origin(repo: &Repository) -> anyhow::Result<String> {
+    Ok(cvc_core::repository::worktree_origin_fingerprint(
+        repo.workdir()
+            .ok_or_else(|| anyhow::anyhow!("missing workdir"))?,
+    )?)
+}
+
+/// #259: a thought imported from someone else's history (`cvc pull`) arrives
+/// with its own links or stays floating. The window never links it, whether
+/// an agent harness or MCP recorded it, with file context or without.
+#[test]
+fn imported_thoughts_are_never_window_linked() -> anyhow::Result<()> {
+    let (temp_dir, repo, store) = setup()?;
+    let harness = add_interaction(&repo, &store, "imported-codex-thread", Utc::now(), None)?;
+    let claude = add_interaction(&repo, &store, "remote-session", Utc::now(), None)?;
+    let mcp = add_interaction(&repo, &store, "remote-mcp", Utc::now(), None)?;
+    let overlapping = add_interaction(
+        &repo,
+        &store,
+        "remote-mcp-edit",
+        Utc::now(),
+        Some("committed.rs"),
+    )?;
+    for id in [&harness, &claude, &mcp, &overlapping] {
+        relabel(&temp_dir, id, "sync_import", None)?;
+    }
+    commit_files(&repo, &[("committed.rs", "new")], "change committed")?;
+
+    assert_eq!(
+        linker::link_current_commit_to_floating_nodes(&repo, &store)?,
+        0
+    );
+    for id in [&harness, &claude, &mcp, &overlapping] {
+        assert!(store.get_artifact_links(id)?.is_empty(), "{id}");
+    }
+    Ok(())
+}
+
+/// The window is unchanged for what it still serves: VS Code (passive and
+/// explicit), `cvc run`, MCP, and legacy rows (from before capture sources
+/// were recorded, with no origin): `temporal` without context, `generated`
+/// by path overlap.
+#[test]
+fn local_non_harness_sources_keep_the_window() -> anyhow::Result<()> {
+    let (temp_dir, repo, store) = setup()?;
+    let here = origin(&repo)?;
+    let mut expected = Vec::new();
+    for (source, worktree) in [
+        ("vscode_passive", Some(here.as_str())),
+        ("vscode_explicit", Some(here.as_str())),
+        ("cli_run", Some(here.as_str())),
+        ("mcp", Some(here.as_str())),
+        ("legacy", None),
+    ] {
+        let temporal = add_interaction(&repo, &store, &format!("{source}-free"), Utc::now(), None)?;
+        let generated = add_interaction(
+            &repo,
+            &store,
+            &format!("{source}-edit"),
+            Utc::now(),
+            Some("committed.rs"),
+        )?;
+        relabel(&temp_dir, &temporal, source, worktree)?;
+        relabel(&temp_dir, &generated, source, worktree)?;
+        expected.push((source, temporal, "temporal"));
+        expected.push((source, generated, "generated"));
+    }
+    commit_files(&repo, &[("committed.rs", "new")], "change committed")?;
+
+    assert_eq!(
+        linker::link_current_commit_to_floating_nodes(&repo, &store)?,
+        expected.len()
+    );
+    for (source, id, link_type) in expected {
+        let links = store.get_artifact_links(&id)?;
+        assert_eq!(links.len(), 1, "{source}");
+        assert_eq!(links[0].link_type, link_type, "{source}");
+    }
+    Ok(())
+}

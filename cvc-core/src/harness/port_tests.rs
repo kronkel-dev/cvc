@@ -1,16 +1,15 @@
 //! The shared harness pieces with a second adapter (#187).
 //!
 //! `Fake` is a minimal adapter of the kind a v0.8.0 lane writes: it reads a
-//! JSONL record of its own invented shape and stands in for Cursor, which has
-//! no adapter in this build. The engine records only for a registered
-//! adapter, so each test registers `Fake` for Cursor on its own thread
+//! JSONL record of its own invented shape and stands in for Cursor, beside
+//! Cursor's own adapter. The engine records only for a registered adapter,
+//! so each test registers `Fake` for Cursor on its own thread
 //! ([`crate::harness::test_registry`], which exists in this crate's unit
 //! tests only). Nothing here is a real agent's format, and nothing is a
 //! captured prompt.
 //!
-//! Cursor cannot be acknowledged in this build (it has no notice yet), so a
-//! test that needs it covered writes the channel into `privacy.json` itself,
-//! as an acknowledgement given by a build that can capture Cursor would.
+//! A test that needs Cursor covered writes the channel into `privacy.json`
+//! itself, beside the legacy channels an acknowledgement always covers.
 use crate::db::{CvcStore, DbError, RelationEvidence, RelationKind, StoredHarnessCursor};
 use crate::harness::adapter::{
     CallerVerdict, FamilyRead, HarnessStatus, HookCaller, HookEnv, HookRequest, InstallContext,
@@ -995,10 +994,10 @@ fn an_uncovered_channel_captures_nothing_and_moves_no_cursor() {
     }
 }
 
-/// The stand-in registration is the test's own: a harness with an adapter
-/// in the build cannot be registered again.
+/// The stand-in registration is the test's own: a harness's own adapter
+/// cannot be registered again.
 #[test]
-#[should_panic(expected = "has an adapter in this build")]
+#[should_panic(expected = "is the adapter of Claude Code in this build")]
 fn a_registered_harness_cannot_be_registered_again() {
     assert!(crate::harness::registered_adapter(HarnessId::ClaudeCode).is_some());
     test_registry::register::<crate::claude_code::Adapter>();

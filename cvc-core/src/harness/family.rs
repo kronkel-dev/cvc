@@ -29,9 +29,18 @@
 //!
 //! [`link_family_commits`] rescues exactly those responses. For each commit a
 //! session's own Git tool call created (verified against the repository, never
-//! trusted from the text alone), it links the family's still-floating
-//! responses up to the commit, segmented so each commit claims only the
-//! reasoning since the previous one. Links are `generated`: the honest
+//! trusted from the text alone, and only while HEAD of the run's worktree, a
+//! local branch, a remote-tracking branch or a tag still reaches it), it
+//! links the family's still-floating responses up to the commit, segmented so
+//! each commit claims only the reasoning since the previous one.
+//!
+//! For a harness's own local captures, the rescue is the only automatic way
+//! to a commit: the post-commit linker leaves them alone
+//! ([`HarnessId::links_only_by_own_commit_evidence`]), Claude Code's included
+//! since 0.8.0, and it leaves every thought imported by sync alone too, which
+//! keeps the links it arrived with or stays floating. (Exact rewrite and
+//! squash relinking carry existing links to rewritten commits and are
+//! unaffected.) Links are `generated`: the honest
 //! existing relation, recorded through the same trusted batch path the linker
 //! uses, with no wire-format change.
 //!
@@ -224,7 +233,8 @@ pub fn resolve_commit(
 
 /// Links floating responses of `family` to the commits any of its records
 /// reported creating, and returns the new links. Fail-closed: an
-/// unresolvable or implausibly timed candidate is skipped, and only
+/// unresolvable or implausibly timed candidate, or one that nothing reaches
+/// any more (an amend or a reset left it behind), is skipped, and only
 /// genuinely floating interactions of this worktree, this family and the
 /// family's claimed source are touched, so an already-linked response (by
 /// the linker or a previous ingest) is never disturbed, and no response is
@@ -245,7 +255,6 @@ pub fn link_family_commits(
         responses,
         &[],
         linked_by,
-        false,
         &[],
     )
     .map(|rescued| rescued.links)
@@ -285,16 +294,17 @@ impl UndoneSpan {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rescued {
     pub(crate) links: FamilyLinks,
-    /// Replayed commits that HEAD and the local branches no longer reach:
-    /// they bounded the segments and claimed nothing.
+    /// Replayed commits that nothing reaches any more: they bounded the
+    /// segments and claimed nothing.
     pub(crate) unreachable: usize,
 }
 
 /// [`link_family_commits`] over this run's `responses` and the family's
 /// `replayed` evidence, all of it reported in this worktree (see the module
-/// docs). A commit both name is this run's. With `reached_only`, the
-/// commits this run read are held to the replayed ones' reachability.
-/// Undone responses are never linked: no response in `undone` is claimed.
+/// docs). A commit both name is this run's. Every commit, this run's and
+/// replayed, claims something only while it is reached ([`reachable`]); one
+/// that is not still bounds the segments. Undone responses are never
+/// linked: no response in `undone` is claimed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
@@ -304,7 +314,6 @@ pub(crate) fn link_family_evidence(
     responses: &[CommitBearingResponse],
     replayed: &[ReplayedCommit],
     linked_by: Option<&str>,
-    reached_only: bool,
     undone: &[UndoneSpan],
 ) -> Result<Rescued, DbError> {
     if responses.is_empty() && replayed.is_empty() {
@@ -412,25 +421,25 @@ pub(crate) fn link_family_evidence(
         replays.retain(|(_, _, time)| *time >= floor);
     }
     let mut unreachable = 0;
-    if reached_only {
-        let this_run: Vec<(Oid, String, i64)> = verified
-            .iter()
-            .filter(|commit| commit.claims == Claims::ThisRun)
-            .filter_map(|commit| {
-                Some((
-                    Oid::from_str(&commit.sha).ok()?,
-                    commit.sha.clone(),
-                    commit.time,
-                ))
-            })
-            .collect();
-        let reached = reachable(repo, &this_run);
-        for commit in &mut verified {
-            if commit.claims == Claims::ThisRun
-                && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
-            {
-                commit.claims = Claims::Nothing;
-            }
+    // A commit this run read that an amend or a reset has left behind
+    // claims nothing, as a replayed one does not; it still bounds.
+    let this_run: Vec<(Oid, String, i64)> = verified
+        .iter()
+        .filter(|commit| commit.claims == Claims::ThisRun)
+        .filter_map(|commit| {
+            Some((
+                Oid::from_str(&commit.sha).ok()?,
+                commit.sha.clone(),
+                commit.time,
+            ))
+        })
+        .collect();
+    let reached = reachable(repo, &this_run);
+    for commit in &mut verified {
+        if commit.claims == Claims::ThisRun
+            && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
+        {
+            commit.claims = Claims::Nothing;
         }
     }
     let reached = reachable(repo, &replays);
@@ -501,7 +510,9 @@ pub(crate) fn link_family_evidence(
 /// was pushed is still reached through its remote-tracking branch.
 /// Fail-closed: a commit the walk does not find, because the repository
 /// cannot be walked or the commit lies past [`REACH_SLACK_SECS`] before the
-/// oldest of them, is not reached.
+/// oldest of them, is not reached. libgit2's time-sorted walk yields every
+/// reachable commit in committer-date order, whatever the topology, so a
+/// commit dated before its own parent does not end the walk early.
 fn reachable(repo: &Repository, commits: &[(Oid, String, i64)]) -> HashSet<Oid> {
     let mut found = HashSet::new();
     let mut wanted: HashSet<Oid> = commits.iter().map(|(oid, _, _)| *oid).collect();
@@ -572,6 +583,25 @@ mod tests {
         let parents: Vec<_> = parents.iter().collect();
         repo.commit(None, &signature, &signature, "c", &tree, &parents)
             .unwrap()
+    }
+
+    /// A branch tip dated far before its own parent does not end the walk:
+    /// the time-sorted walk yields the parent first, so it is found. A commit
+    /// no reference reaches is still not reached.
+    #[test]
+    fn an_out_of_order_commit_date_does_not_end_the_reachability_walk() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = Repository::init(temp.path()).unwrap();
+        let now = 1_800_000_000;
+        let wanted = commit(&repo, now - 100, None);
+        let skewed = commit(&repo, now - 30 * 24 * 60 * 60, Some(wanted));
+        let lost = commit(&repo, now - 50, Some(wanted));
+        repo.reference("refs/heads/main", skewed, true, "tip")
+            .unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let ask = |oid: Oid| (oid, oid.to_string(), now - 100);
+        let reached = reachable(&repo, &[ask(wanted), ask(lost)]);
+        assert_eq!(reached, HashSet::from([wanted]));
     }
 
     /// Commit evidence is resolved by object id only: a ref named like the

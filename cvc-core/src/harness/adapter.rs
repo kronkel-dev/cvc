@@ -235,6 +235,33 @@ pub trait HookCaller {
     fn start_from_first_entry(&self, _first_line: &[u8]) -> StartLocation {
         StartLocation::Unknown
     }
+    /// For an agent that waits for each hook to finish (Antigravity): the
+    /// payload a detached run of the same hook is started with, so that the
+    /// hook itself only decides and returns. It holds only what that run
+    /// needs, in the agent's own shape, and never a key this adapter's
+    /// [`Self::request`] would not read. `None`, the default: the hook's own
+    /// run ingests.
+    fn detached_payload(&self, _request: &HookRequest) -> Option<Map<String, Value>> {
+        None
+    }
+    /// Whether a failed hook run says nothing: exit status 0 and nothing on
+    /// stderr, the contract printed as always. For an agent that copies a
+    /// hook's stderr into its own log and ignores its exit status
+    /// (Antigravity); `cvc harness status` says what keeps capture from
+    /// working. The default: a failure is visible, exit status 1 and one
+    /// line on stderr, never status 2.
+    fn hides_failures(&self) -> bool {
+        false
+    }
+    /// Whether a run for `request` ingests once the event itself is
+    /// recorded ([`RecordSource::record_event`]). An agent whose payloads are
+    /// its record (Cursor) records every event and ingests only on those
+    /// that can close a response (a turn's stop, the session's end), so that
+    /// a tool call's hook does no more than keep its payload. The default:
+    /// every run ingests.
+    fn ingests(&self, _request: &HookRequest) -> bool {
+        true
+    }
 }
 
 // ---- the record ---------------------------------------------------------------------
@@ -288,6 +315,9 @@ pub struct ReadContext<'a> {
     /// cursor. The cursor is still never moved back.
     pub rescan: bool,
     pub limit: ReadLimit,
+    /// When the run must be over (a hook's), or `None` (an operator's): a
+    /// read that cannot finish its own work by then leaves it for later.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Where reading resumes, and whether that is in a replaced record.
@@ -358,7 +388,10 @@ pub enum Admission<S> {
 #[derive(Clone, Copy)]
 pub struct HookEvent<'a> {
     pub layout: &'a RepositoryLayout,
-    pub store: &'a CvcStore,
+    /// `None` where the event is recorded by a hook that then starts a
+    /// detached run ([`HookCaller::detached_payload`]): that hook does not
+    /// open the store.
+    pub store: Option<&'a CvcStore>,
     pub policy: &'a PreparedPolicy,
     /// Held for the whole step: the event is recorded only while the
     /// acknowledgement covers the harness's channel here.
@@ -375,6 +408,18 @@ pub struct FamilyRead<S> {
     /// first): the family is not read whole, so its commit rescue waits for
     /// a run that reads it all, as after a run the deadline cut short.
     pub unread: bool,
+}
+
+/// What [`RecordSource::settle`] knows of the run it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettleRun {
+    pub finality: Finality,
+    /// Every record of the family was read to its end and no member failed:
+    /// only then may the adapter take what is left for good.
+    pub complete: bool,
+    /// The run's deadline (a hook's): tidying past it is left to a later
+    /// run.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Claude Code's 0.7.x cursor row, which every Claude Code batch also writes
@@ -482,6 +527,11 @@ pub trait RecordSource {
         self.locate_file(path, id)
     }
 
+    /// Whether [`Self::record_event`] records anything: a hook that starts
+    /// a detached run then records the event itself first, so that the
+    /// events keep the order the agent sent them in.
+    const RECORDS_EVENTS: bool = false;
+
     /// The one write an adapter makes before the engine: it records the hook
     /// event itself, when the payload is (part of) the agent's record (Cursor
     /// spools each event under its conversation and generation). It runs in
@@ -558,6 +608,21 @@ pub trait RecordSource {
         _deadline: Option<std::time::Instant>,
     ) -> Result<Vec<crate::harness::family::UndoneSpan>, Self::Error> {
         Ok(Vec::new())
+    }
+
+    /// After a run's batches have committed: the root and the members this
+    /// run ingested, and what [`SettleRun`] says of the run. An adapter that keeps a
+    /// record of its own (Cursor's spool) removes from it what is now
+    /// recorded. A failure is returned once the rescue has run, so it never
+    /// costs a link. The default does nothing.
+    fn settle(
+        &self,
+        _root: &Located<Self::Source>,
+        _members: &[Located<Self::Source>],
+        _store: &CvcStore,
+        _run: &SettleRun,
+    ) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     /// Claude Code only: the 0.7.x row `cursor` stands for.

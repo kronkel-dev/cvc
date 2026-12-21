@@ -177,6 +177,7 @@ const SCENARIOS: &[&str] = &[
     "commit_links_quiet_log_line",
     "commit_links_hook_line",
     "commit_links_incremental_result_arrives",
+    "commit_links_amended_away",
     "stimulus_tool_result_withheld",
     "stimulus_forged_markers",
     "stimulus_subagent_task",
@@ -464,6 +465,39 @@ impl Golden {
         self.record(
             format!("commit {file}"),
             json!({"commit": {"file": file, "time": secs, "sha": sha}}),
+        );
+        sha
+    }
+
+    /// Points the branch at a new commit of the tip's tree at `secs`, in
+    /// place of the tip, as `git commit --amend` does: the old tip is reached
+    /// by nothing.
+    fn amend_at(&mut self, secs: i64) -> String {
+        let sha = {
+            let repo = self.repo();
+            let head = repo.head().unwrap();
+            let old = head.peel_to_commit().unwrap();
+            let signature =
+                git2::Signature::new(AUTHOR_NAME, AUTHOR_EMAIL, &git2::Time::new(secs, 0)).unwrap();
+            let parents: Vec<git2::Commit> = old.parents().collect();
+            let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+            let new = repo
+                .commit(
+                    None,
+                    &signature,
+                    &signature,
+                    "amended",
+                    &old.tree().unwrap(),
+                    &parent_refs,
+                )
+                .unwrap();
+            repo.reference(head.name().unwrap(), new, true, "amend")
+                .unwrap();
+            new.to_string()
+        };
+        self.record(
+            "amend".to_owned(),
+            json!({"amend": {"time": secs, "sha": sha}}),
         );
         sha
     }
@@ -2615,6 +2649,26 @@ fn commit_links_incremental_result_arrives() {
         IngestMode::Incremental,
         false,
     );
+    g.ingest_final("final", &path, Some(COMMIT_SESSION));
+    g.finish();
+}
+
+/// #251: the transcript names a commit that an amend has since left behind
+/// (no branch, tag or HEAD reaches it). Before 0.8.0 these entry points
+/// linked the committing response and the reasoning before it to that
+/// commit; now nothing is linked.
+#[test]
+fn commit_links_amended_away() {
+    let mut g = Golden::new("commit_links_amended_away", None);
+    let sha = g.commit_at("a.rs", T0);
+    let body = commit_transcript(
+        g.root(),
+        T0,
+        "git commit -am feature",
+        &format!("[main {}] feature\n 1 file changed", &sha[..7]),
+    );
+    g.amend_at(T0 + 10);
+    let path = g.write_transcript(COMMIT_SESSION, &body);
     g.ingest_final("final", &path, Some(COMMIT_SESSION));
     g.finish();
 }

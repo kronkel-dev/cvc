@@ -99,26 +99,26 @@ const FIXTURE_FILES = ['LICENSE', 'README.md', path.join('bin', 'cvc.js'), 'pack
 
 // Stages `name` from withSource's directory into the repository root, so that the
 // stage goes with it even when staging throws.
-async function stageFixture({ root, dir }, name = '@volute_cvc/cvc') {
+async function stageFixture({ root, dir }, name = '@kronkel/cvc') {
   const { stagePackage } = await loadStage();
   return stagePackage(name, { sourceDir: dir, out: path.join(root, 'stage', name.split('/').pop()) });
 }
 
 test('the names, in publish order, start with the one the source manifest carries', async () => {
   const { PACKAGES, packageNames } = await loadStage();
-  assert.deepEqual(packageNames(), ['@volute_cvc/cvc-mcp', '@volute_cvc/cvc']);
+  assert.deepEqual(packageNames(), ['@kronkel/cvc-mcp', '@kronkel/cvc']);
   assert.equal(PACKAGES[0].name, sourceManifest.name);
   assert.equal(PACKAGES[0].readme, 'README.md');
   assert.equal(PACKAGES[0].description, undefined, 'the source name keeps the source manifest description');
 });
 
-test('@volute_cvc/cvc describes itself as the command-line launcher, not as an MCP server', async () => {
+test('@kronkel/cvc describes itself as the command-line launcher, not as an MCP server', async () => {
   const { PACKAGES } = await loadStage();
-  const { description } = PACKAGES.find(entry => entry.name === '@volute_cvc/cvc');
+  const { description } = PACKAGES.find(entry => entry.name === '@kronkel/cvc');
   assert.equal(typeof description, 'string');
   assert.notEqual(description, sourceManifest.description);
   assert.doesNotMatch(description, /\bMCP server\b/i);
-  assert.match(description, /^Command-line launcher for Volute CVC/);
+  assert.match(description, /^Command-line launcher for Kronkel CVC/);
   for (const command of ['cvc', 'cvc-mcp', 'cvc-lsp']) assert.ok(description.includes(command), command);
   assert.match(sourceManifest.description, /^MCP server for CVC/, 'the cvc-mcp description is untouched');
 });
@@ -140,8 +140,8 @@ test('every staged manifest differs from the source only in name, description an
 });
 
 test('staging the source name copies it byte for byte', async () => {
-  await withStaged('@volute_cvc/cvc-mcp', {}, ({ dir, manifest }) => {
-    assert.equal(manifest.name, '@volute_cvc/cvc-mcp');
+  await withStaged('@kronkel/cvc-mcp', {}, ({ dir, manifest }) => {
+    assert.equal(manifest.name, '@kronkel/cvc-mcp');
     assert.deepEqual(fs.readFileSync(path.join(dir, 'package.json')), source('package.json'));
     assert.deepEqual(fs.readFileSync(path.join(dir, 'README.md')), source('README.md'));
     for (const file of ['LICENSE', '.gitignore', 'bin/cvc.js', 'bin/cvc-mcp.js', 'bin/cvc-lsp.js', 'bin/release.js', 'scripts/stage-third-party-notices.mjs']) {
@@ -151,7 +151,7 @@ test('staging the source name copies it byte for byte', async () => {
 });
 
 test('the staged package leaves out what is not part of the package', async () => {
-  await withStaged('@volute_cvc/cvc', {}, ({ root, dir }) => {
+  await withStaged('@kronkel/cvc', {}, ({ root, dir }) => {
     const files = filesUnder(dir);
     for (const absent of ['test', 'readmes', 'node_modules', 'THIRD-PARTY-NOTICES.md', 'test-local-install.sh']) {
       assert.equal(files.some(file => file === absent || file.startsWith(`${absent}${path.sep}`)), false, absent);
@@ -163,17 +163,17 @@ test('the staged package leaves out what is not part of the package', async () =
   });
 });
 
-test('@volute_cvc/cvc differs from the source in its name, description and README and nothing else', async () => {
+test('@kronkel/cvc differs from the source in its name, description and README and nothing else', async () => {
   const { PACKAGES } = await loadStage();
-  const { description } = PACKAGES.find(entry => entry.name === '@volute_cvc/cvc');
-  await withStaged('@volute_cvc/cvc', {}, ({ dir, manifest }) => {
-    assert.equal(manifest.name, '@volute_cvc/cvc');
+  const { description } = PACKAGES.find(entry => entry.name === '@kronkel/cvc');
+  await withStaged('@kronkel/cvc', {}, ({ dir, manifest }) => {
+    assert.equal(manifest.name, '@kronkel/cvc');
     assert.equal(manifest.description, description);
     const staged = JSON.parse(fs.readFileSync(path.join(dir, 'package.json')));
-    assert.deepEqual(staged, { ...sourceManifest, name: '@volute_cvc/cvc', description });
+    assert.deepEqual(staged, { ...sourceManifest, name: '@kronkel/cvc', description });
     assert.deepEqual(Object.keys(staged), Object.keys(sourceManifest), 'same key order');
     assert.deepEqual(changedLines(source('package.json'), fs.readFileSync(path.join(dir, 'package.json'))), [
-      ['  "name": "@volute_cvc/cvc-mcp",', '  "name": "@volute_cvc/cvc",'],
+      ['  "name": "@kronkel/cvc-mcp",', '  "name": "@kronkel/cvc",'],
       [`  "description": ${JSON.stringify(sourceManifest.description)},`, `  "description": ${JSON.stringify(description)},`],
     ]);
     assert.equal(staged.version, sourceManifest.version, 'the version comes from the one source manifest');
@@ -190,35 +190,35 @@ test('@volute_cvc/cvc differs from the source in its name, description and READM
 
 test('--version stamps the version and only the version', async () => {
   const { PACKAGES } = await loadStage();
-  const { description } = PACKAGES.find(entry => entry.name === '@volute_cvc/cvc');
-  await withStaged('@volute_cvc/cvc', { version: '0.0.0-ci.123' }, ({ dir }) => {
+  const { description } = PACKAGES.find(entry => entry.name === '@kronkel/cvc');
+  await withStaged('@kronkel/cvc', { version: '0.0.0-ci.123' }, ({ dir }) => {
     const staged = JSON.parse(fs.readFileSync(path.join(dir, 'package.json')));
-    assert.deepEqual(staged, { ...sourceManifest, name: '@volute_cvc/cvc', description, version: '0.0.0-ci.123' });
+    assert.deepEqual(staged, { ...sourceManifest, name: '@kronkel/cvc', description, version: '0.0.0-ci.123' });
     assert.equal(changedLines(source('package.json'), fs.readFileSync(path.join(dir, 'package.json'))).length, 3, 'name, description, version');
   });
-  await withStaged('@volute_cvc/cvc-mcp', { version: '0.0.0-ci.123' }, ({ dir }) => {
+  await withStaged('@kronkel/cvc-mcp', { version: '0.0.0-ci.123' }, ({ dir }) => {
     assert.deepEqual(changedLines(source('package.json'), fs.readFileSync(path.join(dir, 'package.json'))),
       [[`  "version": ${JSON.stringify(sourceManifest.version)},`, '  "version": "0.0.0-ci.123",']], 'cvc-mcp: only the version, name and description untouched');
   });
-  await withStaged('@volute_cvc/cvc-mcp', { version: sourceManifest.version }, ({ dir }) => {
+  await withStaged('@kronkel/cvc-mcp', { version: sourceManifest.version }, ({ dir }) => {
     assert.deepEqual(fs.readFileSync(path.join(dir, 'package.json')), source('package.json'), 'restamping the same version is a no-op');
   });
 });
 
 test('staging rejects unknown names, bad versions and a used --out directory', async () => {
   const { stagePackage } = await loadStage();
-  assert.throws(() => stagePackage('@volute_cvc/other'), /Unknown package/);
+  assert.throws(() => stagePackage('@kronkel/other'), /Unknown package/);
   assert.throws(() => stagePackage('cvc'), /Unknown package/);
   for (const version of ['v1.2.3', '1.2', '', 'latest', '1.2.3 ', '01.2.3', '1.2.3-', '1.2.3;touch x']) {
-    assert.throws(() => stagePackage('@volute_cvc/cvc', { version }), /semantic version/, JSON.stringify(version));
+    assert.throws(() => stagePackage('@kronkel/cvc', { version }), /semantic version/, JSON.stringify(version));
   }
   const used = fs.mkdtempSync(path.join(os.tmpdir(), 'cvc-stage-used-'));
   try {
     fs.writeFileSync(path.join(used, 'occupied'), 'x');
-    assert.throws(() => stagePackage('@volute_cvc/cvc', { out: used }), /absent or an empty directory/);
+    assert.throws(() => stagePackage('@kronkel/cvc', { out: used }), /absent or an empty directory/);
     assert.deepEqual(fs.readdirSync(used), ['occupied']);
     fs.rmSync(path.join(used, 'occupied'));
-    const staged = stagePackage('@volute_cvc/cvc', { out: used });
+    const staged = stagePackage('@kronkel/cvc', { out: used });
     assert.equal(staged.root, used);
     assert.equal(fs.existsSync(path.join(used, 'npm', 'cvc', 'package.json')), true);
   } finally {
@@ -231,7 +231,7 @@ test('the tarball and the staged notices a pack leaves in the source are left ou
   await withSource(async fixture => {
     // Staging refuses a symbolic link wherever it would stage one. These are links
     // (to nowhere, too), so staging gets past them only if it never looks at them.
-    const names = [`volute_cvc-cvc-mcp-${sourceManifest.version}.tgz`, 'another.tgz', 'THIRD-PARTY-NOTICES.md', 'node_modules', '.git', 'test', 'test-local-install.sh', 'README.txt'];
+    const names = [`kronkel-cvc-mcp-${sourceManifest.version}.tgz`, 'another.tgz', 'THIRD-PARTY-NOTICES.md', 'node_modules', '.git', 'test', 'test-local-install.sh', 'README.txt'];
     for (const name of names) fs.symlinkSync(path.join(fixture.root, 'missing'), path.join(fixture.dir, name));
     for (const name of packageNames()) {
       assert.deepEqual(filesUnder((await stageFixture(fixture, name)).dir), FIXTURE_FILES, name);
@@ -288,7 +288,7 @@ test('shouldStage decides the exclusions from the top-level name, before it look
     // an exception means that the entry was left out by its name alone.
     fs.writeFileSync(path.join(root, 'a-file'), '');
     const unreachable = path.join(root, 'a-file', 'package');
-    for (const name of ['volute_cvc-cvc-mcp-0.7.0.tgz', 'another.tgz', 'THIRD-PARTY-NOTICES.md', 'node_modules', '.git', 'test', 'readmes', 'test-local-install.sh', 'README.md', 'README', 'readme.txt']) {
+    for (const name of ['kronkel-cvc-mcp-0.7.0.tgz', 'another.tgz', 'THIRD-PARTY-NOTICES.md', 'node_modules', '.git', 'test', 'readmes', 'test-local-install.sh', 'README.md', 'README', 'readme.txt']) {
       assert.equal(shouldStage(path.join(unreachable, name), unreachable), false, name);
       assert.equal(shouldStage(path.join(unreachable, name, 'deeper', 'file'), unreachable), false, `${name}/deeper/file`);
     }
@@ -326,8 +326,8 @@ test('shouldStage throws every error from looking at an entry but ENOENT', UNIX_
 
 test('the command line lists the names, prints the staged directory and rejects misuse', UNIX_ONLY, () => {
   const run = (...args) => spawnSync(process.execPath, [scriptFile, ...args], { encoding: 'utf8' });
-  assert.equal(run('--list').stdout, '@volute_cvc/cvc-mcp\n@volute_cvc/cvc\n');
-  const staged = run('@volute_cvc/cvc', '--version', '1.2.3');
+  assert.equal(run('--list').stdout, '@kronkel/cvc-mcp\n@kronkel/cvc\n');
+  const staged = run('@kronkel/cvc', '--version', '1.2.3');
   assert.equal(staged.status, 0, staged.stderr);
   const dir = staged.stdout.trim();
   try {
@@ -336,7 +336,7 @@ test('the command line lists the names, prints the staged directory and rejects 
   } finally {
     fs.rmSync(path.resolve(dir, '..', '..'), { recursive: true, force: true });
   }
-  for (const args of [[], ['--list', '@volute_cvc/cvc'], ['--list', '--version', '1.2.3'], ['@volute_cvc/cvc', '@volute_cvc/cvc-mcp'], ['--nope'], ['@volute_cvc/other']]) {
+  for (const args of [[], ['--list', '@kronkel/cvc'], ['--list', '--version', '1.2.3'], ['@kronkel/cvc', '@kronkel/cvc-mcp'], ['--nope'], ['@kronkel/other']]) {
     const result = run(...args);
     assert.equal(result.status, 1, `${args.join(' ')}: ${result.stdout}`);
     assert.equal(result.stdout, '');
@@ -383,14 +383,15 @@ test('the two tarballs list the same files and the notices reach both', UNIX_ONL
 test('each package page starts with its own name and the two READMEs point at each other', () => {
   const mcp = source('README.md').toString();
   const cvc = source('readmes/cvc.md').toString();
-  assert.match(mcp, /^# @volute_cvc\/cvc-mcp\n/);
-  assert.match(cvc, /^# @volute_cvc\/cvc\n/);
-  assert.match(mcp, /npm install --global @volute_cvc\/cvc\b(?!-)/, 'cvc-mcp points CLI users at the new name');
-  assert.match(cvc, /npm install --global @volute_cvc\/cvc\n/);
+  assert.match(mcp, /^# @kronkel\/cvc-mcp\n/);
+  assert.match(cvc, /^# @kronkel\/cvc\n/);
+  assert.match(mcp, /npm install --global @kronkel\/cvc\b(?!-)/, 'cvc-mcp points CLI users at the new name');
+  assert.match(cvc, /npm install --global @kronkel\/cvc\n/);
   assert.match(cvc, /cvc --version/);
   for (const command of ['cvc', 'cvc-mcp', 'cvc-lsp']) assert.match(cvc, new RegExp(`\`${command}\``), command);
   assert.match(cvc, /~\/\.cvc\/bin/);
-  assert.match(cvc, /@volute_cvc\/cvc-mcp/, 'cvc points existing MCP users back at the old name');
+  assert.match(cvc, /@kronkel\/cvc-mcp/, 'cvc points existing MCP users at the MCP name');
+  for (const text of [mcp, cvc]) assert.match(text, /@volute_cvc\//, 'both pages tell users of the old scope how to move');
 });
 
 test('the version gate checks the manifest both names take their version from', async () => {

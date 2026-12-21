@@ -1,0 +1,192 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [
+        "util.py"
+      ],
+      "id": "728831ff-b471-8faa-828e-56a45fb09dbe",
+      "key": "step:1:3612b0bb",
+      "model": "gemini-4-hydrogen-low",
+      "parent": null,
+      "reasoning": null,
+      "response": null,
+      "start": "Step(1)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "prompt",
+          "name": null,
+          "text": "Add a function double(x) returning x * 2 to util.py, check it, run false, then commit with the message \"add double\"."
+        }
+      ],
+      "timestamp": "2026-12-01T10:05:02+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Path\":\"/fixture/worktree/util.py\"}",
+          "name": "read_file",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [
+        "util.py"
+      ],
+      "id": "0545e914-5104-8852-986d-ba75e6072043",
+      "key": "step:3:1025ed63",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "728831ff-b471-8faa-828e-56a45fb09dbe",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(3)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "read_file",
+          "text": "Showing lines 1-2 of 2\ndef half(x):\n    return x / 2"
+        }
+      ],
+      "timestamp": "2026-12-01T10:05:06+00:00",
+      "tools": [
+        {
+          "arguments": "{\"Path\":\"/fixture/worktree/util.py\",\"Replacement\":\"def double(x):\\n    return x * 2\\n\\ndef half(x):\",\"Target\":\"def half(x):\"}",
+          "name": "edit_file",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "c99d460f-9927-8276-b6af-3b2ca6ec23aa",
+      "key": "step:5:62209cfc",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "0545e914-5104-8852-986d-ba75e6072043",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(5)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "edit_file",
+          "text": "Made 1 replacement in /fixture/worktree/util.py starting at line 1 (+3/-0 lines)."
+        }
+      ],
+      "timestamp": "2026-12-01T10:05:10+00:00",
+      "tools": [
+        {
+          "arguments": "{\"CommandLine\":\"python3 -c \\\"import util; print(util.double(2))\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Check util.double\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Success"
+        },
+        {
+          "arguments": "{\"CommandLine\":\"false\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Run false\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Failure"
+        },
+        {
+          "arguments": "{\"CommandLine\":\"git commit -am \\\"add double\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Commit util.py\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Failure"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [
+        "abc1234"
+      ],
+      "context": [],
+      "id": "138307d5-d81a-8f69-999b-9251285e2d21",
+      "key": "step:9:d9b1ab3f",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "c99d460f-9927-8276-b6af-3b2ca6ec23aa",
+      "reasoning": null,
+      "response": null,
+      "start": "Step(9)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 0.\n\nCommand output:\n4\r\n"
+        },
+        {
+          "is_error": true,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 1.\n\nNo output from the command."
+        },
+        {
+          "is_error": true,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 128.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\nfatal: Unable to create '/fixture/worktree/.git/index.lock': Read-only file system\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:05:18+00:00",
+      "tools": [
+        {
+          "arguments": "{\"BypassSandbox\":true,\"CommandLine\":\"git commit -am \\\"add double\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Commit util.py\"}",
+          "name": "run_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    },
+    {
+      "author": "System",
+      "commit_candidates": [],
+      "context": [],
+      "id": "2e53e06d-0f66-866f-b970-e72bf3626462",
+      "key": "step:11:86a63290",
+      "model": "gemini-4-hydrogen-low",
+      "parent": "138307d5-d81a-8f69-999b-9251285e2d21",
+      "reasoning": null,
+      "response": "Added double(x); the check printed 4, false exited with code 1, and the commit is abc1234.",
+      "start": "Step(11)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_command",
+          "text": "Command exited with code 0.\n\nCommand output:\n[main abc1234] add double\r\n 1 file changed, 3 insertions(+)\r\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:05:36+00:00",
+      "tools": [],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "harness_context": 2
+    }
+  },
+  "first_prompt": "Add a function double(x) returning x * 2 to util.py, check it, run false, then commit with the message \"add double\".",
+  "pending": 0,
+  "resume": {
+    "byte_offset": 4145,
+    "carry_extra": {
+      "recorded_response": "step:11:86a63290"
+    }
+  }
+}

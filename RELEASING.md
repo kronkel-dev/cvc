@@ -1,4 +1,4 @@
-# Releasing Volute CVC
+# Releasing Kronkel CVC
 
 This runbook is for maintainers and auditors of the public repository
 [`meirka8/volute`](https://github.com/meirka8/volute). GitHub triggers
@@ -26,7 +26,7 @@ Repository administrators must configure the following before a release:
    for every release according to these protection rules. Neither environment needs a
    secret; never place a secret value in this document, source, issues, or logs.
    The VS Code Marketplace authenticates the `vscode-marketplace` job with Trusted
-   Publishing, so on publisher `volute` create a Trusted Publishing policy with these
+   Publishing, so on publisher `kronkel` create a Trusted Publishing policy with these
    exact fields: repository owner `meirka8`, repository `volute`, workflow
    `release.yml`, environment `vscode-marketplace`. The job has `id-token: write`;
    `vsce publish --oidc` requests a GitHub OIDC token with the audience
@@ -34,8 +34,8 @@ Repository administrators must configure the following before a release:
    lasts 15 minutes. No Marketplace secret exists any more: the `VSCE_PAT` secret that
    earlier releases used can be deleted from the environment, and the workflow has no
    fallback to a Personal Access Token.
-3. In npm, configure Trusted Publisher for both public packages, `@volute_cvc/cvc-mcp`
-   and `@volute_cvc/cvc`, with these exact fields, identical for the two: GitHub owner
+3. In npm, configure Trusted Publisher for both public packages, `@kronkel/cvc-mcp`
+   and `@kronkel/cvc`, with these exact fields, identical for the two: GitHub owner
    `meirka8`, repository `volute`, workflow filename `release.yml`, environment
    `npm-publish`, and allowed action `npm publish`.
    The allowed-action field is required by current npm documentation (June 2026). For
@@ -46,7 +46,7 @@ Repository administrators must configure the following before a release:
    published, follow [Bootstrapping a new npm package name](#bootstrapping-a-new-npm-package-name)
    first.
 4. Configure release tag signing on the ceremony machine. Release tags are
-   SSH-signed as the dedicated release identity `Volute Release <dev@cvc.dev>`
+   SSH-signed as the dedicated release identity `Kronkel Release <dev@cvc.dev>`
    using the release signing key with fingerprint
    `SHA256:oToKgqkDyVREuw1bvYIgdQ2ywcrrn2GH1Rqh01iaEig`; verifiers may pin that
    fingerprint (every SSH signature also embeds its public key). The private
@@ -63,7 +63,15 @@ Repository administrators must configure the following before a release:
    The allowed-signers file must contain a line binding the release principal
    to the key: `dev@cvc.dev <key-type> <release-public-key>`. The tag command
    in this runbook passes the release identity explicitly with `-c` flags, so
-   the machine's normal commit identity is never changed.
+   the machine's normal commit identity is never changed. The identity was named `Volute Release` up to v0.7.2; from v0.8.0 the name is
+   `Kronkel Release`. The key and the e-mail are the same, so the allowed-signers
+   line (which binds the e-mail) and the preflight below need no change, and
+   `git verify-tag` accepts tags signed under either name.
+
+After the repository moves to `kronkel-dev/cvc`, re-enter the owner and repository
+fields in the Trusted Publisher records of both npm packages and in the Marketplace
+Trusted Publishing policy of publisher `kronkel`, and update this document's `meirka8`
+and `volute` values, before the next release. v0.8.0 is released from `meirka8/volute`.
 
 The public repository's OIDC trusted-publishing flow automatically emits npm
 provenance. Accordingly, the workflow deliberately uses `npm publish` without a
@@ -71,7 +79,7 @@ provenance. Accordingly, the workflow deliberately uses `npm publish` without a
 
 ## Bootstrapping a new npm package name
 
-The launcher is published under two names (`@volute_cvc/cvc-mcp` and `@volute_cvc/cvc`,
+The launcher is published under two names (`@kronkel/cvc-mcp` and `@kronkel/cvc`,
 both built from `npm/cvc-mcp`). A name that has never been published cannot be released
 by the workflow: Trusted Publisher is configured on a package that already exists, and
 the workflow holds no token that could create one. So a new name is set up once, by
@@ -144,8 +152,8 @@ listed lockfiles:
 3. `cvc-lsp/Cargo.toml`
 4. `cvc-mcp/Cargo.toml`
 5. `cvc-plugin/package.json` and `cvc-plugin/package-lock.json`
-6. `npm/cvc-mcp/package.json` (the version of both npm packages, `@volute_cvc/cvc-mcp`
-   and `@volute_cvc/cvc`, which is staged from it: there is no second manifest to bump)
+6. `npm/cvc-mcp/package.json` (the version of both npm packages, `@kronkel/cvc-mcp`
+   and `@kronkel/cvc`, which is staged from it: there is no second manifest to bump)
 7. `plugins/claude-code/.claude-plugin/plugin.json` (the Claude Code plugin; its
    `version` lives only here, and the entry in `.claude-plugin/marketplace.json`
    deliberately carries none)
@@ -219,7 +227,7 @@ maintainer who has it should also run `claude plugin validate .` and
 `check-agent-skill.mjs` checks that the Agent Skill in `skills/cvc` and the copy the plugin bundles in `plugins/claude-code/skills/cvc` are identical.
 
 CI's `npm-wrapper` job also fails if npm would rewrite the manifest of either published
-package while publishing: `npm/cvc-mcp/package.json` itself, or the `@volute_cvc/cvc`
+package while publishing: `npm/cvc-mcp/package.json` itself, or the `@kronkel/cvc`
 manifest that `npm/cvc-mcp/scripts/stage-package.mjs` derives from it (only the name
 and description differ). It checks both with `npm pkg fix` and a publish dry run on the
 same npm version that the release job pins, and it checks the registry lookup the
@@ -276,8 +284,8 @@ enforce a GitHub ruleset.
 ## Confirm external version availability
 
 Before tagging, check version `X.Y.Z` separately in the npm registry's package-version
-view for each npm name, `@volute_cvc/cvc-mcp` and `@volute_cvc/cvc`, and in the VS Code
-Marketplace listing for publisher `volute`. The remote Git tag check below does **not**
+view for each npm name, `@kronkel/cvc-mcp` and `@kronkel/cvc`, and in the VS Code
+Marketplace listing for publisher `kronkel`. The remote Git tag check below does **not**
 check any external registry. If any of the three versions already exists, stop. If the
 registry or Marketplace is unavailable, ambiguous, or cannot be authenticated for
 inspection, fail closed: do not tag until its absence is confirmed in the relevant UI or
@@ -328,7 +336,7 @@ else
   test "$status" -eq 2 || exit "$status" # 2 means no matching remote tag
 fi
 node .github/scripts/check-release-version.mjs vX.Y.Z
-git -c user.name='Volute Release' -c user.email='dev@cvc.dev' tag -s vX.Y.Z -m "Release vX.Y.Z"
+git -c user.name='Kronkel Release' -c user.email='dev@cvc.dev' tag -s vX.Y.Z -m "Release vX.Y.Z"
 git verify-tag vX.Y.Z
 test "$(git rev-parse vX.Y.Z^{})" = "$release_sha" || { printf '%s\n' 'Refusing: tag does not point to the recorded commit.' >&2; exit 1; }
 git push origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z
@@ -368,8 +376,8 @@ attestations for every staged release asset, including that manifest.
 
 Only after the GitHub Release succeeds do the isolated `publish-marketplace` and
 `publish-npm` jobs run through `vscode-marketplace` and `npm-publish`, respectively. The
-`publish-npm` job publishes the launcher under both npm names, `@volute_cvc/cvc-mcp` and
-then `@volute_cvc/cvc`, so a single `npm-publish` approval covers both. They are built
+`publish-npm` job publishes the launcher under both npm names, `@kronkel/cvc-mcp` and
+then `@kronkel/cvc`, so a single `npm-publish` approval covers both. They are built
 from the one source directory `npm/cvc-mcp`; `npm/cvc-mcp/scripts/stage-package.mjs`
 derives the second package (the same files, its own name, description, and README)
 and holds the list of names.
@@ -404,12 +412,12 @@ After all jobs complete, verify:
   run. `gh attestation verify` validates that signature, identity, and digest using
   the GitHub/Sigstore trust model. Use both checks; neither removes the need to trust
   the repository, its workflow, and their configured GitHub protections.
-- npm shows both `@volute_cvc/cvc-mcp@X.Y.Z` and `@volute_cvc/cvc@X.Y.Z` with
+- npm shows both `@kronkel/cvc-mcp@X.Y.Z` and `@kronkel/cvc@X.Y.Z` with
   Apache-2.0 license, the `meirka8/volute` repository metadata, and provenance. For each
   name, `npm view` reports them (the `predicateType` must be present):
 
   ```bash
-  for name in @volute_cvc/cvc-mcp @volute_cvc/cvc; do
+  for name in @kronkel/cvc-mcp @kronkel/cvc; do
     npm view "$name@X.Y.Z" name version license repository.url dist.attestations.provenance.predicateType
   done
   ```
@@ -417,13 +425,13 @@ After all jobs complete, verify:
   Inspect the actual npm tarball of each to confirm it includes `LICENSE`; the two list
   the same files, and only `package.json` (the name and description) and `README.md`
   differ. Then, in an isolated disposable environment, confirm that a global install of
-  `@volute_cvc/cvc` yields all three commands (`cvc`, `cvc-mcp`, and `cvc-lsp`; on
+  `@kronkel/cvc` yields all three commands (`cvc`, `cvc-mcp`, and `cvc-lsp`; on
   Windows they are the `.cmd` shims in the prefix directory itself), without running
   them:
 
   ```bash
   smoke_prefix=$(mktemp -d)
-  npm install --global --prefix "$smoke_prefix" @volute_cvc/cvc@X.Y.Z
+  npm install --global --prefix "$smoke_prefix" @kronkel/cvc@X.Y.Z
   ls "$smoke_prefix/bin"
   rm -rf "$smoke_prefix"
   ```
@@ -436,7 +444,7 @@ After all jobs complete, verify:
   MCP server, and exits 1 outside a Git repository:
 
   ```bash
-  for package in @volute_cvc/cvc-mcp @volute_cvc/cvc; do
+  for package in @kronkel/cvc-mcp @kronkel/cvc; do
     smoke_home=$(mktemp -d)
     HOME="$smoke_home" npx --yes --package "$package@X.Y.Z" -- cvc --version
     rm -rf "$smoke_home"
@@ -457,7 +465,7 @@ After all jobs complete, verify:
   ```bash
   claude_dir=$(mktemp -d)
   CLAUDE_CONFIG_DIR="$claude_dir" claude plugin marketplace add meirka8/volute
-  CLAUDE_CONFIG_DIR="$claude_dir" claude plugin install cvc@volute
+  CLAUDE_CONFIG_DIR="$claude_dir" claude plugin install cvc@kronkel
   ```
 
   Find the cached copy of the plugin under `$claude_dir/plugins`. Its
@@ -469,7 +477,7 @@ After all jobs complete, verify:
 For the first public GitHub/Apache-2.0 OSS release, the expected version is `v0.4.2`.
 Existing npm `0.4.1` metadata is immutable and reflects the old `UNLICENSED` license
 and old repository metadata. `v0.4.2` will carry Apache-2.0, a bundled license, and
-Volute repository metadata. After `0.4.2` is available, deprecate npm `0.4.1` with a
+Kronkel repository metadata. After `0.4.2` is available, deprecate npm `0.4.1` with a
 message such as:
 `Pre-open-source build; unlicensed. Use >=0.4.2 (Apache-2.0).`
 
@@ -480,7 +488,9 @@ For a failed external job, first use **Re-run failed jobs** on the original work
 while its artifacts remain available. Never republish a successful channel.
 
 Marketplace publishing is convergent: the publish step queries the Marketplace for the
-targets already live at the release version, publishes only the missing ones, retries
+targets already live at the release version (for an extension never listed, such as
+`kronkel.cvc` before its first release, `vsce` 4.1.0 prints `undefined` and exits 0, which
+the script reads as an empty listing; any other unreadable reply aborts), publishes only the missing ones, retries
 transient gallery timeouts (re-checking liveness before each retry, since a timed-out
 upload can succeed server-side), then waits up to 10 minutes, polling every 30 seconds,
 for the listing to show every target. It fails only if a target is still not listed,
@@ -490,10 +500,10 @@ targets missing, publish exactly those targets through a reviewed, channel-speci
 recovery.
 The gallery indexes an accepted upload asynchronously, so a publish that succeeded can
 take several minutes to be listed (v0.7.0 took about four). If the job is still red
-but its log shows `Published volute.cvc (<target>) vX.Y.Z.` for the missing targets and
+but its log shows `Published kronkel.cvc (<target>) vX.Y.Z.` for the missing targets and
 the error says they were accepted but not yet listed, that is gallery propagation
 delay, not a failed publication. Confirm with
-`cd cvc-plugin && npm ci && npm exec --no -- vsce show volute.cvc --json`, which uses
+`cd cvc-plugin && npm ci && npm exec --no -- vsce show kronkel.cvc --json`, which uses
 the `vsce` pinned in `cvc-plugin/package-lock.json`, and look for the release version
 under each of the four `targetPlatform` values. If all four are listed, the
 publication is complete: a rerun is only needed to turn the run green, and it skips
@@ -502,7 +512,7 @@ that instead shows a failed publish and is not listed is a real failure: follow 
 recovery above.
 
 npm publishing is convergent per package name. The `publish-npm` job stages both names
-from `npm/cvc-mcp` (`@volute_cvc/cvc-mcp`, then `@volute_cvc/cvc`) and, before it
+from `npm/cvc-mcp` (`@kronkel/cvc-mcp`, then `@kronkel/cvc`) and, before it
 publishes anything, asks the registry whether each `name@X.Y.Z` already exists. It
 publishes only the names that are missing, in that order, and stops at the first
 failure. Only an `npm view` E404 means "not published"; any other lookup error (a network
@@ -511,8 +521,8 @@ publishing, because publishing on a guess is how a rerun would republish a name.
 `npm publish` itself fails, the job asks the registry once more before believing it,
 since an upload that timed out can have succeeded. **Re-run failed jobs** is therefore
 the complete recovery when one name is out and the other is not, for example
-`@volute_cvc/cvc-mcp` published and `@volute_cvc/cvc` failed: the rerun logs
-`skip @volute_cvc/cvc-mcp@X.Y.Z: already on the registry` and publishes only the missing
+`@kronkel/cvc-mcp` published and `@kronkel/cvc` failed: the rerun logs
+`skip @kronkel/cvc-mcp@X.Y.Z: already on the registry` and publishes only the missing
 name. It needs a fresh `npm-publish` approval like any rerun. Do not publish the missing
 name by hand. Registry reads can briefly lag a publish; if a rerun fails because npm
 rejected a version that does exist, wait a few minutes, confirm with `npm view`, and
