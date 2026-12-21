@@ -1,6 +1,6 @@
 {
   "name": "cvc",
-  "displayName": "Volute CVC",
+  "displayName": "Kronkel CVC",
   "description": "Track AI-assisted coding context alongside code changes. For the VS Code workflow, the extension reads GitHub Copilot chat session files stored locally by VS Code.",
   "version": "0.7.2",
   "publisher": "volute",
@@ -44,7 +44,7 @@
   "main": "./dist/extension.js",
   "contributes": {
     "configuration": {
-      "title": "Volute CVC",
+      "title": "Kronkel CVC",
       "properties": {
         "volute.lspPath": {
           "type": "string",
@@ -77,7 +77,7 @@
             "verbose"
           ],
           "default": "off",
-          "description": "Traces communication with the Volute language server. Default is off. Verbose tracing can expose captured chat payloads in trace output."
+          "description": "Traces communication with the Kronkel language server. Default is off. Verbose tracing can expose captured chat payloads in trace output."
         }
       }
     },
@@ -85,47 +85,47 @@
       {
         "command": "volute.refreshTimeline",
         "title": "Refresh Timeline",
-        "category": "Volute",
+        "category": "Kronkel",
         "icon": "$(refresh)"
       },
       {
         "command": "volute.openThoughtDetail",
         "title": "Open Thought Detail",
-        "category": "Volute"
+        "category": "Kronkel"
       },
       {
         "command": "volute.restartServer",
         "title": "Restart Language Server",
-        "category": "Volute"
+        "category": "Kronkel"
       },
       {
         "command": "volute.checkSetup",
         "title": "Check Setup",
-        "category": "Volute",
+        "category": "Kronkel",
         "icon": "$(checklist)"
       },
       {
         "command": "volute.refreshPrivacyStatus",
         "title": "Refresh Privacy Status",
-        "category": "Volute",
+        "category": "Kronkel",
         "icon": "$(shield)"
       },
       {
         "command": "volute.acknowledgePrivacyCapture",
         "title": "Acknowledge Local Capture in Terminal",
-        "category": "Volute"
+        "category": "Kronkel"
       },
       {
         "command": "volute.shareRemote",
         "title": "Share with Remote in Terminal",
-        "category": "Volute"
+        "category": "Kronkel"
       }
     ],
     "viewsContainers": {
       "activitybar": [
         {
           "id": "volute-explorer",
-          "title": "Volute CVC",
+          "title": "Kronkel CVC",
           "icon": "resources/activitybar-icon.svg"
         }
       ]
@@ -135,7 +135,7 @@
         {
           "id": "volute.timeline",
           "name": "Cognitive Timeline",
-          "contextualTitle": "Volute Timeline"
+          "contextualTitle": "Kronkel Timeline"
         }
       ]
     },
@@ -151,7 +151,7 @@
     "walkthroughs": [
       {
         "id": "volute.welcome",
-        "title": "Get Started with Volute CVC",
+        "title": "Get Started with Kronkel CVC",
         "description": "Learn how to track your cognitive process alongside your code",
         "steps": [
           {
@@ -165,7 +165,7 @@
           {
             "id": "volute.welcome.setup",
             "title": "Check Your Setup",
-            "description": "Volute CVC needs a few components to work. Let's make sure everything is installed.\n\n[Check Setup](command:volute.checkSetup)",
+            "description": "Kronkel CVC needs a few components to work. Let's make sure everything is installed.\n\n[Check Setup](command:volute.checkSetup)",
             "media": {
               "markdown": "## Components\n\n- **CVC CLI** (`cvc`) — Handles local repo setup, commit linking, and optional terminal history checks\n- **CVC Language Server** (`cvc-lsp`) — Powers the extension\n- **CVC MCP Server** (`cvc-mcp`) — Not needed for this VS Code workflow. Required only for non-VS-Code AI clients."
             },
@@ -175,10 +175,10 @@
           },
           {
             "id": "volute.welcome.intro",
-            "title": "Welcome to Volute CVC",
-            "description": "Volute CVC keeps the reasoning behind your AI-assisted changes next to the code. In VS Code, passive reading of locally stored GitHub Copilot chat sessions starts only after capture acknowledgement. Captured data is private by default; remote sharing requires separate consent.\n\n[Learn More](https://github.com/meirka8/volute#readme)",
+            "title": "Welcome to Kronkel CVC",
+            "description": "Kronkel CVC keeps the reasoning behind your AI-assisted changes next to the code. In VS Code, passive reading of locally stored GitHub Copilot chat sessions starts only after capture acknowledgement. Captured data is private by default; remote sharing requires separate consent.\n\n[Learn More](https://github.com/meirka8/volute#readme)",
             "media": {
-              "markdown": "# Git, Augmented\n\nUse GitHub Copilot in VS Code the way you normally do. Volute CVC reads GitHub Copilot chat session files stored locally by VS Code for this workflow, then shows the captured context in the timeline panel."
+              "markdown": "# Git, Augmented\n\nUse GitHub Copilot in VS Code the way you normally do. Kronkel CVC reads GitHub Copilot chat session files stored locally by VS Code for this workflow, then shows the captured context in the timeline panel."
             }
           },
           {
@@ -191,8 +191,8 @@
           },
           {
             "id": "volute.welcome.timeline",
-            "title": "Open the Volute Panel",
-            "description": "Open the Volute panel in the Activity Bar after a Copilot exchange. You should see captured thoughts appear in the timeline automatically.\n\n[Open Timeline](command:volute.timeline.focus)",
+            "title": "Open the Kronkel Panel",
+            "description": "Open the Kronkel panel in the Activity Bar after a Copilot exchange. You should see captured thoughts appear in the timeline automatically.\n\n[Open Timeline](command:volute.timeline.focus)",
             "media": {
               "markdown": "## Pending Thoughts\n\nThoughts first appear as pending. After you commit, they move into commit-linked history for that unit of work."
             }

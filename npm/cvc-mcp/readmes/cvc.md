@@ -1,6 +1,6 @@
 # @volute_cvc/cvc
 
-The `cvc` command-line tool for [Volute CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
+The `cvc` command-line tool for [Kronkel CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
 
 This package is a launcher: it downloads the released CVC binaries for your platform, verifies them, and runs them. It is the same launcher that is published as [`@volute_cvc/cvc-mcp`](https://www.npmjs.com/package/@volute_cvc/cvc-mcp), under a name for command-line users.
 

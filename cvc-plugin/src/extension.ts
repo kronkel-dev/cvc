@@ -108,13 +108,13 @@ async function ensureLanguageClient(
       if (client === localClient) {client = undefined;}
       return false;
     }
-    outputChannel.appendLine("Volute Language Server started successfully");
+    outputChannel.appendLine("Kronkel Language Server started successfully");
   } catch {
     await localClient.stop();
     if (client === localClient) {client = undefined;}
-    outputChannel.appendLine("Failed to start Volute Language Server");
+    outputChannel.appendLine("Failed to start Kronkel Language Server");
     vscode.window.showErrorMessage(
-      "Volute CVC: Failed to start language server. See the output channel for status.",
+      "Kronkel CVC: Failed to start language server. See the output channel for status.",
     );
     return false;
   }
@@ -138,8 +138,8 @@ async function ensureLanguageClient(
 export async function activate(
   context: vscode.ExtensionContext,
 ): Promise<void> {
-  const outputChannel = vscode.window.createOutputChannel("Volute CVC");
-  outputChannel.appendLine("Activating Volute CVC extension...");
+  const outputChannel = vscode.window.createOutputChannel("Kronkel CVC");
+  outputChannel.appendLine("Activating Kronkel CVC extension...");
   privacyStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   privacyStatusBar.command = "volute.refreshPrivacyStatus";
   context.subscriptions.push(privacyStatusBar);
@@ -247,7 +247,7 @@ export async function activate(
         return;
       }
       if (runCvcTask("Acknowledge Privacy", ["privacy", "acknowledge-capture"])) {
-        vscode.window.showInformationMessage("Complete the terminal challenge, then run ‘Volute: Refresh Privacy Status’.");
+        vscode.window.showInformationMessage("Complete the terminal challenge, then run ‘Kronkel: Refresh Privacy Status’.");
       }
     }),
 
@@ -284,14 +284,14 @@ export async function activate(
       }
       const localClient = client;
       if (localClient) {
-        outputChannel.appendLine("Restarting Volute Language Server...");
+        outputChannel.appendLine("Restarting Kronkel Language Server...");
         await localClient.restart(() => bindingToken?.isActive() === true && vscode.workspace.isTrusted);
         if (!bindingToken?.isActive() || !vscode.workspace.isTrusted) {
           await localClient.stop();
           if (client === localClient) {client = undefined;}
           return;
         }
-        outputChannel.appendLine("Volute Language Server restarted");
+        outputChannel.appendLine("Kronkel Language Server restarted");
         // Refresh timeline after server restart
         timelineProvider?.refresh();
       } else {
@@ -350,7 +350,7 @@ export async function activate(
         const running = await ensureLanguageClient(context, outputChannel);
         if (!bindingToken?.isActive() || !vscode.workspace.isTrusted || !running) { return; }
         vscode.window.showInformationMessage(
-          "Volute CVC: All required components are installed! ✓",
+          "Kronkel CVC: All required components are installed! ✓",
         );
         if (!wasRunning) {
           // The server just came up: continue with the privacy status and,
@@ -381,7 +381,7 @@ function runCvcTask(name: string, args: string[], presentation?: vscode.TaskPres
   }
   if (!cvcBinary || !path.isAbsolute(cvcBinary)) {
     void vscode.window.showWarningMessage(
-      "Volute CVC: the cvc CLI could not be resolved. Install it or set volute.cvcCliPath, then run ‘Volute: Check Setup’.",
+      "Kronkel CVC: the cvc CLI could not be resolved. Install it or set volute.cvcCliPath, then run ‘Kronkel: Check Setup’.",
     );
     return false;
   }

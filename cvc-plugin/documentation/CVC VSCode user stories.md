@@ -19,12 +19,12 @@
     
 - **System:** The watcher, already gated by acknowledgement and mapped to this exact workspace only, sees the Copilot session update and records available prompts, responses, exposed reasoning, tool metadata, and context patches privately.
     
-- **Verification:** Devin glances at the Volute timeline panel and sees a new pending thought appear with his question.
+- **Verification:** Devin glances at the Kronkel timeline panel and sees a new pending thought appear with his question.
     
 
 ### Story 2.2: The Copilot-Specific Watcher
 
-> As Devin, I want the VS Code workflow to work specifically with GitHub Copilot chat, so I know exactly which conversations Volute is watching.
+> As Devin, I want the VS Code workflow to work specifically with GitHub Copilot chat, so I know exactly which conversations Kronkel is watching.
 
 - **Scenario:** Devin uses GitHub Copilot in VS Code and also has other agent tools installed.
     

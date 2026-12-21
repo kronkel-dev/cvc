@@ -118,7 +118,7 @@ test('@volute_cvc/cvc describes itself as the command-line launcher, not as an M
   assert.equal(typeof description, 'string');
   assert.notEqual(description, sourceManifest.description);
   assert.doesNotMatch(description, /\bMCP server\b/i);
-  assert.match(description, /^Command-line launcher for Volute CVC/);
+  assert.match(description, /^Command-line launcher for Kronkel CVC/);
   for (const command of ['cvc', 'cvc-mcp', 'cvc-lsp']) assert.ok(description.includes(command), command);
   assert.match(sourceManifest.description, /^MCP server for CVC/, 'the cvc-mcp description is untouched');
 });

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 
 /**
  * Tree item types for the Cognitive Timeline
- * Part of the Volute VC extension
+ * Part of the Kronkel VC extension
  */
 export type TimelineItemType = "pending-group" | "commit-group" | "interaction";
 
@@ -61,7 +61,7 @@ export type AnyTimelineItemData =
 /**
  * Timeline Tree Item - wraps VS Code TreeItem with our data
  *
- * Icon philosophy (aligned with Volute VC brand):
+ * Icon philosophy (aligned with Kronkel VC brand):
  * - Pending: Symbol of "staging" or "floating" thoughts awaiting commitment
  * - Commits: Git-oriented icon showing the artifact linkage
  * - Interactions: Thought/conversation icons based on author type
