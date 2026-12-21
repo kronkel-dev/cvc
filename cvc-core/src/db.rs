@@ -3565,7 +3565,8 @@ impl CvcStore {
     /// the capture sources `excluded` names: what the post-commit linker may
     /// consider, which leaves the thoughts of a harness that records its own
     /// commit evidence to that evidence
-    /// (`HarnessId::links_only_by_own_commit_evidence`).
+    /// (`HarnessId::links_only_by_own_commit_evidence`) and imported rows
+    /// (`sync_import`) to the links they arrived with.
     pub(crate) fn floating_interactions_for_linker(
         &self,
         capture_worktree: &str,

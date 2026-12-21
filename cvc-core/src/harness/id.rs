@@ -262,17 +262,22 @@ impl HarnessId {
     ///
     /// The time window links every floating thought of the worktree that has
     /// no context items, so a finished session's responses written after its
-    /// own commit, or responses a revert undid, would be claimed by the next
-    /// commit someone else makes there. A harness whose ingest stores commit
-    /// evidence does not need the window, and must not be given it. Claude
-    /// Code keeps the 0.7.x behaviour. No catch-all arm: a new harness does
-    /// not compile until it is decided here.
+    /// own commit, or responses a revert or a `/rewind` undid, would be
+    /// claimed by the next commit someone else makes there; and one response
+    /// whose context paths overlap the commit pulls its whole conversation in.
+    /// A harness whose ingest stores commit evidence does not need the
+    /// window, and must not be given it. Every harness does, Claude Code
+    /// included since 0.8.0 (#256): a commit a person makes from an agent's
+    /// edits links that agent's thoughts only when the session's own output
+    /// names it. Links stored before are kept. No catch-all arm: a new
+    /// harness does not compile until it is decided here.
     pub const fn links_only_by_own_commit_evidence(self) -> bool {
         match self {
-            HarnessId::ClaudeCode => false,
-            HarnessId::Codex | HarnessId::OpenCode | HarnessId::Cursor | HarnessId::Antigravity => {
-                true
-            }
+            HarnessId::ClaudeCode
+            | HarnessId::Codex
+            | HarnessId::OpenCode
+            | HarnessId::Cursor
+            | HarnessId::Antigravity => true,
         }
     }
 
@@ -694,6 +699,15 @@ mod tests {
             Some(PassiveChannel::Vscode)
         );
         assert_eq!(HarnessId::from_name("Codex"), None);
+    }
+
+    /// #256: the post-commit linker's window links no harness's thoughts,
+    /// Claude Code's included.
+    #[test]
+    fn every_harness_links_only_by_its_own_commit_evidence() {
+        for harness in HarnessId::ALL {
+            assert!(harness.links_only_by_own_commit_evidence(), "{harness}");
+        }
     }
 
     #[test]

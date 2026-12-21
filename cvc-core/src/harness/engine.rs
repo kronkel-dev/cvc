@@ -141,9 +141,11 @@
 //! pending; it replays the stored evidence in the last two cases only. A
 //! rescue for a commit the run read alone (its cursor's response, read
 //! again) links from that commit, with every stored commit as a boundary.
+//! A commit the run read claims nothing either when nothing reaches it any
+//! more (an amend or a reset left it behind); it still bounds.
 //! Claude Code's 0.7.x-compatible entry points store their evidence but
-//! neither replay it nor bound by it, so that what they link stays exactly
-//! what 0.7.x linked.
+//! neither replay it nor bound by it, so that they link at most what 0.7.x
+//! linked: the same, less any commit nothing reaches (#251).
 //!
 //! # Cursors
 //!
@@ -785,8 +787,8 @@ fn run<A: HarnessAdapter>(
 /// commit author.
 ///
 /// Claude Code's 0.7.x-compatible entry points never replay: they keep 0.7.x's
-/// rescue, from the commits their own run read only, so what they link stays
-/// exactly what 0.7.x linked. Their batches still store their evidence, for
+/// rescue, from the commits their own run read only, held to reachability
+/// like every rescue (#251). Their batches still store their evidence, for
 /// the gated runs after them.
 ///
 /// Returns the links and how many stored commits were not replayed: those
@@ -841,8 +843,6 @@ fn rescue<E: std::error::Error + Send + Sync + 'static>(
         commit_bearing,
         &stored,
         linked_by.as_deref(),
-        // Claude Code's 0.7.x-compatible entry points keep 0.7.x's rule.
-        run.consent == Consent::Covered,
         undone,
     )?;
     Ok((rescued.links, elsewhere + rescued.unreachable))
