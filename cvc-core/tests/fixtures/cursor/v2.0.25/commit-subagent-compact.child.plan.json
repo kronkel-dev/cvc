@@ -1,0 +1,55 @@
+{
+  "candidates": [
+    {
+      "author": "Human",
+      "commit_candidates": [],
+      "context": [],
+      "id": "28bd069c-b6ff-83aa-84cc-cf81983c13f0",
+      "key": "gen:00000000-0000-4000-8000-000000000319",
+      "model": null,
+      "parent": null,
+      "reasoning": null,
+      "response": "3",
+      "start": "Spool(0)",
+      "stimulus": [
+        {
+          "is_error": false,
+          "kind": "task",
+          "name": null,
+          "text": "Count the lines in notes.txt and reply with the number only."
+        },
+        {
+          "is_error": false,
+          "kind": "tool_result",
+          "name": "run_terminal_command",
+          "text": "3 notes.txt\n"
+        }
+      ],
+      "timestamp": "2026-12-01T10:00:23+00:00",
+      "tools": [
+        {
+          "arguments": "{\"command\":\"wc -l notes.txt\",\"description\":\"Count the lines\"}",
+          "name": "run_terminal_command",
+          "protocol": "native",
+          "status": "Success"
+        }
+      ],
+      "unrecorded": []
+    }
+  ],
+  "drift": {
+    "malformed_lines": 0,
+    "placeholders": {},
+    "skipped": {
+      "SessionEnd": 1
+    }
+  },
+  "first_prompt": null,
+  "pending": 0,
+  "resume": {
+    "byte_offset": 2262,
+    "carry_extra": {
+      "last_generation": "gen:00000000-0000-4000-8000-000000000319"
+    }
+  }
+}
