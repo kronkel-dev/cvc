@@ -20,8 +20,6 @@ const cargoManifests = [
 
 const claudePluginManifest = 'plugins/claude-code/.claude-plugin/plugin.json';
 const claudeMarketplace = '.claude-plugin/marketplace.json';
-// The deprecated `volute` catalog, kept for one release, pins the same tag.
-const claudeLegacyMarketplace = '.claude-plugin/legacy-volute/marketplace.json';
 
 function cargoVersion(file) {
   const manifest = readFileSync(file, 'utf8');
@@ -50,10 +48,7 @@ const versions = [
   [claudePluginManifest, packageVersion(claudePluginManifest)],
 ];
 
-const refs = [
-  [`${claudeMarketplace} (cvc source.ref)`, marketplaceRef(claudeMarketplace)],
-  [`${claudeLegacyMarketplace} (cvc source.ref)`, marketplaceRef(claudeLegacyMarketplace)],
-];
+const refs = [[`${claudeMarketplace} (cvc source.ref)`, marketplaceRef(claudeMarketplace)]];
 
 const mismatches = [
   ...versions.filter(([, version]) => version !== expected),

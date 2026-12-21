@@ -14,6 +14,7 @@ import { getActiveWorkspaceRoot } from "./setup/workspaceRoot";
 import { getTrustedGitPath } from "./setup/gitPath";
 import { BindingToken } from "./setup/bindingToken";
 import { resolveShareFlow } from "./setup/shareFlow";
+import { PRIVACY_STEP_ID, walkthroughStepId, WELCOME_WALKTHROUGH_ID } from "./walkthrough";
 
 let client: VoluteLanguageClient | undefined;
 let chatSessionWatcher: ChatSessionWatcher | undefined;
@@ -66,7 +67,7 @@ function updatePrivacyIndicator(status: PrivacyStatus | undefined): void {
   privacyStatusBar.show();
 }
 
-async function showPrivacyNotice(): Promise<void> {
+async function showPrivacyNotice(extensionId: string): Promise<void> {
   const choice = await vscode.window.showInformationMessage(
     "CVC records this workspace’s VS Code chats, and Claude Code sessions started in this repository, only after you acknowledge capture.",
     { modal: true, detail: "VS Code: the extension reads the GitHub Copilot chat session files VS Code keeps for this workspace and records each chat request: your prompt, Copilot’s response, the reasoning the chat exposes and the model’s name. It records no tool executions or context items. Claude Code: the acknowledgement also covers Claude Code capture in this repository and all its worktrees, and turns on Claude Code hooks that are already installed (the cvc plugin, or cvc harness install claude-code), which record from their next event. Acknowledging installs nothing. The terminal shows what each records before you type the phrase. Data is stored in this repository’s Git common directory under cvc/index.db and is private by default. Sharing uses the hidden refs/cvc/main Git ref only after separate remote consent/share. Scrubbing helps detect secrets but cannot guarantee removal; Git sharing can be permanent." },
@@ -75,7 +76,7 @@ async function showPrivacyNotice(): Promise<void> {
     "Open terminal to acknowledge",
   );
   if (choice === "Learn more") {
-    await vscode.commands.executeCommand("workbench.action.openWalkthrough", "volute.welcome#volute.welcome.privacy");
+    await vscode.commands.executeCommand("workbench.action.openWalkthrough", walkthroughStepId(extensionId, WELCOME_WALKTHROUGH_ID, PRIVACY_STEP_ID));
   } else if (choice === "Open terminal to acknowledge") {
     await vscode.commands.executeCommand("volute.acknowledgePrivacyCapture");
   }
@@ -217,7 +218,7 @@ export async function activate(
         });
         chatSessionWatcher = undefined;
         updatePrivacyIndicator(privacyStatus);
-        await showPrivacyNotice();
+        await showPrivacyNotice(context.extension.id);
         return;
       }
       updatePrivacyIndicator(privacyStatus);
