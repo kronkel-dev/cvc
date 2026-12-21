@@ -82,7 +82,7 @@ If CVC has no capture acknowledgement in this repository, passive capture of you
 
 CVC is set up by a person. If a CVC tool or command reports that storage or hooks are missing, tell the user and offer to run `cvc init` (or the `setup_cvc` MCP tool). Both only create the local database and advisory Git hooks in this repository, and nothing leaves the machine; run them only if the user agrees or already asked you to use CVC. They do not grant capture or sharing consent. Capture consent is `cvc privacy acknowledge-capture`, which the person types at their own terminal.
 
-Install: `npm install --global @volute_cvc/cvc`, or a release archive from https://github.com/meirka8/volute/releases/latest. MCP server configuration: https://github.com/meirka8/volute/blob/main/cvc-mcp/README.md.
+Install: `npm install --global @kronkel/cvc`, or a release archive from https://github.com/meirka8/volute/releases/latest. MCP server configuration: https://github.com/meirka8/volute/blob/main/cvc-mcp/README.md.
 
 ## MCP tools in this version
 

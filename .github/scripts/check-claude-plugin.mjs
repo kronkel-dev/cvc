@@ -2,7 +2,7 @@
 /** Dependency-free check of the Claude Code plugin and its marketplace.
  *
  * "Claude Code plugin" here means the plugin that ships in plugins/claude-code
- * and is installed with `/plugin install cvc@volute`; it is unrelated to the VS
+ * and is installed with `/plugin install cvc@kronkel`; it is unrelated to the VS
  * Code extension in cvc-plugin/. The script validates the three files Claude
  * Code reads (.claude-plugin/marketplace.json, the plugin's
  * .claude-plugin/plugin.json, and its hooks/hooks.json) against the contract
@@ -28,7 +28,11 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-const MARKETPLACE_NAME = 'volute';
+const MARKETPLACE_NAME = 'kronkel';
+// The catalog that kept the old marketplace name working for one release (v0.8.0). Claude Code reads only
+// .claude-plugin/marketplace.json from a repository by default, so this one is added by its URL or path.
+const LEGACY_MARKETPLACE_NAME = 'volute';
+const LEGACY_MARKETPLACE_FILE = '.claude-plugin/legacy-volute/marketplace.json';
 const PLUGIN_NAME = 'cvc';
 const MARKETPLACE_FILE = '.claude-plugin/marketplace.json';
 const CARGO_FILE = 'cvc-cli/Cargo.toml';
@@ -107,73 +111,75 @@ function validate(root) {
 
   // The entry's `source` must be a git-subdir object pinned to a release tag. Returns the plugin
   // directory when the entry is usable enough to continue.
-  function checkSource(entry) {
+  function checkSource(catalog, entry) {
     const field = '`plugins[0].source`';
     if (!isObject(entry.source)) {
-      fail(MARKETPLACE_FILE, `${field} must be a git-subdir object pinned to a release tag, not ${show(entry.source)}: a relative path would serve whatever is on the default branch.`);
+      fail(catalog, `${field} must be a git-subdir object pinned to a release tag, not ${show(entry.source)}: a relative path would serve whatever is on the default branch.`);
       return undefined;
     }
     const source = entry.source;
     for (const key of Object.keys(source)) {
-      if (key === 'sha') fail(MARKETPLACE_FILE, `${field} must not set \`sha\`: the release commit is the tagged commit, so it cannot name its own SHA.`);
-      else if (!SOURCE_KEYS.includes(key)) fail(MARKETPLACE_FILE, `${field} has unexpected key ${show(key)}; only ${SOURCE_KEYS.map(show).join(', ')} are allowed.`);
+      if (key === 'sha') fail(catalog, `${field} must not set \`sha\`: the release commit is the tagged commit, so it cannot name its own SHA.`);
+      else if (!SOURCE_KEYS.includes(key)) fail(catalog, `${field} has unexpected key ${show(key)}; only ${SOURCE_KEYS.map(show).join(', ')} are allowed.`);
     }
-    if (source.source !== 'git-subdir') fail(MARKETPLACE_FILE, `${field}.source must be "git-subdir"; received ${show(source.source)}.`);
-    if (source.url !== REPOSITORY_URL) fail(MARKETPLACE_FILE, `${field}.url must be exactly ${show(REPOSITORY_URL)} (a full https URL, not owner/repo); received ${show(source.url)}.`);
-    if (source.path !== PLUGIN_PATH) fail(MARKETPLACE_FILE, `${field}.path must be exactly ${show(PLUGIN_PATH)}; received ${show(source.path)}.`);
-    if (typeof source.ref !== 'string' || !REF_SYNTAX.test(source.ref)) fail(MARKETPLACE_FILE, `${field}.ref must match ${REF_SYNTAX} (a release tag, never a branch); received ${show(source.ref)}.`);
+    if (source.source !== 'git-subdir') fail(catalog, `${field}.source must be "git-subdir"; received ${show(source.source)}.`);
+    if (source.url !== REPOSITORY_URL) fail(catalog, `${field}.url must be exactly ${show(REPOSITORY_URL)} (a full https URL, not owner/repo); received ${show(source.url)}.`);
+    if (source.path !== PLUGIN_PATH) fail(catalog, `${field}.path must be exactly ${show(PLUGIN_PATH)}; received ${show(source.path)}.`);
+    if (typeof source.ref !== 'string' || !REF_SYNTAX.test(source.ref)) fail(catalog, `${field}.ref must match ${REF_SYNTAX} (a release tag, never a branch); received ${show(source.ref)}.`);
 
     const pluginDir = resolve(root, PLUGIN_PATH);
-    if (!existsSync(pluginDir) || !statSync(pluginDir).isDirectory()) { fail(MARKETPLACE_FILE, `${field}.path ${show(PLUGIN_PATH)} does not exist as a directory in this tree.`); return undefined; }
+    if (!existsSync(pluginDir) || !statSync(pluginDir).isDirectory()) { fail(catalog, `${field}.path ${show(PLUGIN_PATH)} does not exist as a directory in this tree.`); return undefined; }
     return pluginDir;
   }
 
   // Returns { entry, pluginDir } when the marketplace is usable enough to continue.
-  function checkMarketplace() {
-    const path = join(root, MARKETPLACE_FILE);
+  function checkMarketplace(catalog, marketplaceName, legacy) {
+    const path = join(root, catalog);
     const marketplace = readJson(path);
     if (marketplace === undefined) return undefined;
-    if (!isObject(marketplace)) { fail(MARKETPLACE_FILE, 'must be a JSON object.'); return undefined; }
-    onlyKeys(MARKETPLACE_FILE, 'the marketplace', marketplace, MARKETPLACE_KEYS, ': the catalog is read from the default branch on every update, so it is limited to the fields this check pins');
+    if (!isObject(marketplace)) { fail(catalog, 'must be a JSON object.'); return undefined; }
+    onlyKeys(catalog, 'the marketplace', marketplace, MARKETPLACE_KEYS, ': the catalog is read from the default branch on every update, so it is limited to the fields this check pins');
 
-    if (checkName(MARKETPLACE_FILE, '`name`', marketplace.name)) {
-      if (RESERVED_NAMES.has(marketplace.name) || marketplace.name.startsWith('claudeai-')) fail(MARKETPLACE_FILE, `\`name\` ${show(marketplace.name)} is reserved by Claude Code.`);
-      // The documented install command is `cvc@volute`, so renaming breaks users.
-      if (marketplace.name !== MARKETPLACE_NAME) fail(MARKETPLACE_FILE, `\`name\` must be ${show(MARKETPLACE_NAME)} because the documented install id is ${PLUGIN_NAME}@${MARKETPLACE_NAME}; received ${show(marketplace.name)}.`);
+    if (checkName(catalog, '`name`', marketplace.name)) {
+      if (RESERVED_NAMES.has(marketplace.name) || marketplace.name.startsWith('claudeai-')) fail(catalog, `\`name\` ${show(marketplace.name)} is reserved by Claude Code.`);
+      // The documented install command is `cvc@kronkel` (and `cvc@volute` for the legacy catalog), so renaming breaks users.
+      if (marketplace.name !== marketplaceName) fail(catalog, `\`name\` must be ${show(marketplaceName)} because the documented install id is ${PLUGIN_NAME}@${marketplaceName}; received ${show(marketplace.name)}.`);
     }
 
     // `claude plugin validate` warns about a missing marketplace description.
-    if (!nonEmpty(marketplace.description)) fail(MARKETPLACE_FILE, '`description` must be a non-empty string.');
+    if (!nonEmpty(marketplace.description)) fail(catalog, '`description` must be a non-empty string.');
+    // The legacy catalog must tell whoever reads it where to go.
+    else if (legacy && !(/deprecated/i.test(marketplace.description) && marketplace.description.includes(`${PLUGIN_NAME}@${MARKETPLACE_NAME}`))) fail(catalog, `\`description\` of the legacy marketplace must say it is deprecated and name ${PLUGIN_NAME}@${MARKETPLACE_NAME}; received ${show(marketplace.description)}.`);
 
-    if (!isObject(marketplace.owner)) fail(MARKETPLACE_FILE, '`owner` must be an object.');
+    if (!isObject(marketplace.owner)) fail(catalog, '`owner` must be an object.');
     else {
-      if (!nonEmpty(marketplace.owner.name)) fail(MARKETPLACE_FILE, '`owner.name` must be a non-empty string.');
-      if ('url' in marketplace.owner && !nonEmpty(marketplace.owner.url)) fail(MARKETPLACE_FILE, '`owner.url` must be a non-empty string when present.');
-      onlyKeys(MARKETPLACE_FILE, '`owner`', marketplace.owner, OWNER_KEYS, '');
+      if (!nonEmpty(marketplace.owner.name)) fail(catalog, '`owner.name` must be a non-empty string.');
+      if ('url' in marketplace.owner && !nonEmpty(marketplace.owner.url)) fail(catalog, '`owner.url` must be a non-empty string when present.');
+      onlyKeys(catalog, '`owner`', marketplace.owner, OWNER_KEYS, '');
     }
 
     if (!Array.isArray(marketplace.plugins) || marketplace.plugins.length !== 1) {
-      fail(MARKETPLACE_FILE, `\`plugins\` must list exactly one plugin (${show(PLUGIN_NAME)}); received ${Array.isArray(marketplace.plugins) ? marketplace.plugins.length : typeof marketplace.plugins}.`);
+      fail(catalog, `\`plugins\` must list exactly one plugin (${show(PLUGIN_NAME)}); received ${Array.isArray(marketplace.plugins) ? marketplace.plugins.length : typeof marketplace.plugins}.`);
       return undefined;
     }
     const entry = marketplace.plugins[0];
-    if (!isObject(entry)) { fail(MARKETPLACE_FILE, '`plugins[0]` must be an object.'); return undefined; }
-    onlyKeys(MARKETPLACE_FILE, '`plugins[0]`', entry, ENTRY_KEYS, ": an entry can carry plugin-manifest fields (hooks, mcpServers, commands, agents, skills, strict, ...) that would run on users' machines after a marketplace update and bypass the release-tag pin", ['version']);
-    if (checkName(MARKETPLACE_FILE, '`plugins[0].name`', entry.name) && entry.name !== PLUGIN_NAME) fail(MARKETPLACE_FILE, `\`plugins[0].name\` must be ${show(PLUGIN_NAME)}; received ${show(entry.name)}.`);
+    if (!isObject(entry)) { fail(catalog, '`plugins[0]` must be an object.'); return undefined; }
+    onlyKeys(catalog, '`plugins[0]`', entry, ENTRY_KEYS, ": an entry can carry plugin-manifest fields (hooks, mcpServers, commands, agents, skills, strict, ...) that would run on users' machines after a marketplace update and bypass the release-tag pin", ['version']);
+    if (checkName(catalog, '`plugins[0].name`', entry.name) && entry.name !== PLUGIN_NAME) fail(catalog, `\`plugins[0].name\` must be ${show(PLUGIN_NAME)}; received ${show(entry.name)}.`);
     // The manifest version wins over a marketplace version, so a second copy can only go stale.
-    if ('version' in entry) fail(MARKETPLACE_FILE, '`plugins[0]` must not set `version`; the plugin manifest is the single place the version lives.');
+    if ('version' in entry) fail(catalog, '`plugins[0]` must not set `version`; the plugin manifest is the single place the version lives.');
 
-    const pluginDir = checkSource(entry);
+    const pluginDir = checkSource(catalog, entry);
     return pluginDir ? { entry, pluginDir } : undefined;
   }
 
   // The entry repeats the manifest's display fields and names the tag of the version it ships.
-  function checkEntryAgainstManifest(entry, manifestFile, manifest) {
+  function checkEntryAgainstManifest(catalog, entry, manifestFile, manifest) {
     for (const field of DISPLAY_FIELDS) {
-      if (!isDeepStrictEqual(entry[field], manifest[field])) fail(MARKETPLACE_FILE, `\`plugins[0].${field}\` must equal \`${field}\` in ${manifestFile}, which Claude Code does not read before it installs a git-subdir plugin; received ${show(entry[field])}, expected ${show(manifest[field])}.`);
+      if (!isDeepStrictEqual(entry[field], manifest[field])) fail(catalog, `\`plugins[0].${field}\` must equal \`${field}\` in ${manifestFile}, which Claude Code does not read before it installs a git-subdir plugin; received ${show(entry[field])}, expected ${show(manifest[field])}.`);
     }
     if (typeof manifest.version === 'string' && SEMVER.test(manifest.version) && isObject(entry.source) && typeof entry.source.ref === 'string' && REF_SYNTAX.test(entry.source.ref) && entry.source.ref !== `v${manifest.version}`) {
-      fail(MARKETPLACE_FILE, `\`plugins[0].source.ref\` must be ${show(`v${manifest.version}`)} (v + the plugin manifest version in ${manifestFile}); received ${show(entry.source.ref)}.`);
+      fail(catalog, `\`plugins[0].source.ref\` must be ${show(`v${manifest.version}`)} (v + the plugin manifest version in ${manifestFile}); received ${show(entry.source.ref)}.`);
     }
   }
 
@@ -445,11 +451,17 @@ function validate(root) {
   }
 
   const cargo = cargoFields();
-  const located = checkMarketplace();
+  const located = checkMarketplace(MARKETPLACE_FILE, MARKETPLACE_NAME, false);
   if (located) {
     const checked = checkManifest(located.pluginDir, located.entry.name, cargo);
-    if (checked) checkEntryAgainstManifest(located.entry, checked.file, checked.manifest);
+    if (checked) checkEntryAgainstManifest(MARKETPLACE_FILE, located.entry, checked.file, checked.manifest);
     checkHooks(located.pluginDir);
+    // The legacy catalog must offer the same plugin at the same tag, so both ids install the same files.
+    const legacy = checkMarketplace(LEGACY_MARKETPLACE_FILE, LEGACY_MARKETPLACE_NAME, true);
+    if (legacy) {
+      if (!isDeepStrictEqual(legacy.entry, located.entry)) fail(LEGACY_MARKETPLACE_FILE, `\`plugins[0]\` must equal \`plugins[0]\` in ${MARKETPLACE_FILE}, so both marketplaces install the same plugin at the same tag.`);
+      if (checked) checkEntryAgainstManifest(LEGACY_MARKETPLACE_FILE, legacy.entry, checked.file, checked.manifest);
+    }
   }
   return problems;
 }
@@ -534,8 +546,14 @@ exit 0
     return {
       cargo: '[package]\nname = "cvc-cli"\nversion = "1.2.3"\nlicense = "Apache-2.0"\n\n[dependencies]\nserde = { version = "1", features = [] }\n',
       marketplace: {
-        name: 'volute',
+        name: 'kronkel',
         description: 'Claude Code plugins from the fixture project.',
+        owner: { name: 'Volute', url: 'https://example.test/volute' },
+        plugins: [{ name: 'cvc', source: { source: 'git-subdir', url: REPOSITORY_URL, path: PLUGIN_PATH, ref: 'v1.2.3' }, ...structuredClone(display) }],
+      },
+      legacy: {
+        name: 'volute',
+        description: 'Deprecated: use cvc@kronkel. Claude Code plugins from the fixture project.',
         owner: { name: 'Volute', url: 'https://example.test/volute' },
         plugins: [{ name: 'cvc', source: { source: 'git-subdir', url: REPOSITORY_URL, path: PLUGIN_PATH, ref: 'v1.2.3' }, ...structuredClone(display) }],
       },
@@ -559,7 +577,7 @@ exit 0
   // A null section leaves its file out, and a string is written verbatim (to test bad JSON).
   const build = (dir, tree) => {
     const files = [
-      [CARGO_FILE, tree.cargo], [MARKETPLACE_FILE, tree.marketplace],
+      [CARGO_FILE, tree.cargo], [MARKETPLACE_FILE, tree.marketplace], [LEGACY_MARKETPLACE_FILE, tree.legacy],
       [`${PLUGIN_PATH}/.claude-plugin/plugin.json`, tree.plugin], [`${PLUGIN_PATH}/hooks/hooks.json`, tree.hooks],
       ...Object.entries(tree.extraFiles ?? {}),
     ];
@@ -572,8 +590,15 @@ exit 0
     ['marketplace not JSON', t => { t.marketplace = '{ nope'; }, /marketplace\.json: is not valid JSON/],
     ['reserved marketplace name', t => { t.marketplace.name = 'github'; }, /reserved by Claude Code/],
     ['reserved marketplace prefix', t => { t.marketplace.name = 'claudeai-tools'; }, /reserved by Claude Code/],
-    ['marketplace name syntax', t => { t.marketplace.name = '-volute'; }, /may contain only letters/],
-    ['marketplace renamed', t => { t.marketplace.name = 'volute-tools'; }, /must be "volute"/],
+    ['marketplace name syntax', t => { t.marketplace.name = '-kronkel'; }, /may contain only letters/],
+    ['marketplace renamed', t => { t.marketplace.name = 'kronkel-tools'; }, /must be "kronkel"/],
+    ['marketplace still the old name', t => { t.marketplace.name = 'volute'; }, /must be "kronkel" because the documented install id is cvc@kronkel; received "volute"/],
+    ['legacy marketplace file missing', t => { t.legacy = null; }, /legacy-volute\/marketplace\.json: file is missing/],
+    ['legacy marketplace renamed', t => { t.legacy.name = 'kronkel'; }, /legacy-volute\/marketplace\.json: `name` must be "volute"/],
+    ['legacy description without a notice', t => { t.legacy.description = 'Claude Code plugins from the fixture project.'; }, /legacy marketplace must say it is deprecated and name cvc@kronkel/],
+    ['legacy description names no replacement', t => { t.legacy.description = 'Deprecated marketplace.'; }, /legacy marketplace must say it is deprecated and name cvc@kronkel/],
+    ['legacy ref behind the release', t => { t.legacy.plugins[0].source.ref = 'v1.2.2'; }, /legacy-volute\/marketplace\.json: `plugins\[0\]` must equal `plugins\[0\]` in \.claude-plugin\/marketplace\.json/],
+    ['legacy entry carries hooks', t => { t.legacy.plugins[0].hooks = {}; }, /legacy-volute\/marketplace\.json: `plugins\[0\]` has unexpected key "hooks"/],
     ['marketplace description missing', t => { delete t.marketplace.description; }, /marketplace\.json: `description` must be a non-empty string/],
     ['marketplace description blank', t => { t.marketplace.description = '  '; }, /marketplace\.json: `description` must be a non-empty string/],
     ['owner missing', t => { delete t.marketplace.owner; }, /`owner` must be an object/],
@@ -732,7 +757,7 @@ if (args.length === 1 && args[0] === '--self-test') {
     console.error(`Claude Code plugin check failed with ${problems.length} problem${problems.length === 1 ? '' : 's'}.`);
     process.exit(1);
   }
-  console.log('Claude Code plugin check passed: marketplace "volute", plugin "cvc", and hooks match the documented contract.');
+  console.log('Claude Code plugin check passed: marketplace "kronkel" and the legacy "volute", plugin "cvc", and hooks match the documented contract.');
 } else {
   throw new Error(usage);
 }

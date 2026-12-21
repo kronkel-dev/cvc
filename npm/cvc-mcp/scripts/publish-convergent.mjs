@@ -3,7 +3,7 @@
 //
 // A release publishes the launcher under two names (see stage-package.mjs). A
 // plain `npm publish` per name cannot be rerun after a partial failure: if
-// @volute_cvc/cvc-mcp went out and @volute_cvc/cvc did not, republishing the
+// @kronkel/cvc-mcp went out and @kronkel/cvc did not, republishing the
 // first fails with "cannot publish over the previously published version" and
 // masks the real state. So, like the Marketplace publish
 // (.github/scripts/publish-vsix-convergent.mjs), this makes the end state the

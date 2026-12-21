@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Produces each npm package name of the launcher from the one source directory.
 //
-// The launcher is published under two names: @volute_cvc/cvc-mcp (the name MCP
-// client configurations already use) and @volute_cvc/cvc (the name for the CLI).
+// The launcher is published under two names: @kronkel/cvc-mcp (the name MCP
+// client configurations already use) and @kronkel/cvc (the name for the CLI).
 // npm/cvc-mcp stays the single source. This script is the only place that knows
 // how the names differ: the name, which README the package page shows, and
 // optionally the description npm lists the package under. It stages a copy of
@@ -43,9 +43,9 @@ const SOURCE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * derived from the source, and an entry without a description keeps the source's.
  */
 export const PACKAGES = Object.freeze([
-  Object.freeze({ name: '@volute_cvc/cvc-mcp', readme: 'README.md' }),
+  Object.freeze({ name: '@kronkel/cvc-mcp', readme: 'README.md' }),
   Object.freeze({
-    name: '@volute_cvc/cvc',
+    name: '@kronkel/cvc',
     readme: 'readmes/cvc.md',
     description: 'Command-line launcher for Kronkel CVC (Cognitive Version Control): provides the cvc, cvc-mcp and cvc-lsp commands',
   }),

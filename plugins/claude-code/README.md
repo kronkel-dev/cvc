@@ -2,12 +2,12 @@
 
 A Claude Code plugin that captures your Claude Code sessions into [CVC](https://github.com/meirka8/volute/blob/main/README.md) (Cognitive Version Control). Claude Code's lifecycle hooks call the `cvc` CLI, which reads the transcript Claude Code already writes and records each response as a thought, private by default, in the repository's local cache. Capture does not depend on the model, and the plugin adds hooks only. It is not the VS Code extension in [`cvc-plugin/`](https://github.com/meirka8/volute/tree/main/cvc-plugin).
 
-Claude Code is Anthropic's product. CVC is an independent open-source project: this plugin and the `volute` marketplace are not made, reviewed, or endorsed by Anthropic and are not listed in Anthropic's plugin directory.
+Claude Code is Anthropic's product. CVC is an independent open-source project: this plugin and the `kronkel` marketplace are not made, reviewed, or endorsed by Anthropic and are not listed in Anthropic's plugin directory.
 
 ## Requirements
 
 - The `cvc` CLI, 0.7.1 or later, in an absolute directory on the `PATH` Claude Code sees. The installers and the npm launcher put `cvc` in `~/.cvc/bin`. The desktop app and IDE-launched sessions inherit their environment from how they were started, which can differ from your terminal's. The plugin's hooks look for `cvc` only in absolute directories on that `PATH`. Relative entries (empty, `.`, `bin`, a literal `~`) are skipped, so a project cannot supply `cvc` through them. Absolute directories on your `PATH` are trusted, including ones your tools add for a project, such as direnv, an activated virtualenv or `node_modules/.bin`. A quoted entry such as `export PATH="~/.cvc/bin:$PATH"` leaves a literal `~` in `PATH`, which is not absolute and is skipped, so write the entry as `$HOME/.cvc/bin`, which the shell expands to an absolute path. See [Install a release](https://github.com/meirka8/volute/blob/main/README.md#install-a-release).
-- If you installed CVC with npm (`@volute_cvc/cvc`, or `@volute_cvc/cvc-mcp`), the `cvc` in npm's global bin directory is a Node launcher, not the CVC binary. Each time it runs, it checks `~/.cvc/bin/cvc --version`. If that build is older than the package, it downloads the matching release, verifies it, caches it under `~/.cvc/mcp-cache/` and publishes it to `~/.cvc/bin` (never downgrading). Then it runs the binary. For this plugin, put `~/.cvc/bin` on Claude Code's `PATH` ahead of npm's global bin directory, and run `cvc --version` once after each npm install or upgrade. Otherwise every hook event starts the Node launcher first, which adds latency in every project, and the first event after an install or upgrade may download a release (network access and writes under `~/.cvc`) within the hook's 30 second budget.
+- If you installed CVC with npm (`@kronkel/cvc`, or `@kronkel/cvc-mcp`), the `cvc` in npm's global bin directory is a Node launcher, not the CVC binary. Each time it runs, it checks `~/.cvc/bin/cvc --version`. If that build is older than the package, it downloads the matching release, verifies it, caches it under `~/.cvc/mcp-cache/` and publishes it to `~/.cvc/bin` (never downgrading). Then it runs the binary. For this plugin, put `~/.cvc/bin` on Claude Code's `PATH` ahead of npm's global bin directory, and run `cvc --version` once after each npm install or upgrade. Otherwise every hook event starts the Node launcher first, which adds latency in every project, and the first event after an install or upgrade may download a release (network access and writes under `~/.cvc`) within the hook's 30 second budget.
 - In each repository you want captured: `cvc init` and `cvc privacy acknowledge-capture` (below).
 
 ## Install
@@ -16,16 +16,18 @@ Inside Claude Code:
 
 ```text
 /plugin marketplace add meirka8/volute
-/plugin install cvc@volute
+/plugin install cvc@kronkel
 ```
 
-Or from a shell: `claude plugin marketplace add meirka8/volute`, then `claude plugin install cvc@volute`.
+Or from a shell: `claude plugin marketplace add meirka8/volute`, then `claude plugin install cvc@kronkel`.
+
+The marketplace used to be named `volute` (`cvc@volute`). That name is deprecated and kept for one release only; to switch, run `/plugin uninstall cvc@volute` and `/plugin marketplace remove volute` first, then the two commands above, and do not keep both installed (the hooks would run twice). If the old name is the only one your setup can reach, `/plugin marketplace add https://raw.githubusercontent.com/meirka8/volute/main/.claude-plugin/legacy-volute/marketplace.json` adds the deprecated catalog.
 
 The default scope is user, so the hooks run in every Claude Code session you start, in every project and worktree: terminal, the desktop app's Code tab and IDE extensions, but, per Claude Code's documentation, not cloud sessions. Whether a session is recorded depends on where it was started (see [What you will see](#what-you-will-see)). Start a new session after installing.
 
-The `volute` marketplace pins the plugin to the CVC release tag that its catalog entry names (for example `v0.7.1`), so you receive plugin changes with each CVC release. The plugin's files come only from the release tag. The catalog entry that names that tag is read from `main`, and CI requires it to name this repository, this path and the tag of the current version, with no other fields.
+The `kronkel` marketplace pins the plugin to the CVC release tag that its catalog entry names (for example `v0.7.1`), so you receive plugin changes with each CVC release. The plugin's files come only from the release tag. The catalog entry that names that tag is read from `main`, and CI requires it to name this repository, this path and the tag of the current version, with no other fields.
 
-To update, run `/plugin marketplace update volute`. Per Claude Code's documentation, Claude Code does not auto-update third-party (non-Anthropic) marketplaces by default, so run that command, or turn on auto-update for the marketplace yourself.
+To update, run `/plugin marketplace update kronkel`. Per Claude Code's documentation, Claude Code does not auto-update third-party (non-Anthropic) marketplaces by default, so run that command, or turn on auto-update for the marketplace yourself.
 
 ## In each repository
 
@@ -117,8 +119,8 @@ Installing both is supported. Per Claude Code's documentation, Claude Code runs 
 ## Uninstall
 
 ```text
-/plugin disable cvc@volute
-/plugin uninstall cvc@volute
+/plugin disable cvc@kronkel
+/plugin uninstall cvc@kronkel
 ```
 
 The first stops the hooks and keeps the plugin installed; the second removes it. Neither withdraws the capture acknowledgement or removes what was already captured, and the `cvc privacy` controls still apply to it.

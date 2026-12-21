@@ -7,10 +7,10 @@ if [ "$1" == "--local" ]; then
 fi
 
 echo "🧹 Cleaning up global cvc-mcp installation..."
-npm uninstall -g @volute_cvc/cvc-mcp || true
-# @volute_cvc/cvc ships the same three commands; npm refuses to install this
+npm uninstall -g @kronkel/cvc-mcp || true
+# @kronkel/cvc ships the same three commands; npm refuses to install this
 # package over them (EEXIST) while that one is installed globally.
-npm uninstall -g @volute_cvc/cvc || true
+npm uninstall -g @kronkel/cvc || true
 
 if [ "$LOCAL_INSTALL" = true ]; then
     echo "📦 Packing local npm package..."
@@ -21,7 +21,7 @@ if [ "$LOCAL_INSTALL" = true ]; then
     npm install -g "./$TARBALL"
 else
     echo "🚀 Installing from NPM registry..."
-    npm install -g @volute_cvc/cvc-mcp
+    npm install -g @kronkel/cvc-mcp
 fi
 
 echo "✅ Installed successfully!"

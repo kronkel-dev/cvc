@@ -1094,7 +1094,7 @@ fn hook_mode_refuses_visibly_in_a_cvc_repository_that_has_not_acknowledged_captu
         assert_visible_failure(&output, "consent-required", "capture not acknowledged");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            "consent-required: Claude Code transcript capture is passive collection and needs the repository-local capture acknowledgement; run `cvc privacy acknowledge-capture` first (or stop the hooks: `/plugin disable cvc@volute` for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)\n"
+            "consent-required: Claude Code transcript capture is passive collection and needs the repository-local capture acknowledgement; run `cvc privacy acknowledge-capture` first (or stop the hooks: `/plugin disable cvc@kronkel` (`cvc@volute` if you installed it from the old marketplace) for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)\n"
         );
     }
     assert_eq!(fixture.interaction_count(), 0);
@@ -1121,7 +1121,7 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// What capture refuses with in a repository whose acknowledgement on record
 /// was given for another checkout or user (or by an older cvc).
-const ACKNOWLEDGED_ELSEWHERE: &str = "consent-required: Claude Code transcript capture is passive collection and needs the repository-local capture acknowledgement; capture was acknowledged for another checkout or user, or by an older cvc; run `cvc privacy acknowledge-capture` here (or stop the hooks: `/plugin disable cvc@volute` for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)";
+const ACKNOWLEDGED_ELSEWHERE: &str = "consent-required: Claude Code transcript capture is passive collection and needs the repository-local capture acknowledgement; capture was acknowledged for another checkout or user, or by an older cvc; run `cvc privacy acknowledge-capture` here (or stop the hooks: `/plugin disable cvc@kronkel` (`cvc@volute` if you installed it from the old marketplace) for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)";
 
 /// A repository copied with its `.git` (an archive, `cp -a`, a backup
 /// restore) carries the privacy state of the original, acknowledgement

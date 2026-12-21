@@ -38,7 +38,7 @@ import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-export const EXTENSION = 'volute.cvc';
+export const EXTENSION = 'kronkel.cvc';
 export const EXPECTED_TARGETS = Object.freeze(['linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64']);
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BACKOFF_SECONDS = Object.freeze([30, 60, 120]);

@@ -203,38 +203,53 @@ fn the_check_script_probes_with_the_payload_hook_mode_is_tested_with() {
 }
 
 /// The consent message tells a user how to stop the plugin's hooks with
-/// `/plugin disable cvc@volute`: the plugin's name from its manifest and the
-/// marketplace's name, as Claude Code writes a plugin's id. The marketplace
-/// installs the plugin from this repository's release tag, which is the
-/// crate's version, so the tag cannot drift from the release.
+/// `/plugin disable cvc@kronkel`: the plugin's name from its manifest and the
+/// marketplace's name, as Claude Code writes a plugin's id. The `volute`
+/// marketplace, kept for one release under its old name, offers the same plugin
+/// as `cvc@volute`. Both marketplaces install the plugin from this repository's
+/// release tag, which is the crate's version, so the tag cannot drift from the
+/// release.
 #[test]
-fn the_plugin_is_cvc_at_volute_and_is_installed_from_the_release_tag() {
+fn the_plugin_is_cvc_at_kronkel_and_is_installed_from_the_release_tag() {
     let manifest = read_json(".claude-plugin/plugin.json");
-    let marketplace: Value = {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(".claude-plugin")
-            .join("marketplace.json");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        serde_json::from_str(&text).unwrap()
-    };
     assert_eq!(manifest["name"], "cvc");
-    assert_eq!(marketplace["name"], "volute");
-    let plugins = marketplace["plugins"]
-        .as_array()
-        .expect("the marketplace lists plugins");
-    assert_eq!(plugins.len(), 1, "one plugin");
-    let entry = &plugins[0];
-    assert_eq!(entry["name"], "cvc");
-    let source = &entry["source"];
-    assert_eq!(source["source"], "git-subdir", "{source}");
-    assert_eq!(source["path"], "plugins/claude-code", "{source}");
-    assert_eq!(
-        source["ref"],
-        format!("v{}", env!("CARGO_PKG_VERSION")),
-        "{source}"
+    let catalog = |path: &[&str], name: &str| {
+        let mut file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        for part in path {
+            file = file.join(part);
+        }
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
+        let marketplace: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(marketplace["name"], name);
+        marketplace
+    };
+    let kronkel = catalog(&[".claude-plugin", "marketplace.json"], "kronkel");
+    let volute = catalog(
+        &[".claude-plugin", "legacy-volute", "marketplace.json"],
+        "volute",
     );
+    let description = volute["description"].as_str().expect("a description");
+    assert!(
+        description.contains("Deprecated") && description.contains("cvc@kronkel"),
+        "{description}"
+    );
+    for marketplace in [&kronkel, &volute] {
+        let plugins = marketplace["plugins"]
+            .as_array()
+            .expect("the marketplace lists plugins");
+        assert_eq!(plugins.len(), 1, "one plugin");
+        let entry = &plugins[0];
+        assert_eq!(entry["name"], "cvc");
+        let source = &entry["source"];
+        assert_eq!(source["source"], "git-subdir", "{source}");
+        assert_eq!(source["path"], "plugins/claude-code", "{source}");
+        assert_eq!(
+            source["ref"],
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            "{source}"
+        );
+    }
 }
 
 /// What `/plugin` shows of the hooks must not promise more than hook mode does:

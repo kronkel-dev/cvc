@@ -96,7 +96,7 @@ pub const GROK_HOOK_ENV: [&str; 2] = ["GROK_HOOK_EVENT", "GROK_HOOK_NAME"];
 /// about a payload or a record that is not Claude Code's.
 const CURSOR_AGENT_ENV: [&str; 2] = ["CURSOR_AGENT", "GROK_AGENT"];
 /// What follows a `consent-required` message for Claude Code.
-pub const STOP_HINT: &str = "(or stop the hooks: `/plugin disable cvc@volute` for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)";
+pub const STOP_HINT: &str = "(or stop the hooks: `/plugin disable cvc@kronkel` (`cvc@volute` if you installed it from the old marketplace) for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)";
 /// How long a hook run may take, from the process's start: below the hooks'
 /// own timeout ([`settings::HOOK_TIMEOUT_SECS`]).
 const HOOK_BUDGET: Duration = Duration::from_secs(20);
