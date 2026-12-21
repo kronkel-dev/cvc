@@ -1,6 +1,6 @@
 # Cursor fixtures
 
-Synthetic records for the planned Cursor adapter (public issues 198, 199, 200 and 201). No test reads them yet: they arrived with the hook-behaviour spike (#199), ahead of the parser, so that the parser is written against shapes that were observed rather than guessed.
+Synthetic records for the Cursor adapter (public issues 198, 199, 200 and 201). They arrived with the hook-behaviour spike (#199), ahead of the parser, so that the parser is written against shapes that were observed rather than guessed. `cvc-core/tests/test_cursor_planner.rs` reads them: it spools each scenario's hook events per conversation, as the hook does, and plans each conversation with its transcript. Each conversation's plan is pinned by a golden, `<scenario>.<role>.plan.json` (or `<scenario>.plan.json` for a scenario of one conversation); `CVC_UPDATE_GOLDENS=1` rewrites them, and a rewritten golden is reviewed like code.
 
 On 2026-11-30 Cursor was renamed Grok Build. The desktop app (3.35.11 here) keeps Cursor's `hooks.json`, `~/.cursor` and the `cursor` command. The terminal agent is now the `grok` CLI (2.0.25 here, which also installs `agent` and `cursor-agent`). It has hooks of its own, and it also runs a project's `.cursor/hooks.json`. Both are kept here, because both write Cursor's transcript layout and Cursor's hook payloads.
 

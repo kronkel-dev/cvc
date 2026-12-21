@@ -2,6 +2,7 @@ pub mod antigravity;
 pub mod changeset;
 pub mod claude_code;
 pub mod codex;
+pub mod cursor;
 pub mod db;
 pub mod git;
 pub mod harness;
