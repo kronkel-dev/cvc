@@ -278,7 +278,7 @@ fn an_empty_repository_says_so_with_one_hint_and_never_takes_over_the_screen() {
     for line in [
         "To record Claude Code sessions, run these in Claude Code:",
         "  /plugin marketplace add meirka8/volute",
-        "  /plugin install cvc@volute",
+        "  /plugin install cvc@kronkel",
         "or, for this checkout only, run in a shell: cvc harness install claude-code",
     ] {
         assert!(output.contains(line), "{line:?} in {output}");

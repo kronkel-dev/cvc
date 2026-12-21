@@ -2,7 +2,7 @@
 /** Dependency-free check of the Claude Code plugin and its marketplace.
  *
  * "Claude Code plugin" here means the plugin that ships in plugins/claude-code
- * and is installed with `/plugin install cvc@volute`; it is unrelated to the VS
+ * and is installed with `/plugin install cvc@kronkel`; it is unrelated to the VS
  * Code extension in cvc-plugin/. The script validates the three files Claude
  * Code reads (.claude-plugin/marketplace.json, the plugin's
  * .claude-plugin/plugin.json, and its hooks/hooks.json) against the contract
@@ -28,7 +28,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
-const MARKETPLACE_NAME = 'volute';
+const MARKETPLACE_NAME = 'kronkel';
 const PLUGIN_NAME = 'cvc';
 const MARKETPLACE_FILE = '.claude-plugin/marketplace.json';
 const CARGO_FILE = 'cvc-cli/Cargo.toml';
@@ -138,7 +138,7 @@ function validate(root) {
 
     if (checkName(MARKETPLACE_FILE, '`name`', marketplace.name)) {
       if (RESERVED_NAMES.has(marketplace.name) || marketplace.name.startsWith('claudeai-')) fail(MARKETPLACE_FILE, `\`name\` ${show(marketplace.name)} is reserved by Claude Code.`);
-      // The documented install command is `cvc@volute`, so renaming breaks users.
+      // The documented install command is `cvc@kronkel`, so renaming breaks users.
       if (marketplace.name !== MARKETPLACE_NAME) fail(MARKETPLACE_FILE, `\`name\` must be ${show(MARKETPLACE_NAME)} because the documented install id is ${PLUGIN_NAME}@${MARKETPLACE_NAME}; received ${show(marketplace.name)}.`);
     }
 
@@ -534,7 +534,7 @@ exit 0
     return {
       cargo: '[package]\nname = "cvc-cli"\nversion = "1.2.3"\nlicense = "Apache-2.0"\n\n[dependencies]\nserde = { version = "1", features = [] }\n',
       marketplace: {
-        name: 'volute',
+        name: 'kronkel',
         description: 'Claude Code plugins from the fixture project.',
         owner: { name: 'Volute', url: 'https://example.test/volute' },
         plugins: [{ name: 'cvc', source: { source: 'git-subdir', url: REPOSITORY_URL, path: PLUGIN_PATH, ref: 'v1.2.3' }, ...structuredClone(display) }],
@@ -572,8 +572,8 @@ exit 0
     ['marketplace not JSON', t => { t.marketplace = '{ nope'; }, /marketplace\.json: is not valid JSON/],
     ['reserved marketplace name', t => { t.marketplace.name = 'github'; }, /reserved by Claude Code/],
     ['reserved marketplace prefix', t => { t.marketplace.name = 'claudeai-tools'; }, /reserved by Claude Code/],
-    ['marketplace name syntax', t => { t.marketplace.name = '-volute'; }, /may contain only letters/],
-    ['marketplace renamed', t => { t.marketplace.name = 'volute-tools'; }, /must be "volute"/],
+    ['marketplace name syntax', t => { t.marketplace.name = '-kronkel'; }, /may contain only letters/],
+    ['marketplace renamed', t => { t.marketplace.name = 'kronkel-tools'; }, /must be "kronkel"/],
     ['marketplace description missing', t => { delete t.marketplace.description; }, /marketplace\.json: `description` must be a non-empty string/],
     ['marketplace description blank', t => { t.marketplace.description = '  '; }, /marketplace\.json: `description` must be a non-empty string/],
     ['owner missing', t => { delete t.marketplace.owner; }, /`owner` must be an object/],
@@ -732,7 +732,7 @@ if (args.length === 1 && args[0] === '--self-test') {
     console.error(`Claude Code plugin check failed with ${problems.length} problem${problems.length === 1 ? '' : 's'}.`);
     process.exit(1);
   }
-  console.log('Claude Code plugin check passed: marketplace "volute", plugin "cvc", and hooks match the documented contract.');
+  console.log('Claude Code plugin check passed: marketplace "kronkel", plugin "cvc", and hooks match the documented contract.');
 } else {
   throw new Error(usage);
 }

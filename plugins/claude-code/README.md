@@ -2,12 +2,12 @@
 
 A Claude Code plugin that captures your Claude Code sessions into [CVC](https://github.com/meirka8/volute/blob/main/README.md) (Cognitive Version Control). Claude Code's lifecycle hooks call the `cvc` CLI, which reads the transcript Claude Code already writes and records each response as a thought, private by default, in the repository's local cache. Capture does not depend on the model, and the plugin adds hooks only. It is not the VS Code extension in [`cvc-plugin/`](https://github.com/meirka8/volute/tree/main/cvc-plugin).
 
-Claude Code is Anthropic's product. CVC is an independent open-source project: this plugin and the `volute` marketplace are not made, reviewed, or endorsed by Anthropic and are not listed in Anthropic's plugin directory.
+Claude Code is Anthropic's product. CVC is an independent open-source project: this plugin and the `kronkel` marketplace are not made, reviewed, or endorsed by Anthropic and are not listed in Anthropic's plugin directory.
 
 ## Requirements
 
 - The `cvc` CLI, 0.7.1 or later, in an absolute directory on the `PATH` Claude Code sees. The installers and the npm launcher put `cvc` in `~/.cvc/bin`. The desktop app and IDE-launched sessions inherit their environment from how they were started, which can differ from your terminal's. The plugin's hooks look for `cvc` only in absolute directories on that `PATH`. Relative entries (empty, `.`, `bin`, a literal `~`) are skipped, so a project cannot supply `cvc` through them. Absolute directories on your `PATH` are trusted, including ones your tools add for a project, such as direnv, an activated virtualenv or `node_modules/.bin`. A quoted entry such as `export PATH="~/.cvc/bin:$PATH"` leaves a literal `~` in `PATH`, which is not absolute and is skipped, so write the entry as `$HOME/.cvc/bin`, which the shell expands to an absolute path. See [Install a release](https://github.com/meirka8/volute/blob/main/README.md#install-a-release).
-- If you installed CVC with npm (`@volute_cvc/cvc`, or `@volute_cvc/cvc-mcp`), the `cvc` in npm's global bin directory is a Node launcher, not the CVC binary. Each time it runs, it checks `~/.cvc/bin/cvc --version`. If that build is older than the package, it downloads the matching release, verifies it, caches it under `~/.cvc/mcp-cache/` and publishes it to `~/.cvc/bin` (never downgrading). Then it runs the binary. For this plugin, put `~/.cvc/bin` on Claude Code's `PATH` ahead of npm's global bin directory, and run `cvc --version` once after each npm install or upgrade. Otherwise every hook event starts the Node launcher first, which adds latency in every project, and the first event after an install or upgrade may download a release (network access and writes under `~/.cvc`) within the hook's 30 second budget.
+- If you installed CVC with npm (`@kronkel/cvc`, or `@kronkel/cvc-mcp`), the `cvc` in npm's global bin directory is a Node launcher, not the CVC binary. Each time it runs, it checks `~/.cvc/bin/cvc --version`. If that build is older than the package, it downloads the matching release, verifies it, caches it under `~/.cvc/mcp-cache/` and publishes it to `~/.cvc/bin` (never downgrading). Then it runs the binary. For this plugin, put `~/.cvc/bin` on Claude Code's `PATH` ahead of npm's global bin directory, and run `cvc --version` once after each npm install or upgrade. Otherwise every hook event starts the Node launcher first, which adds latency in every project, and the first event after an install or upgrade may download a release (network access and writes under `~/.cvc`) within the hook's 30 second budget.
 - In each repository you want captured: `cvc init` and `cvc privacy acknowledge-capture` (below).
 
 ## Install
@@ -16,16 +16,18 @@ Inside Claude Code:
 
 ```text
 /plugin marketplace add meirka8/volute
-/plugin install cvc@volute
+/plugin install cvc@kronkel
 ```
 
-Or from a shell: `claude plugin marketplace add meirka8/volute`, then `claude plugin install cvc@volute`.
+Or from a shell: `claude plugin marketplace add meirka8/volute`, then `claude plugin install cvc@kronkel`.
+
+Before v0.8.0 the marketplace was named `volute`: if you installed `cvc@volute`, run `/plugin marketplace remove volute` first (this uninstalls its plugins), then `/plugin marketplace add meirka8/volute` (it now registers as `kronkel`) and `/plugin install cvc@kronkel`.
 
 The default scope is user, so the hooks run in every Claude Code session you start, in every project and worktree: terminal, the desktop app's Code tab and IDE extensions, but, per Claude Code's documentation, not cloud sessions. Whether a session is recorded depends on where it was started (see [What you will see](#what-you-will-see)). Start a new session after installing.
 
-The `volute` marketplace pins the plugin to the CVC release tag that its catalog entry names (for example `v0.7.1`), so you receive plugin changes with each CVC release. The plugin's files come only from the release tag. The catalog entry that names that tag is read from `main`, and CI requires it to name this repository, this path and the tag of the current version, with no other fields.
+The `kronkel` marketplace pins the plugin to the CVC release tag that its catalog entry names (for example `v0.7.1`), so you receive plugin changes with each CVC release. The plugin's files come only from the release tag. The catalog entry that names that tag is read from `main`, and CI requires it to name this repository, this path and the tag of the current version, with no other fields.
 
-To update, run `/plugin marketplace update volute`. Per Claude Code's documentation, Claude Code does not auto-update third-party (non-Anthropic) marketplaces by default, so run that command, or turn on auto-update for the marketplace yourself.
+To update, run `/plugin marketplace update kronkel`. Per Claude Code's documentation, Claude Code does not auto-update third-party (non-Anthropic) marketplaces by default, so run that command, or turn on auto-update for the marketplace yourself.
 
 ## In each repository
 
@@ -46,7 +48,7 @@ A session is recorded in the repository it was started in: the repository that c
 | --- | --- |
 | A project outside a CVC-initialized repository (not a Git repository, `cvc init` never run, a bare repository, a directory that no longer exists, or a repository owned by another user, which Git itself refuses) | Nothing. The hook exits 0 and prints nothing. |
 | A parent folder or another project, even if the session later works inside an initialized repository | Nothing is recorded, and nothing is printed. The repository the session visits receives nothing. |
-| An initialized repository without the capture acknowledgement, which is per checkout and user (a copied or moved repository asks again) | `consent-required: …` in the session, without blocking it. Nothing is recorded. The message ends by saying how to stop the hooks: `/plugin disable cvc@volute` for this plugin, `cvc harness uninstall claude-code` for a checkout's per-checkout hooks. |
+| An initialized repository without the capture acknowledgement, which is per checkout and user (a copied or moved repository asks again) | `consent-required: …` in the session, without blocking it. Nothing is recorded. The message ends by saying how to stop the hooks: `/plugin disable cvc@kronkel` for this plugin, `cvc harness uninstall claude-code` for a checkout's per-checkout hooks. |
 | An initialized repository with the acknowledgement | The whole session is recorded there, including work in other directories. Nothing is printed on success. A commit made there from a Claude Code session prints `CVC: Linked N thought(s) to commit <sha>.` (N can be 0), whether or not that session is being recorded there. |
 | Another repository that a recorded session works in | Nothing is recorded there. Its content goes to the repository the session was started in. |
 | A `.git` entry that Git cannot open (for example a dangling gitfile) | An error that names the path, without blocking the session. |
@@ -67,7 +69,7 @@ At the start of a session (startup and resume) a small check script, [`scripts/c
 CVC: the cvc command is not on the PATH Claude Code runs hooks with, so the cvc plugin cannot capture this session. Install CVC (https://github.com/meirka8/volute#install-a-release) or add its directory (by default ~/.cvc/bin) to that PATH, then start a new session.
 ```
 
-That one message is not the only sign. While `cvc` is missing from that `PATH`, every `PostToolUse`, `Stop` and `SessionEnd` event also shows a non-blocking hook error, in every project: `cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)`. Fix the `PATH`, or disable the plugin with `/plugin disable cvc@volute`.
+That one message is not the only sign. While `cvc` is missing from that `PATH`, every `PostToolUse`, `Stop` and `SessionEnd` event also shows a non-blocking hook error, in every project: `cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)`. Fix the `PATH`, or disable the plugin with `/plugin disable cvc@kronkel`.
 
 If the only `cvc` on the `PATH` is in a relative entry, which the plugin does not use:
 
@@ -117,8 +119,8 @@ Installing both is supported. Per Claude Code's documentation, Claude Code runs 
 ## Uninstall
 
 ```text
-/plugin disable cvc@volute
-/plugin uninstall cvc@volute
+/plugin disable cvc@kronkel
+/plugin uninstall cvc@kronkel
 ```
 
 The first stops the hooks and keeps the plugin installed; the second removes it. Neither withdraws the capture acknowledgement or removes what was already captured, and the `cvc privacy` controls still apply to it.
@@ -128,7 +130,7 @@ The first stops the hooks and keeps the plugin installed; the second removes it.
 - **Nothing captured, although the repository is initialized and the capture acknowledged.** Was the session started in a parent folder, or in another project? A session is recorded in the repository it was started in, and one started outside an initialized repository is not recorded, even when it later works inside one. Start Claude Code in the repository, or in one of its worktrees.
 - **A long or resumed session is missing.** A very large transcript takes several hook events on first ingestion, because each run stops before the hook's 30 second timeout. Run `cvc harness status claude-code`: a session that a hook run left unread to its end is listed with the command that records the rest, `cvc ingest claude-code --transcript <file>`. See Limits.
 - **Nothing captured and nothing said.** Run `cvc init` in the repository: without it the hooks stay silent. A repository owned by another user is silent too, because Git refuses it. For a session started from the desktop app or an IDE, check that the environment it inherited has `cvc` on its `PATH`. `cvc conversations` shows what was recorded.
-- **`cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)` on every event.** `cvc` is not in an absolute directory on the `PATH` Claude Code runs hooks with. Fix that `PATH`, or run `/plugin disable cvc@volute`.
+- **`cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)` on every event.** `cvc` is not in an absolute directory on the `PATH` Claude Code runs hooks with. Fix that `PATH`, or run `/plugin disable cvc@kronkel`.
 - **The session-start message says the only `cvc` is in a relative `PATH` entry.** Your `PATH` reaches `cvc` only through an entry such as `.` or `bin`, or through a quoted `~/.cvc/bin`, which leaves a literal `~` in `PATH` (write it as `$HOME/.cvc/bin` instead, which the shell expands to an absolute path). The plugin skips relative entries, so a project cannot supply `cvc` through them. Put `cvc` in an absolute directory on that `PATH` (by default `~/.cvc/bin`), then start a new session.
 - **The session-start message says the `cvc` found on the `PATH` could not be run.** The `cvc` the hooks found exists but does not start with the `PATH` Claude Code runs hooks with. A typical case is an npm-installed `cvc`, which is a Node launcher, when `node` is not on that `PATH`. Run `cvc --version` with the same `PATH` Claude Code sees (an IDE or desktop-app session can differ from your terminal), fix what fails, and start a new session. Putting `~/.cvc/bin` ahead of npm's global bin directory on that `PATH` avoids the launcher once the binary has been published there (see Requirements).
 - **A `.git` error that names a path.** Git cannot open that `.git` entry, for example a gitfile whose worktree is gone. Fix or remove the entry.

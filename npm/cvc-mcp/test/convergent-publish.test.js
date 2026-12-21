@@ -25,8 +25,8 @@ const scriptFile = path.join(packageRoot, 'scripts', 'publish-convergent.mjs');
 let loaded;
 const load = () => (loaded ??= import(pathToFileURL(scriptFile).href));
 
-const MCP = '@volute_cvc/cvc-mcp';
-const CLI = '@volute_cvc/cvc';
+const MCP = '@kronkel/cvc-mcp';
+const CLI = '@kronkel/cvc';
 const VERSION = '0.7.1';
 
 const jsonError = (code, summary) => JSON.stringify({ error: { code, summary, detail: 'detail' } }, null, 2);
@@ -43,7 +43,7 @@ test('npm view: only an explicit E404 means not published', async () => {
   const { classifyView, UNPUBLISHED } = await load();
   // The two real shapes: the name exists but not this version, and the name does not exist.
   assert.equal(classifyView(failure(jsonError('E404', 'No match found for version 9.9.9')), MCP, '9.9.9'), UNPUBLISHED);
-  assert.equal(classifyView(failure(jsonError('E404', 'Not Found - GET https://registry.npmjs.org/@volute_cvc%2fcvc - Not found')), CLI, VERSION), UNPUBLISHED);
+  assert.equal(classifyView(failure(jsonError('E404', 'Not Found - GET https://registry.npmjs.org/@kronkel%2fcvc - Not found')), CLI, VERSION), UNPUBLISHED);
 });
 
 test('npm view: every other outcome is an error, never "not published"', async () => {
@@ -91,6 +91,8 @@ test('the real npm lookup tells a missing version from every registry failure', 
   const replies = {
     listed: [(res, name) => json(res, packument(name, ['0.0.0', VERSION])), PUBLISHED],
     'other-version-only': [(res, name) => json(res, packument(name, ['0.0.0'])), UNPUBLISHED],
+    // The bootstrap placeholders of a never-released name: 0.0.0 and npm's own 0.0.0-stage stub.
+    placeholders: [(res, name) => json(res, packument(name, ['0.0.0-stage', '0.0.0'])), UNPUBLISHED],
     'no-such-name': [res => json(res, { error: 'Not found' }, 404), UNPUBLISHED],
     'http-401': [res => json(res, { error: 'Unauthorized' }, 401), /E401/],
     'http-403': [res => json(res, { error: 'Forbidden' }, 403), /E403/],
@@ -115,7 +117,7 @@ test('the real npm lookup tells a missing version from every registry failure', 
   process.env.npm_config_cache = cache;
   try {
     const outcomes = await Promise.all(Object.entries(replies).map(async ([key, [, expected]]) => {
-      const name = `@volute_cvc/${key}`;
+      const name = `@kronkel/${key}`;
       const verdict = await npmView(name, VERSION, registry).catch(error => error);
       return { key, expected, verdict };
     }));
@@ -129,7 +131,7 @@ test('the real npm lookup tells a missing version from every registry failure', 
     }
     // Nothing listening at all.
     await new Promise(resolve => server.close(resolve));
-    await assert.rejects(npmView(`@volute_cvc/refused`, VERSION, registry), /not read as "not published"/);
+    await assert.rejects(npmView(`@kronkel/refused`, VERSION, registry), /not read as "not published"/);
   } finally {
     server.close();
     fs.rmSync(cache, { recursive: true, force: true });
@@ -223,7 +225,7 @@ test('a rerun of a fully published release publishes nothing', async () => {
 test('"Re-run failed jobs" completes a release whose second name failed', async () => {
   // First run: cvc-mcp goes out, cvc is rejected.
   const w = world({ publishStatus: name => (name === CLI ? 1 : 0) });
-  await assert.rejects(w.run(), /npm publish @volute_cvc\/cvc@0\.7\.1 failed with exit 1, and the registry does not list the version/);
+  await assert.rejects(w.run(), /npm publish @kronkel\/cvc@0\.7\.1 failed with exit 1, and the registry does not list the version/);
   assert.deepEqual([...w.registry], [`${MCP}@${VERSION}`]);
   // Rerun after the cause is fixed: the published name is left alone, the missing one is published.
   const rerun = world({ registry: [...w.registry] });
@@ -256,7 +258,7 @@ test('an upload that failed client-side but reached the registry counts as publi
   const outcome = await w.run();
   assert.deepEqual(outcome.results, [{ name: MCP, action: 'publish-despite-error' }, { name: CLI, action: 'publish' }]);
   assert.equal(w.warns.length, 1);
-  assert.match(w.warns[0], /failed with exit 1, but the registry lists @volute_cvc\/cvc-mcp@0\.7\.1 now/);
+  assert.match(w.warns[0], /failed with exit 1, but the registry lists @kronkel\/cvc-mcp@0\.7\.1 now/);
   assert.deepEqual(w.published(), [`${MCP}@${VERSION}`, `${CLI}@${VERSION}`]);
 });
 
@@ -278,8 +280,8 @@ test('decide-only reports the decisions and never publishes', async () => {
 
 test('what is looked up is what is staged: a mismatched staged manifest is refused', async () => {
   const cases = [
-    { label: 'wrong version on the first name', staged: name => ({ name, version: '0.0.0' }), pattern: /staged @volute_cvc\/cvc-mcp carries @volute_cvc\/cvc-mcp@0\.0\.0, expected @volute_cvc\/cvc-mcp@0\.7\.1/, views: 0 },
-    { label: 'wrong name on the second name', staged: (name, version) => ({ name: name === CLI ? MCP : name, version }), pattern: /staged @volute_cvc\/cvc carries @volute_cvc\/cvc-mcp@0\.7\.1, expected @volute_cvc\/cvc@0\.7\.1/, views: 1 },
+    { label: 'wrong version on the first name', staged: name => ({ name, version: '0.0.0' }), pattern: /staged @kronkel\/cvc-mcp carries @kronkel\/cvc-mcp@0\.0\.0, expected @kronkel\/cvc-mcp@0\.7\.1/, views: 0 },
+    { label: 'wrong name on the second name', staged: (name, version) => ({ name: name === CLI ? MCP : name, version }), pattern: /staged @kronkel\/cvc carries @kronkel\/cvc-mcp@0\.7\.1, expected @kronkel\/cvc@0\.7\.1/, views: 1 },
   ];
   for (const { label, staged, pattern, views } of cases) {
     const w = world({ stagedManifest: staged });
@@ -330,5 +332,5 @@ test('release and CI pin the same npm, and CI takes the names from the staging s
   assert.ok(pin(release));
   assert.equal(pin(ci), pin(release), 'npm pin in lockstep');
   assert.match(ci, /stage-package\.mjs --list/);
-  assert.doesNotMatch(ci, /@volute_cvc\//, 'CI loops over the listed names instead of hard-coding them');
+  assert.doesNotMatch(ci, /@kronkel\//, 'CI loops over the listed names instead of hard-coding them');
 });

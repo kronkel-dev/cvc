@@ -1,8 +1,8 @@
-# @volute_cvc/cvc-mcp
+# @kronkel/cvc-mcp
 
 Launcher for [Kronkel CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
 
-> **Using the `cvc` command line?** Install [`@volute_cvc/cvc`](https://www.npmjs.com/package/@volute_cvc/cvc) instead: `npm install --global @volute_cvc/cvc`. It is this same launcher published under a name for the CLI. This package, `@volute_cvc/cvc-mcp`, is still published with every release, so MCP client configurations that run `cvc-mcp` or `npx @volute_cvc/cvc-mcp` keep working unchanged.
+> **Using the `cvc` command line?** Install [`@kronkel/cvc`](https://www.npmjs.com/package/@kronkel/cvc) instead: `npm install --global @kronkel/cvc`. It is this same launcher published under a name for the CLI. This package, `@kronkel/cvc-mcp`, is published with every release. MCP client configurations that run `npx @volute_cvc/cvc-mcp` stay on 0.7.2 and should switch to `npx @kronkel/cvc-mcp`.
 
 This package downloads the released CVC binaries for your platform and runs them. It provides three commands:
 
@@ -12,21 +12,30 @@ This package downloads the released CVC binaries for your platform and runs them
 
 It checks `~/.cvc/bin` first. Unless that already holds this release or a newer one, it fetches the archive matching this package's version from the project's GitHub release, verifies it against the release `SHA256SUMS.txt`, and keeps the verified binaries in a versioned cache under `~/.cvc/mcp-cache/`. It then installs them into `~/.cvc/bin`, the directory the installer scripts use, and runs them from there. Binaries that are already in `~/.cvc/bin` are run as they are: the launcher verifies only what it downloads. The checksum is an integrity check from the same origin as the archive, not an independent signature.
 
+## Moving from `@volute_cvc/cvc-mcp`
+
+Up to v0.7.2 this launcher was published as `@volute_cvc/cvc-mcp` (and `@volute_cvc/cvc`). From v0.8.0 it is published only under the `@kronkel` scope, and the old names receive no further releases. Uninstall the old package and install the new one; the `cvc`, `cvc-mcp` and `cvc-lsp` commands are the same. MCP client configurations that ran `npx @volute_cvc/cvc-mcp` need the new package name in their `args`.
+
+```bash
+npm uninstall --global @volute_cvc/cvc-mcp @volute_cvc/cvc
+npm install --global @kronkel/cvc-mcp
+```
+
 ## Install
 
 Run the MCP server without installing:
 
 ```bash
-npx @volute_cvc/cvc-mcp
+npx @kronkel/cvc-mcp
 ```
 
 Or install all three commands on your `PATH`:
 
 ```bash
-npm install --global @volute_cvc/cvc-mcp
+npm install --global @kronkel/cvc-mcp
 ```
 
-`@volute_cvc/cvc` provides the same three commands, so install one of the two globally, not both: npm stops the second install with an `EEXIST` error.
+`@kronkel/cvc` provides the same three commands, so install one of the two globally, not both: npm stops the second install with an `EEXIST` error.
 
 Supported platforms: Linux x86-64, macOS x86-64, macOS ARM64, and Windows x86-64. Linux ARM64 is not published, and the launcher rejects an unsupported platform before downloading.
 
@@ -69,7 +78,7 @@ Then start a new Claude Code session and run `cvc conversations`. See the [CLI R
 Upgrade the package:
 
 ```bash
-npm install --global @volute_cvc/cvc-mcp@latest
+npm install --global @kronkel/cvc-mcp@latest
 ```
 
 The package has no post-install step, so the new release reaches `~/.cvc/bin` only when the launcher next runs. Restart your MCP client, whose configuration runs the npm-installed `cvc-mcp`, or run the npm-installed `cvc` once: `"$(npm prefix -g)/bin/cvc" --version` on Linux and macOS, or `& "$(npm prefix -g)\cvc.cmd" --version` in PowerShell. Either one downloads and verifies the new release and publishes it to `~/.cvc/bin`, and hooks that point at `~/.cvc/bin/cvc` pick it up from their next run. Plain `cvc --version` is not enough if `~/.cvc/bin` comes first on your `PATH`, which is what the PATH setup offered by `install.sh` does: that runs the installed binary, which publishes nothing. Restarting the client also replaces its running `cvc-mcp` server, because a client keeps the old process until it restarts.

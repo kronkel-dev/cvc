@@ -306,7 +306,7 @@ jobs:
     # for an OIDC token (audience marketplace.visualstudio.com) and exchanges it at
     # the Marketplace for a credential that lasts 15 minutes, so the job holds no
     # Marketplace secret. id-token: write is what allows the request. The policy on
-    # publisher volute trusts this repository, this workflow file (release.yml) and
+    # publisher kronkel trusts this repository, this workflow file (release.yml) and
     # this environment (vscode-marketplace): renaming any of them breaks publishing.
     permissions:
       contents: read
@@ -368,8 +368,8 @@ jobs:
       # files cannot share a variable, so bump both together.
       - name: Install npm 12.0.2 for trusted publishing
         run: npm install --global npm@12.0.2
-      # The launcher goes out under two names, @volute_cvc/cvc-mcp and then
-      # @volute_cvc/cvc, so one npm-publish approval covers both. The script
+      # The launcher goes out under two names, @kronkel/cvc-mcp and then
+      # @kronkel/cvc, so one npm-publish approval covers both. The script
       # takes the names from npm/cvc-mcp/scripts/stage-package.mjs, which also
       # builds the second package from the single source directory (same files,
       # its own name, description and README). CI dry-runs both through the same

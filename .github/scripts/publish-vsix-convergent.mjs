@@ -38,7 +38,7 @@ import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-export const EXTENSION = 'volute.cvc';
+export const EXTENSION = 'kronkel.cvc';
 export const EXPECTED_TARGETS = Object.freeze(['linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64']);
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BACKOFF_SECONDS = Object.freeze([30, 60, 120]);
@@ -114,10 +114,20 @@ function vsce(args, { capture }) {
   return result;
 }
 
+/**
+ * Reads `vsce show --json`. For an extension the gallery has never listed, vsce 4.1.0 prints exactly
+ * `undefined` (JSON.stringify of nothing) and exits 0, so a first publish sees an empty listing.
+ * Every other failure, a non-zero exit, empty or unparsable output, or metadata without versions, throws.
+ */
+export function parseShowOutput(stdout, status, version) {
+  if (status !== 0) throw new Error(`vsce show ${EXTENSION} failed with status ${status}`);
+  if (stdout.trim() === 'undefined') return new Set();
+  return liveTargets(JSON.parse(stdout), version);
+}
+
 function fetchLive(version) {
   const result = vsce(['show', EXTENSION, '--json'], { capture: true });
-  if (result.status !== 0) throw new Error(`vsce show ${EXTENSION} failed with status ${result.status}`);
-  return liveTargets(JSON.parse(result.stdout), version);
+  return parseShowOutput(result.stdout ?? '', result.status, version);
 }
 
 /** The vsce arguments that publish one VSIX: authenticate with OIDC, pass no token. */
@@ -265,6 +275,22 @@ async function selfTest() {
   assert(missing.length === 2 && missing.includes('darwin-arm64') && missing.includes('win32-x64'), 'missing targets computed');
   threw = false; try { liveTargets({}, '0.7.0'); } catch { threw = true; }
   assert(threw, 'metadata without versions is rejected');
+
+  // First publish: vsce 4.1.0 prints `undefined` and exits 0 for an extension the gallery has never
+  // listed (`vsce show kronkel.cvc --json`, checked against the real gallery); that is an empty listing.
+  assert(parseShowOutput('undefined\n', 0, '0.7.0').size === 0, 'first publish: an unknown extension is an empty listing');
+  assert(parseShowOutput(JSON.stringify(metadata), 0, '0.7.0').size === 2, 'a known extension is read as before');
+  for (const [what, stdout, status] of [
+    ['a non-zero exit', 'undefined\n', 1],
+    ['an empty reply', '', 0],
+    ['other text', 'Extension not found\n', 0],
+    ['truncated JSON', '{"versions": [', 0],
+    ['an object without versions', '{}', 0],
+    ['null', 'null', 0],
+  ]) {
+    threw = false; try { parseShowOutput(stdout, status, '0.7.0'); } catch { threw = true; }
+    assert(threw, `${what} still aborts`);
+  }
 
   // File discovery and validation, separate from convergence.
   const rejects = (fileNames, pattern, what) => {
