@@ -673,11 +673,13 @@ fn run<A: HarnessAdapter>(
         ),
     };
     let mut reports = Vec::new();
+    let mut ingested = Vec::new();
     for mut member in members {
         match ingest_target(adapter, &run, &mut budget, &mut member) {
             Ok(target) => {
                 commit_bearing.extend(target.commit_bearing);
                 reports.push(target.report);
+                ingested.push(member);
             }
             Err(error) => {
                 failure = Some(error);
@@ -743,9 +745,13 @@ fn run<A: HarnessAdapter>(
         (carried.backlog, carried.rescue_pending)
     };
 
+    // What the adapter keeps of the record is tidied last, so that a
+    // failure there costs no link.
+    let settled = adapter.settle(&located, &ingested, store, run.options.finality);
     if let Some(error) = failure {
         return Err(error);
     }
+    settled.map_err(EngineError::Adapter)?;
     let (linked, not_replayed) = match rescued {
         Some(outcome) => outcome?,
         None => (FamilyLinks::default(), 0),
@@ -1125,6 +1131,7 @@ fn ingest_batch<A: HarnessAdapter>(
                 worktree_root: run.worktree_root,
                 rescan,
                 limit,
+                deadline: run.options.deadline,
             },
         )
         .map_err(EngineError::Adapter)?;

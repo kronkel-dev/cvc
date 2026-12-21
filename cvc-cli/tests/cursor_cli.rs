@@ -257,6 +257,61 @@ fn a_session_through_the_hooks_is_recorded_once_and_its_commit_linked() {
     fixture.cvc_ok(&["ingest", "cursor", "--scan"]);
     fixture.cvc_ok(&["ingest", "cursor", "--scan", "--rescan"]);
     assert_eq!(thoughts(&fixture), before);
+    // Everything of the session is recorded, so its spool is gone. The
+    // subagent's own events, which this build does not record yet (#200),
+    // are the only ones left, and the status counts them.
+    let spool = spool_bytes(&fixture);
+    assert!(
+        !spool.contains(&format!("\"conversation\":\"{PARENT}\"")),
+        "{spool}"
+    );
+    assert_eq!(spool_files(&fixture).len(), 1);
+    let status = fixture.cvc_ok(&["harness", "status", "cursor"]);
+    assert!(
+        status.contains("1 Cursor spool(s), 1 of them subagents'"),
+        "{status}"
+    );
+}
+
+fn spool_files(fixture: &Fixture) -> Vec<PathBuf> {
+    fs::read_dir(fixture.repo.join(".git/cvc/spool/cursor"))
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+/// `cvc delete-local` takes with it what the session's spool still holds
+/// of recorded turns, and the whole spool once the conversation holds
+/// nothing more.
+#[test]
+fn delete_local_purges_the_spooled_text_of_what_it_deletes() {
+    let fixture = acknowledged();
+    let all = runs(&fixture, "v2.0.25/headless-shell.hooks.jsonl", "");
+    // The turn, up to its stop: recorded by the detached ingest.
+    for (payload, env) in &all[..4] {
+        let output = hook(&fixture, payload, env);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+    wait_for(&fixture, 1);
+    // A spool written after the record (as a crash between a commit and its
+    // compaction would leave), holding the recorded turn's text again.
+    let recorded = spool_files(&fixture);
+    let id: String = rusqlite::Connection::open(fixture.index_db_path())
+        .unwrap()
+        .query_row(
+            "SELECT id FROM interactions WHERE capture_source='cursor'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (payload, env) = &all[1];
+    hook(&fixture, payload, env);
+    assert!(spool_bytes(&fixture).contains("Print the current branch"));
+    fixture.cvc_ok(&["delete-local", &id]);
+    assert!(
+        !spool_bytes(&fixture).contains("Print the current branch"),
+        "{recorded:?}"
+    );
+    assert!(spool_files(&fixture).is_empty());
 }
 
 /// Where nothing may be recorded, the hook still prints `{}` and never
@@ -395,4 +450,15 @@ fn a_worktree_inside_cursors_directory_gets_nothing() {
     assert!(!inside.join(".grok").exists());
     let elsewhere = linked_worktree(&fixture, "elsewhere");
     assert!(elsewhere.join(".grok/hooks/cvc.json").is_file());
+    // An uninstall leaves the product's own worktree alone too, even where
+    // it holds CVC's exact file.
+    fs::create_dir_all(inside.join(".grok/hooks")).unwrap();
+    fs::copy(
+        elsewhere.join(".grok/hooks/cvc.json"),
+        inside.join(".grok/hooks/cvc.json"),
+    )
+    .unwrap();
+    fixture.cvc_ok(&["harness", "uninstall", "cursor"]);
+    assert!(!elsewhere.join(".grok").exists());
+    assert!(inside.join(".grok/hooks/cvc.json").is_file());
 }

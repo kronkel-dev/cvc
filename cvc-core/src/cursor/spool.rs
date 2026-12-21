@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read as _, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The spool line format this version writes and reads.
 pub const SPOOL_VERSION: u32 = 1;
@@ -105,6 +105,9 @@ pub struct Window {
     /// The subagents whose copies the conversation's transcript directory
     /// keeps (`subagents/<id>`): its own record of having started them.
     pub confirmed: Vec<String>,
+    /// The session had an event in the last few minutes, so it may still be
+    /// running: a final run leaves its open turn open.
+    pub live: bool,
 }
 
 impl Window {
@@ -152,6 +155,7 @@ impl Window {
             withheld: Vec::new(),
             transcript_unread: false,
             confirmed: Vec::new(),
+            live: false,
         })
     }
 }
@@ -196,9 +200,75 @@ fn other(message: &str) -> io::Error {
 
 /// Takes the spool's lock, or fails when another process holds it for the
 /// whole wait.
-fn lock(cvc_dir: &Path, conversation: &str) -> io::Result<FamilyLock> {
-    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, LOCK_WAIT)?
-        .ok_or_else(|| other("another cvc process held the Cursor spool's lock for 5 seconds"))
+fn lock(cvc_dir: &Path, conversation: &str, deadline: Option<Instant>) -> io::Result<FamilyLock> {
+    // Never past the run's deadline.
+    let wait = deadline.map_or(LOCK_WAIT, |deadline| {
+        LOCK_WAIT.min(deadline.saturating_duration_since(Instant::now()))
+    });
+    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, wait)?
+        .ok_or_else(|| other("another cvc process held the Cursor spool's lock"))
+}
+
+/// The compaction files a killed compaction of `spool` left beside it
+/// (`<digest>.tmp-<pid>`). Only removed under the spool's lock, when no
+/// compaction of it can be running.
+fn stale_temporaries(spool: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (spool.parent(), spool.file_stem().and_then(|s| s.to_str()))
+    else {
+        return Vec::new();
+    };
+    let prefix = format!("{stem}.tmp-");
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(&prefix))
+                })
+                .map(|entry| entry.path())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Deletes the spool of `conversation`, and what a killed compaction left
+/// beside it, under the spool's lock: for a conversation deleted whole.
+pub fn remove(cvc_dir: &Path, conversation: &str) -> io::Result<()> {
+    let spool = path(cvc_dir, conversation);
+    let _lock = lock(cvc_dir, conversation, None)?;
+    for temporary in stale_temporaries(&spool) {
+        let _ = fs::remove_file(temporary);
+    }
+    match fs::remove_file(&spool) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// What the spools of `cvc_dir` hold: how many spools, their bytes, and how
+/// many compaction files a killed compaction left.
+pub fn usage(cvc_dir: &Path) -> (usize, u64, usize) {
+    let Ok(entries) = fs::read_dir(dir(cvc_dir)) else {
+        return (0, 0, 0);
+    };
+    let (mut spools, mut bytes, mut temporaries) = (0, 0, 0);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.ends_with(".jsonl") {
+            spools += 1;
+            bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+        } else if name.contains(".tmp-") {
+            temporaries += 1;
+        }
+    }
+    (spools, bytes, temporaries)
 }
 
 /// The spools' directory, created (owner-only) when missing, and refused
@@ -270,7 +340,7 @@ fn open_spool(path: &Path, create: bool) -> io::Result<Option<fs::File>> {
 pub fn append(cvc_dir: &Path, line: &SpoolLine) -> io::Result<()> {
     let conversation = line.event.conversation.as_str();
     let text = render(line);
-    let _lock = lock(cvc_dir, conversation)?;
+    let _lock = lock(cvc_dir, conversation, None)?;
     ensure_dir(cvc_dir)?;
     let mut file = open_spool(&path(cvc_dir, conversation), true)?.expect("created");
     if file.metadata()?.len() + text.len() as u64 > MAX_SPOOL_BYTES {
@@ -339,9 +409,19 @@ pub struct Opened {
 /// conversation's committed cursor, compacting it first: what lies before
 /// `from` is recorded, so it is removed, and a spool left with nothing is
 /// deleted.
-pub fn open_for_read(cvc_dir: &Path, conversation: &str, from: &JsonlCursor) -> io::Result<Opened> {
+pub fn open_for_read(
+    cvc_dir: &Path,
+    conversation: &str,
+    from: &JsonlCursor,
+    deadline: Option<Instant>,
+) -> io::Result<Opened> {
     let spool = path(cvc_dir, conversation);
-    let _lock = lock(cvc_dir, conversation)?;
+    let _lock = lock(cvc_dir, conversation, deadline)?;
+    // A compaction of this spool can run only under this lock: any file one
+    // left is stale.
+    for temporary in stale_temporaries(&spool) {
+        let _ = fs::remove_file(temporary);
+    }
     let Some(mut file) = open_spool(&spool, false)? else {
         return Ok(Opened {
             file: None,

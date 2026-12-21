@@ -386,6 +386,7 @@ fn small_batches_record_every_response() {
                 &ReadContext {
                     worktree_root: &fixture.root,
                     rescan: false,
+                    deadline: None,
                     limit: ReadLimit {
                         bytes: Some(limit),
                         units: None,

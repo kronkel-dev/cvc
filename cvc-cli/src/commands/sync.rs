@@ -625,9 +625,20 @@ fn refuse_unshare_that_cannot_happen(
     }
 }
 pub async fn delete_local(id: &str) -> Result<()> {
-    let (_, store) = open(&env::current_dir()?)?;
+    let (repo, store) = open(&env::current_dir()?)?;
     let id: InteractionId = id.parse().context("invalid interaction id")?;
+    let conversation = store
+        .get_interaction(&id)?
+        .map(|interaction| interaction.conversation_id);
     store.tombstone_local(&id, TombstoneReasonCode::UserRequested, None)?;
+    // Cursor keeps hook events in a spool until they are recorded: what it
+    // still holds of recorded turns goes too, and all of it once the
+    // conversation holds nothing more.
+    if let Some(conversation) = conversation {
+        let layout = cvc_core::repository::RepositoryLayout::from_repository(repo)?;
+        cvc_core::cursor::adapter::purge_after_delete(&store, &layout, &conversation)
+            .context("the thought is suppressed, but Cursor's spool could not be purged")?;
+    }
     println!("Local CVC projection suppressed. This does not erase remote Git objects or history.");
     Ok(())
 }

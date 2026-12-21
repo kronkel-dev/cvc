@@ -245,13 +245,20 @@ impl HookCaller for Adapter {
             return CallerVerdict::Foreign(Some(HarnessId::Cursor));
         }
         // The `grok` CLI runs Claude Code's settings and plugin hooks with its
-        // own payload, and sets its runner's variables for every hook.
+        // own payload, and sets its runner's variables for every hook. Those
+        // variables count only for a payload without Claude Code's own shape:
+        // a Claude Code session started from inside a grok hook is Claude
+        // Code's.
+        let grok_runner = GROK_HOOK_ENV
+            .iter()
+            .any(|name| env.var_os(name).is_some_and(|value| !value.is_empty()));
+        let claude_shape = ["session_id", "transcript_path"]
+            .iter()
+            .all(|key| payload.contains_key(*key));
         if GROK_PAYLOAD_KEYS
             .iter()
             .any(|key| payload.contains_key(*key))
-            || GROK_HOOK_ENV
-                .iter()
-                .any(|name| env.var_os(name).is_some_and(|value| !value.is_empty()))
+            || (grok_runner && !claude_shape)
         {
             return CallerVerdict::Foreign(Some(HarnessId::Cursor));
         }
@@ -264,6 +271,7 @@ impl HookCaller for Adapter {
         let cursor_env = env
             .var_os(CURSOR_VERSION_ENV)
             .is_some_and(|value| !value.is_empty())
+            || grok_runner
             || CURSOR_AGENT_ENV
                 .iter()
                 .any(|name| env.var_os(name).is_some_and(|value| value == "1"));
@@ -1046,10 +1054,21 @@ mod tests {
             );
         }
         let claude = payload(r#"{"session_id":"s","transcript_path":"/t"}"#);
+        let shapeless = payload(r#"{"hook_event_name":"Stop"}"#);
         for name in GROK_HOOK_ENV {
+            // Grok's runner with a payload that is not Claude Code's: grok's.
+            assert_eq!(
+                adapter.classify(&shapeless, &env(&[(name, "stop")])),
+                CallerVerdict::Foreign(Some(HarnessId::Cursor)),
+                "{name}"
+            );
+            // A Claude Code session started from inside a grok hook: its
+            // own, the variables only silencing errors.
             assert_eq!(
                 adapter.classify(&claude, &env(&[(name, "stop")])),
-                CallerVerdict::Foreign(Some(HarnessId::Cursor)),
+                CallerVerdict::Ours {
+                    foreign_env: Some(HarnessId::Cursor)
+                },
                 "{name}"
             );
         }
@@ -1333,6 +1352,7 @@ mod tests {
                         worktree_root: temp.path(),
                         rescan: false,
                         limit: crate::harness::adapter::ReadLimit { bytes, units: None },
+                        deadline: None,
                     },
                 )
                 .unwrap()

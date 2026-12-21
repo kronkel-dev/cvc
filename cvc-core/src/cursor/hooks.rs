@@ -123,6 +123,10 @@ pub struct HooksFile {
     pub kind: Kind,
     pub dir: PathBuf,
     pub path: PathBuf,
+    /// Every directory on the way to the file that cvc may create, outermost
+    /// first (`.grok`, then `.grok/hooks`): each must be a real directory,
+    /// never a link, or nothing yet.
+    pub components: Vec<PathBuf>,
 }
 
 /// The project file of `kind` in the checkout at `root`.
@@ -135,6 +139,7 @@ pub fn checkout_file(root: &Path, kind: Kind) -> HooksFile {
             .expect("a relative path with a parent")
             .to_path_buf(),
         path,
+        components: kind.dirs().iter().map(|dir| root.join(dir)).collect(),
     }
 }
 
@@ -146,11 +151,13 @@ pub fn user_file(kind: Kind, cursor_dir: &Path, grok_hooks: &Path) -> HooksFile 
             kind,
             dir: cursor_dir.to_path_buf(),
             path: cursor_dir.join("hooks.json"),
+            components: vec![cursor_dir.to_path_buf()],
         },
         Kind::Cli => HooksFile {
             kind,
             dir: grok_hooks.to_path_buf(),
             path: grok_hooks.join("cvc.json"),
+            components: vec![grok_hooks.to_path_buf()],
         },
     }
 }
@@ -384,17 +391,26 @@ fn add_cvc(
     }
 }
 
-/// Whether `dir` may hold a hooks file: a real directory, or nothing yet.
-fn check_dir(dir: &Path) -> Result<bool> {
-    match fs::symlink_metadata(dir) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            bail!("refusing to write through symlinked {}", dir.display())
+/// Whether `file`'s directory exists, checking every directory component
+/// on the way to it for links: each must be a real directory, or nothing
+/// yet (and then neither is anything below it). A link or anything else
+/// there is refused, so that nothing cvc reads, writes or removes there
+/// lies outside the checkout.
+fn check_dirs(file: &HooksFile) -> Result<bool> {
+    for dir in &file.components {
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!("refusing to use symlinked {}", dir.display())
+            }
+            Ok(metadata) if !metadata.is_dir() => bail!("{} is not a directory", dir.display()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to inspect {}", dir.display()))
+            }
         }
-        Ok(metadata) if !metadata.is_dir() => bail!("{} is not a directory", dir.display()),
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", dir.display())),
     }
+    Ok(true)
 }
 
 fn read_hooks(path: &Path) -> Result<Json> {
@@ -429,14 +445,14 @@ pub fn install(file: &HooksFile, command: &str, known: &[String]) -> Result<Acti
     if !known.iter().any(|k| k == command) {
         known.push(command.to_owned());
     }
-    let dir_exists = check_dir(&file.dir)?;
+    let dir_exists = check_dirs(file)?;
     let mut hooks = read_hooks(&file.path)?;
     let action = add_cvc(file.kind, &mut hooks, command, &known, &file.path)?;
     if action != Action::AlreadyPresent {
         if !dir_exists {
             fs::create_dir_all(&file.dir)
                 .with_context(|| format!("failed to create {}", file.dir.display()))?;
-            check_dir(&file.dir)?;
+            check_dirs(file)?;
         }
         write_hooks(file, &hooks)?;
     }
@@ -447,7 +463,7 @@ pub fn install(file: &HooksFile, command: &str, known: &[String]) -> Result<Acti
 /// of the person's hooks is deleted. Returns whether CVC's hooks were there
 /// and whether the file was deleted.
 pub fn uninstall(file: &HooksFile, known: &[String]) -> Result<(bool, bool)> {
-    if !check_dir(&file.dir)? {
+    if !check_dirs(file)? {
         return Ok((false, false));
     }
     let mut hooks = read_hooks(&file.path)?;
@@ -467,14 +483,24 @@ pub fn uninstall(file: &HooksFile, known: &[String]) -> Result<(bool, bool)> {
 /// Removes, from the checkout at `root`, the directories CVC creates for
 /// `kind`'s file that are left empty.
 pub fn remove_empty_dirs(root: &Path, kind: Kind) {
-    for dir in kind.dirs().iter().rev() {
-        let _ = fs::remove_dir(root.join(dir));
+    // Only through real directories, checking every component for links.
+    let dirs: Vec<PathBuf> = kind.dirs().iter().map(|dir| root.join(dir)).collect();
+    let real = dirs
+        .iter()
+        .take_while(|dir| {
+            fs::symlink_metadata(dir)
+                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        })
+        .count();
+    for dir in dirs[..real].iter().rev() {
+        let _ = fs::remove_dir(dir);
     }
 }
 
 /// Whether `file` holds CVC's hooks.
 pub fn installed(file: &HooksFile, known: &[String]) -> bool {
-    read_hooks(&file.path).is_ok_and(|hooks| holds_cvc(file.kind, &hooks, known))
+    check_dirs(file).unwrap_or(false)
+        && read_hooks(&file.path).is_ok_and(|hooks| holds_cvc(file.kind, &hooks, known))
 }
 
 /// Whether Git tracks `kind`'s project file in the checkout at `root`.
@@ -538,7 +564,7 @@ pub fn create_in_worktree(layout: &RepositoryLayout, kind: Kind, command: &str) 
     let root = layout.worktree_root()?;
     let file = checkout_file(root, kind);
     let path = kind.relative_path();
-    check_dir(&file.dir)?;
+    check_dirs(&file)?;
     match fs::symlink_metadata(&file.path) {
         Ok(_) => return Err(CreateRefused::Exists(path).into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -559,7 +585,7 @@ pub fn create_in_worktree(layout: &RepositoryLayout, kind: Kind, command: &str) 
     add_cvc(kind, &mut hooks, command, &[command.to_owned()], &file.path)?;
     fs::create_dir_all(&file.dir)
         .with_context(|| format!("failed to create {}", file.dir.display()))?;
-    check_dir(&file.dir)?;
+    check_dirs(&file)?;
     let mut rendered = serde_json::to_string_pretty(&hooks)?;
     rendered.push('\n');
     crate::claude_code::settings::create_file(&file.dir, &file.path, rendered.as_bytes()).map_err(
@@ -604,7 +630,7 @@ pub enum Recheck {
 /// a commit could carry it. A file Git tracks is the branch's.
 pub fn recheck_after_checkout(root: &Path, kind: Kind, known: &[String]) -> Result<Recheck> {
     let file = checkout_file(root, kind);
-    if !check_dir(&file.dir)? {
+    if !check_dirs(&file)? {
         return Ok(Recheck::Nothing);
     }
     match fs::symlink_metadata(&file.path) {
@@ -829,6 +855,48 @@ mod tests {
             );
             assert!(!checkout_file(&root, kind).path.exists());
         }
+    }
+
+    /// A committed `.grok` (or `.cursor`) that is a link, here to a directory
+    /// holding CVC's exact file (the user's own `~/.grok`, say): every
+    /// directory component is checked for links, so neither the branch-switch
+    /// recheck nor an uninstall touches what lies behind it.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_component_on_the_way_is_never_followed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        git2::Repository::init(temp.path().join("repo")).unwrap();
+        let root = fs::canonicalize(temp.path().join("repo")).unwrap();
+        let elsewhere = temp.path().join("user-grok");
+        fs::create_dir_all(elsewhere.join("hooks")).unwrap();
+        let theirs = serde_json::to_string_pretty(&cli_file(&command())).unwrap();
+        fs::write(elsewhere.join("hooks/cvc.json"), &theirs).unwrap();
+        let cursor_elsewhere = temp.path().join("user-cursor");
+        fs::create_dir_all(&cursor_elsewhere).unwrap();
+        let desktop =
+            json!({"version": 1, "hooks": {"stop": [{"command": command(), "timeout": 30}]}})
+                .to_string();
+        fs::write(cursor_elsewhere.join("hooks.json"), &desktop).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join(".grok")).unwrap();
+        std::os::unix::fs::symlink(&cursor_elsewhere, root.join(".cursor")).unwrap();
+        // Git would not ignore the files: the recheck would act on them.
+        for kind in Kind::ALL {
+            let file = checkout_file(&root, kind);
+            assert!(recheck_after_checkout(&root, kind, &known()).is_err());
+            assert!(uninstall(&file, &known()).is_err());
+            assert!(install(&file, &command(), &known()).is_err());
+            assert!(!installed(&file, &known()));
+            remove_empty_dirs(&root, kind);
+        }
+        assert_eq!(
+            fs::read_to_string(elsewhere.join("hooks/cvc.json")).unwrap(),
+            theirs
+        );
+        assert_eq!(
+            fs::read_to_string(cursor_elsewhere.join("hooks.json")).unwrap(),
+            desktop
+        );
+        assert!(root.join(".grok").is_symlink());
     }
 
     #[cfg(unix)]

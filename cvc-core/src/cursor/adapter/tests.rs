@@ -204,12 +204,12 @@ fn the_spool_keeps_only_what_is_not_recorded() {
     }
     let path = spool::path(cvc, "c1");
     let first =
-        spool::open_for_read(cvc, "c1", &JsonlCursor::start(path.to_string_lossy())).unwrap();
+        spool::open_for_read(cvc, "c1", &JsonlCursor::start(path.to_string_lossy()), None).unwrap();
     assert_eq!(first.replaced, None);
     let len = first.len;
     let one_line = spool::render(&line("c1", 0)).len() as u64;
     let recorded = first.trusted.at(one_line);
-    let second = spool::open_for_read(cvc, "c1", &recorded).unwrap();
+    let second = spool::open_for_read(cvc, "c1", &recorded, None).unwrap();
     assert_eq!(second.replaced, Some(EpochReason::Recreated));
     assert_eq!(second.trusted.byte_offset, 0);
     assert_eq!(second.len, len - one_line);
@@ -218,11 +218,11 @@ fn the_spool_keeps_only_what_is_not_recorded() {
     assert_eq!(window.lines.len(), 2);
     // The old cursor no longer fits: the next read starts the new epoch's
     // spool from its start, which holds only what was not recorded.
-    let again = spool::open_for_read(cvc, "c1", &recorded).unwrap();
+    let again = spool::open_for_read(cvc, "c1", &recorded, None).unwrap();
     assert_eq!(again.trusted.byte_offset, 0);
     assert_eq!(again.replaced, Some(EpochReason::Recreated));
     let done = again.trusted.at(again.len);
-    let empty = spool::open_for_read(cvc, "c1", &done).unwrap();
+    let empty = spool::open_for_read(cvc, "c1", &done, None).unwrap();
     assert!(empty.file.is_none());
     assert!(!path.exists());
     assert_eq!(empty.trusted.byte_offset, 0);
@@ -256,4 +256,69 @@ fn a_spool_is_its_owners_only_and_never_a_link() {
     std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
     assert!(spool::append(cvc, &line("c3", 0)).is_err());
     assert_eq!(fs::read(&elsewhere).unwrap(), b"");
+}
+
+/// A file an interrupted compaction left beside a spool is counted, and the
+/// next read of that spool, under its lock, removes it.
+#[test]
+fn a_killed_compactions_file_is_swept_under_the_lock() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path();
+    spool::append(cvc, &line("c1", 0)).unwrap();
+    let path = spool::path(cvc, "c1");
+    let stale = path.with_extension("tmp-999999");
+    fs::write(&stale, "recorded text").unwrap();
+    assert_eq!(spool::usage(cvc).2, 1);
+    spool::open_for_read(cvc, "c1", &JsonlCursor::start(path.to_string_lossy()), None).unwrap();
+    assert!(!stale.exists());
+    assert_eq!(
+        spool::usage(cvc),
+        (1, fs::metadata(&path).unwrap().len(), 0)
+    );
+    spool::remove(cvc, "c1").unwrap();
+    assert_eq!(spool::usage(cvc), (0, 0, 0));
+}
+
+/// With too little time left to read the session's transcript, a read
+/// plans nothing and leaves the window for a later run.
+#[test]
+fn a_read_short_of_time_leaves_the_window_for_later() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().to_path_buf();
+    spool::append(&cvc, &line("c1", 0)).unwrap();
+    let transcript = temp.path().join("t.jsonl");
+    fs::write(&transcript, "").unwrap();
+    let mut source = Source {
+        cvc_dir: cvc.clone(),
+        conversation: "c1".to_owned(),
+        transcript: Some(TrustedTranscript {
+            path: transcript,
+            conversation: "c1".to_owned(),
+            owner: Owner::Conversation,
+        }),
+        parsed: None,
+    };
+    let from = JsonlCursor::start(spool::path(&cvc, "c1").to_string_lossy());
+    let read = |source: &mut Source, deadline| {
+        Adapter
+            .read(
+                source,
+                &from,
+                &ReadContext {
+                    worktree_root: temp.path(),
+                    rescan: false,
+                    limit: crate::harness::adapter::ReadLimit::WHOLE,
+                    deadline,
+                },
+            )
+            .unwrap()
+    };
+    let short = read(&mut source, Some(Instant::now()));
+    assert!(short.limited);
+    assert!(short.window.lines.is_empty());
+    assert!(source.parsed.is_none());
+    let whole = read(&mut source, None);
+    assert_eq!(whole.window.lines.len(), 1);
+    // Read once a run: an unreadable transcript is remembered as such.
+    assert!(source.parsed.is_some());
 }

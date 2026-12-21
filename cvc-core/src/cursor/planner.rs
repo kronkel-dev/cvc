@@ -225,6 +225,8 @@ struct Planning<'a> {
     title_task: Option<String>,
     first_prompt: Option<String>,
     redactor: Redactor,
+    /// The window holds the session's end: it is over, however recent.
+    ended: bool,
 }
 
 impl<'a> Planning<'a> {
@@ -244,6 +246,7 @@ impl<'a> Planning<'a> {
             title_task: None,
             first_prompt: None,
             redactor: learned(window),
+            ended: false,
         }
     }
 
@@ -271,8 +274,12 @@ impl<'a> Planning<'a> {
         }
     }
 
+    /// A final run closes every turn still open, unless the session may
+    /// still be running ([`Window::live`]): a turn without its stop is left
+    /// open then, and its own stop, or a run once the session has gone
+    /// quiet, closes it.
     fn close_all_if_final(&mut self) {
-        if self.input.finality == Finality::Final {
+        if self.input.finality == Finality::Final && (!self.window.live || self.ended) {
             for generation in &mut self.generations {
                 generation.closed = true;
             }
@@ -356,6 +363,7 @@ impl<'a> Planning<'a> {
                 return;
             }
             Kind::SessionEnd => {
+                self.ended = true;
                 if let Some(open) = self.open() {
                     open.closed = true;
                 }
@@ -533,7 +541,7 @@ impl<'a> Planning<'a> {
         // A compaction no turn took yet stays for the next window, unless
         // the run is final.
         if let Some((offset, _)) = self.compaction.take() {
-            if self.input.finality == Finality::Final {
+            if self.input.finality == Finality::Final && (!self.window.live || self.ended) {
                 self.drift.skip("compaction");
             } else {
                 rest = Some(rest.map_or(offset, |rest| rest.min(offset)));
