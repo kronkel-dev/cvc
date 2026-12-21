@@ -44,7 +44,7 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a run may take. The hook starts it detached and neither
 /// product waits for it, so this is CVC's own bound.
@@ -58,6 +58,12 @@ pub const STOP_HINT: &str = "(or stop the hooks: `cvc harness uninstall cursor`)
 const MAX_READ_BYTES: u64 = 512 * 1024 * 1024;
 /// The most of a transcript read beside a spool.
 const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+/// The time a run keeps for reading a transcript: with less left before its
+/// deadline, the read leaves the window for a later run.
+const TRANSCRIPT_RESERVE: Duration = Duration::from_secs(1);
+/// How recent a session's last event must be for it to count as still
+/// running: an operator's run then leaves its open turn open.
+pub const LIVE_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The key the payload of a detached ingest carries: the hook kept the
 /// event already, and the run only ingests.
 const INGEST_KEY: &str = "cvc_ingest";
@@ -113,6 +119,9 @@ pub struct Source {
     /// The agent's own id.
     conversation: String,
     transcript: Option<TrustedTranscript>,
+    /// The transcript as this run parsed it: `Some(None)` when it could not
+    /// be read.
+    parsed: Option<Option<Transcript>>,
 }
 
 impl Source {
@@ -172,6 +181,7 @@ fn located(
             transcript: transcript.filter(|transcript| {
                 transcript.conversation == agent && transcript.owner == Owner::Conversation
             }),
+            parsed: None,
         },
         title_seed: None,
     })
@@ -546,22 +556,12 @@ impl RecordSource for Adapter {
         Ok(())
     }
 
-    /// The root and its recorded subagents. Once the root is ingested, its
-    /// spool is compacted against the cursor just committed, so that what
-    /// was recorded does not stay in the spool when no later event reads it
-    /// (a session's last turn).
+    /// The root and its recorded subagents.
     fn family(
         &self,
         root: &Located<Source>,
         store: &crate::db::CvcStore,
     ) -> Result<crate::harness::adapter::FamilyRead<Source>, CursorIngestError> {
-        if let Some(Ok(committed)) = store
-            .harness_cursor(HarnessId::Cursor, &root.conversation_id)?
-            .as_ref()
-            .map(<JsonlCursor as crate::harness::cursor::CursorCodec>::decode_stored)
-        {
-            spool::open_for_read(&root.source.cvc_dir, &root.source.conversation, &committed)?;
-        }
         Ok(crate::harness::adapter::FamilyRead {
             family: crate::harness::family::Family::from_relations(
                 store,
@@ -571,6 +571,23 @@ impl RecordSource for Adapter {
             members: Vec::new(),
             unread: false,
         })
+    }
+
+    /// Every spool the run read is compacted against the cursor its batches
+    /// committed: what is recorded leaves the spool now, rather than when a
+    /// later event (which may never come) reads it, and a spool left with
+    /// nothing is deleted.
+    fn settle(
+        &self,
+        root: &Located<Source>,
+        members: &[Located<Source>],
+        store: &crate::db::CvcStore,
+        _finality: Finality,
+    ) -> Result<(), CursorIngestError> {
+        for located in std::iter::once(root).chain(members) {
+            compact_recorded(store, &located.source.cvc_dir, &located.conversation_id)?;
+        }
+        Ok(())
     }
 
     fn initial_cursor(&self, located: &Located<Source>) -> JsonlCursor {
@@ -583,7 +600,12 @@ impl RecordSource for Adapter {
         from: &JsonlCursor,
         context: &ReadContext<'_>,
     ) -> Result<Read<Window, JsonlCursor>, CursorIngestError> {
-        let opened = spool::open_for_read(&source.cvc_dir, &source.conversation, from)?;
+        let opened = spool::open_for_read(
+            &source.cvc_dir,
+            &source.conversation,
+            from,
+            context.deadline,
+        )?;
         let trusted = opened.trusted;
         let start = if context.rescan {
             0
@@ -604,11 +626,47 @@ impl RecordSource for Adapter {
         let mut window = Window::parse(&bytes, start, &window_from)?;
         window.withheld = redact::environment_values();
         if !window.lines.is_empty() {
-            match source.transcript.as_ref().map(read_transcript) {
-                Some(Ok(transcript)) => window.transcript = Some(transcript),
-                Some(Err(_)) => window.transcript_unread = true,
+            if source.transcript.is_some() && source.parsed.is_none() {
+                // Too little time left to read the transcript: nothing is
+                // planned without it, and a later run reads it all.
+                let short = context.deadline.is_some_and(|deadline| {
+                    deadline.saturating_duration_since(Instant::now()) < TRANSCRIPT_RESERVE
+                });
+                if short {
+                    let mut empty = Window::parse(&[], trusted.byte_offset, &trusted)?;
+                    empty.withheld = window.withheld;
+                    return Ok(Read {
+                        window: empty,
+                        trusted,
+                        replaced: opened.replaced,
+                        record_len: Some(opened.len),
+                        limited: true,
+                        window_bytes: Some(0),
+                        own_history_start: None,
+                    });
+                }
+                // Read and parsed once a run, whatever its batches.
+                source.parsed = Some(
+                    source
+                        .transcript
+                        .as_ref()
+                        .and_then(|transcript| read_transcript(transcript).ok()),
+                );
+            }
+            match &source.parsed {
+                Some(Some(transcript)) => window.transcript = Some(transcript.clone()),
+                Some(None) => window.transcript_unread = true,
                 None => {}
             }
+            // A session with an event in the last few minutes may still be
+            // running: an operator's final run leaves its open turn open.
+            let now = chrono::Utc::now().timestamp_millis();
+            window.live = window.lines.iter().any(|line| match &line.entry {
+                spool::Entry::Event(event) => {
+                    now.saturating_sub(event.received_ms) < LIVE_WINDOW.as_millis() as i64
+                }
+                spool::Entry::Malformed => false,
+            });
         }
         let window_bytes = bytes.len() as u64;
         Ok(Read {
@@ -621,6 +679,49 @@ impl RecordSource for Adapter {
             own_history_start: None,
         })
     }
+}
+
+/// Removes from the spool of `conversation_id` what its committed cursor
+/// says is recorded, deleting a spool left with nothing.
+fn compact_recorded(
+    store: &crate::db::CvcStore,
+    cvc_dir: &Path,
+    conversation_id: &str,
+) -> Result<(), CursorIngestError> {
+    let agent = agent_id(conversation_id);
+    if !is_safe_identifier(agent) {
+        return Ok(());
+    }
+    if let Some(Ok(committed)) = store
+        .harness_cursor(HarnessId::Cursor, conversation_id)?
+        .as_ref()
+        .map(<JsonlCursor as crate::harness::cursor::CursorCodec>::decode_stored)
+    {
+        spool::open_for_read(cvc_dir, agent, &committed, None)?;
+    }
+    Ok(())
+}
+
+/// After `cvc delete-local` of an interaction of `conversation_id`: what the
+/// conversation's spool still holds of recorded turns is removed, and the
+/// whole spool when the conversation holds no interaction any more.
+pub fn purge_after_delete(
+    store: &crate::db::CvcStore,
+    layout: &RepositoryLayout,
+    conversation_id: &str,
+) -> Result<(), CursorIngestError> {
+    let agent = agent_id(conversation_id);
+    if HarnessId::from_conversation_id(conversation_id) != Some(HarnessId::Cursor)
+        || !is_safe_identifier(agent)
+    {
+        return Ok(());
+    }
+    let cvc_dir = layout.cvc_dir();
+    if store.conversation_interaction_count(conversation_id)? == 0 {
+        spool::remove(&cvc_dir, agent)?;
+        return Ok(());
+    }
+    compact_recorded(store, &cvc_dir, conversation_id)
 }
 
 /// The transcript at `transcript`, read whole (bounded) and parsed. It only
@@ -933,7 +1034,12 @@ impl Installer for Adapter {
             anyhow::bail!("Cursor's hooks are installed for the project or for the user");
         }
         let known = known_commands(Some(context.layout), None);
-        let roots = crate::codex::hooks::checkout_roots(context.layout)?;
+        let roots = project_roots(context.layout)?;
+        if roots.is_empty() {
+            anyhow::bail!(
+                "no checkout of this repository is outside Cursor's and grok's own directories"
+            );
+        }
         let mut notes = Vec::new();
         let mut removed = 0;
         let mut deleted_file = false;
@@ -1044,13 +1150,21 @@ impl Installer for Adapter {
         {
             status.installed.push(InstallScope::User);
         }
-        let waiting = spool::conversations(&context.layout.cvc_dir())
-            .iter()
-            .filter(|spooled| !spooled.subagent)
-            .count();
-        if waiting > 0 {
+        let cvc_dir = context.layout.cvc_dir();
+        let (spools, bytes, stale) = spool::usage(&cvc_dir);
+        if spools > 0 {
+            let subagents = spool::conversations(&cvc_dir)
+                .iter()
+                .filter(|spooled| spooled.subagent)
+                .count();
             status.notes.push(format!(
-                "{waiting} Cursor session(s) have hook events waiting in this repository's spool; `cvc ingest cursor --scan` records them"
+                "{spools} Cursor spool(s), {subagents} of them subagents', hold {bytes} bytes of hook events not recorded yet in this repository's CVC directory; `cvc ingest cursor --scan` records the turns that have ended (a turn of a session with an event in the last 10 minutes is left open)"
+            ));
+        }
+        if stale > 0 {
+            status.problems.push(format!(
+                "{stale} file(s) left by an interrupted spool compaction are in {}; the next ingest of their session removes them",
+                spool::dir(&cvc_dir).display()
             ));
         }
         if !status.installed.is_empty() {

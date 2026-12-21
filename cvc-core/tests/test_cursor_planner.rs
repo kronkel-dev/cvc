@@ -767,3 +767,46 @@ fn spawns_name_the_child_and_the_generation_that_started_it() {
         .iter()
         .any(|line| matches!(line.event.kind, Kind::SubagentStop { .. })));
 }
+
+/// An operator's final run leaves the open turn of a session that may still
+/// be running (an event in the last few minutes) open, unless the window
+/// holds the session's end.
+#[test]
+fn a_final_run_leaves_a_live_sessions_open_turn_open() {
+    let prompt = line(
+        1,
+        grok(
+            "UserPromptSubmit",
+            json!({"promptId": "g1", "prompt": "Go on."}),
+        ),
+    );
+    let tool = line(
+        2,
+        grok(
+            "PostToolUse",
+            json!({"tool_name": "run_terminal_command", "tool_use_id": "t1",
+                   "tool_input": {"command": "true"}, "tool_response": "ok"}),
+        ),
+    );
+    let conversation = "cursor:s".to_owned();
+    let plan_with = |lines: &[SpoolLine], live: bool| {
+        let mut window = Window::parse(&bytes(lines), 0, &JsonlCursor::start("spool")).unwrap();
+        window.live = live;
+        cursor::plan(
+            &window,
+            &input(&conversation, Finality::Final, ConversationRole::Root),
+        )
+    };
+    let live = plan_with(&[prompt.clone(), tool.clone()], true);
+    assert!(live.candidates.is_empty());
+    assert_eq!(live.pending, 1);
+    assert_eq!(live.resume.byte_offset, 0);
+    let quiet = plan_with(&[prompt.clone(), tool.clone()], false);
+    assert_eq!(quiet.candidates.len(), 1);
+    let ended = plan_with(
+        &[prompt, tool, line(3, grok("SessionEnd", json!({})))],
+        true,
+    );
+    assert_eq!(ended.candidates.len(), 1);
+    assert_eq!(ended.pending, 0);
+}

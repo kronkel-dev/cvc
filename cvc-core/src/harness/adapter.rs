@@ -315,6 +315,9 @@ pub struct ReadContext<'a> {
     /// cursor. The cursor is still never moved back.
     pub rescan: bool,
     pub limit: ReadLimit,
+    /// When the run must be over (a hook's), or `None` (an operator's): a
+    /// read that cannot finish its own work by then leaves it for later.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Where reading resumes, and whether that is in a replaced record.
@@ -593,6 +596,21 @@ pub trait RecordSource {
         _deadline: Option<std::time::Instant>,
     ) -> Result<Vec<crate::harness::family::UndoneSpan>, Self::Error> {
         Ok(Vec::new())
+    }
+
+    /// After a run's batches have committed: the root and the members this
+    /// run ingested, with `finality` the run's. An adapter that keeps a
+    /// record of its own (Cursor's spool) removes from it what is now
+    /// recorded. A failure is returned once the rescue has run, so it never
+    /// costs a link. The default does nothing.
+    fn settle(
+        &self,
+        _root: &Located<Self::Source>,
+        _members: &[Located<Self::Source>],
+        _store: &CvcStore,
+        _finality: Finality,
+    ) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     /// Claude Code only: the 0.7.x row `cursor` stands for.

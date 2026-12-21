@@ -200,6 +200,12 @@ impl<A: HarnessAdapter> Capture<A> for DetachCapture {
         // keeps the events in the order the agent sent them. The store is
         // not opened.
         if A::RECORDS_EVENTS {
+            // As in `EngineCapture`: the adapter's one write is made only
+            // under a grant for its own channel.
+            anyhow::ensure!(
+                run.harness == A::ID && run.grant.channel() == A::ID.channel(),
+                "the capture acknowledgement was checked for another channel; nothing was recorded"
+            );
             let policy = load_policy(run.layout)?;
             adapter.record_event(
                 run.request,

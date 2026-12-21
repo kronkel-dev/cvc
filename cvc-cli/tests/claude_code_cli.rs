@@ -2366,40 +2366,43 @@ fn hook_mode_ignores_a_grok_cli_run_before_it_looks_for_a_repository() {
 }
 
 /// The `grok` CLI's hook runner sets `GROK_HOOK_EVENT` and `GROK_HOOK_NAME`
-/// for every hook: a run with them is grok's, silent, whatever its payload
-/// says, before the consent check (#189).
+/// for every hook: with a payload that is not Claude Code's, the run is
+/// grok's, silent, before the consent check (#189). With Claude Code's own
+/// payload (a Claude Code session started from inside a grok hook) the run
+/// is Claude Code's, and so are an agent's shell flags: they only silence
+/// errors.
 #[test]
-fn the_grok_hook_runners_variables_make_a_run_grok_s() {
+fn the_grok_hook_runners_variables_make_only_a_shapeless_run_grok_s() {
     let fixture = Fixture::new();
     fixture.cvc_ok(&["init"]);
     let before = fixture.cvc_state();
+    let repo = fixture.repo.to_str().unwrap();
+    let runner = [
+        ("CLAUDE_PROJECT_DIR", repo),
+        ("GROK_HOOK_EVENT", "stop"),
+        ("GROK_HOOK_NAME", "user/claude:stop[0].hooks[0]"),
+        ("GROK_AGENT", "1"),
+    ];
+    let output = fixture.hook(
+        &fixture.repo,
+        br#"{"hook_event_name":"Stop","cwd":"/elsewhere"}"#,
+        &runner,
+    );
+    assert_silent_success(&output, "a shapeless run under grok's hook runner");
+    assert_eq!(fixture.cvc_state(), before);
     let transcript = fixture.write_transcript(BASIC);
     let payload = fixture.hook_payload(&transcript, "Stop", "");
-    let repo = fixture.repo.to_str().unwrap();
-    let output = fixture.hook(
-        &fixture.repo,
-        payload.as_bytes(),
-        &[
-            ("CLAUDE_PROJECT_DIR", repo),
-            ("GROK_HOOK_EVENT", "stop"),
-            ("GROK_HOOK_NAME", "user/claude:stop[0].hooks[0]"),
-            ("GROK_AGENT", "1"),
-        ],
-    );
-    assert_silent_success(&output, "a run under grok's hook runner");
-    assert_eq!(fixture.cvc_state(), before);
-    // Its agent's flag alone only silences errors: a Claude Code run that
-    // inherited it still says what keeps it from recording.
-    let output = fixture.hook(
-        &fixture.repo,
-        payload.as_bytes(),
-        &[("CLAUDE_PROJECT_DIR", repo), ("GROK_AGENT", "1")],
-    );
-    assert_visible_failure(
-        &output,
-        "consent-required",
-        "a Claude Code run with GROK_AGENT=1",
-    );
+    for env in [
+        &runner[..],
+        &[("CLAUDE_PROJECT_DIR", repo), ("GROK_AGENT", "1")][..],
+    ] {
+        let output = fixture.hook(&fixture.repo, payload.as_bytes(), env);
+        assert_visible_failure(
+            &output,
+            "consent-required",
+            &format!("a Claude Code run, {env:?}"),
+        );
+    }
 }
 
 /// Transcripts that begin with a line of another agent's, positively told:
