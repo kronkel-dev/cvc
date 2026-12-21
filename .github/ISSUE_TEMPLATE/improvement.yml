@@ -1,5 +1,5 @@
 name: Improvement
-description: Suggest a focused improvement to an existing Volute or CVC experience.
+description: Suggest a focused improvement to an existing CVC experience.
 title: "improvement: "
 labels:
   - "type: improvement"

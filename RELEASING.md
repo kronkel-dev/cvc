@@ -1,4 +1,4 @@
-# Releasing Volute CVC
+# Releasing Kronkel CVC
 
 This runbook is for maintainers and auditors of the public repository
 [`meirka8/volute`](https://github.com/meirka8/volute). GitHub triggers
@@ -469,7 +469,7 @@ After all jobs complete, verify:
 For the first public GitHub/Apache-2.0 OSS release, the expected version is `v0.4.2`.
 Existing npm `0.4.1` metadata is immutable and reflects the old `UNLICENSED` license
 and old repository metadata. `v0.4.2` will carry Apache-2.0, a bundled license, and
-Volute repository metadata. After `0.4.2` is available, deprecate npm `0.4.1` with a
+Kronkel repository metadata. After `0.4.2` is available, deprecate npm `0.4.1` with a
 message such as:
 `Pre-open-source build; unlicensed. Use >=0.4.2 (Apache-2.0).`
 

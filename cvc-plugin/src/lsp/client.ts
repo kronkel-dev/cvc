@@ -22,7 +22,7 @@ import {
 import { isPrivacyStatus } from "../privacy";
 
 /**
- * Volute VC Language Client - manages the connection to the volute-lsp server
+ * Kronkel VC Language Client - manages the connection to the volute-lsp server
  *
  * Note: The LSP server binary is still named 'cvc-lsp' for backwards compatibility
  * with the existing Rust codebase. The protocol methods also retain the 'cvc' prefix.
@@ -73,7 +73,7 @@ export class VoluteLanguageClient {
         // still the production LanguageClient and its ServerOptions factory.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const languageClient = require("vscode-languageclient/node") as typeof import("vscode-languageclient/node");
-        return new languageClient.LanguageClient("volute-lsp", "Volute Language Server", serverOptions, clientOptions);
+        return new languageClient.LanguageClient("volute-lsp", "Kronkel Language Server", serverOptions, clientOptions);
       },
       getTrace: () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -83,7 +83,7 @@ export class VoluteLanguageClient {
       warnVerboseTrace: () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const vscodeApi = require("vscode") as typeof import("vscode");
-        void vscodeApi.window.showWarningMessage("Volute verbose protocol tracing can expose captured chat payloads in its trace output. Disable it unless actively debugging.");
+        void vscodeApi.window.showWarningMessage("Kronkel verbose protocol tracing can expose captured chat payloads in its trace output. Disable it unless actively debugging.");
       },
       terminateProcess: (process) => { if (!process.killed) { process.kill(); } },
       ...dependencies,
@@ -105,7 +105,7 @@ export class VoluteLanguageClient {
       );
     }
 
-    this.outputChannel.appendLine("Using configured Volute language server binary");
+    this.outputChannel.appendLine("Using configured Kronkel language server binary");
 
     let spawnedProcess: ChildProcess | undefined;
     const serverOptions: ServerOptions = () => {
@@ -127,7 +127,7 @@ export class VoluteLanguageClient {
     };
 
     const clientOptions: LanguageClientOptions = {
-      // Volute doesn't target specific file types - it's a general purpose cognitive tracker
+      // Kronkel doesn't target specific file types - it's a general purpose cognitive tracker
       // We use a broad document selector but the server will handle filtering
       documentSelector: [{ scheme: "file" }],
       // vscode-languageclient v10 requires a LogOutputChannel here. Keep the

@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a new capability for Volute or CVC.
+description: Propose a new capability for CVC.
 title: "feature: "
 labels:
   - "type: feature"
