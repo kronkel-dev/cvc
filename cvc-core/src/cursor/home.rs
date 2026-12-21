@@ -230,6 +230,25 @@ impl CursorHome {
         })
     }
 
+    /// Whether the transcript directory of `parent` keeps a copy of the
+    /// subagent `child`, in either form (`subagents/<child>/<child>.jsonl`
+    /// or `subagents/<child>.jsonl`): the parent's own record of it.
+    pub fn keeps_subagent(&self, parent: &TrustedTranscript, child: &str) -> bool {
+        if self.subagent(parent, child).is_some() {
+            return true;
+        }
+        let Some(dir) = parent.path.parent() else {
+            return false;
+        };
+        is_safe_identifier(child)
+            && self
+                .trusted(&dir.join(SUBAGENTS_DIR).join(format!("{child}.jsonl")))
+                .is_ok_and(|found| {
+                    found.conversation == child
+                        && matches!(&found.owner, Owner::Subagent { parent: named, .. } if *named == parent.conversation)
+                })
+    }
+
     /// The CLI's user-scope hooks directory.
     pub fn grok_hooks_dir(&self) -> Option<PathBuf> {
         self.grok.as_ref().map(|grok| grok.join("hooks"))
@@ -298,6 +317,8 @@ mod tests {
         let found = home.find("c1").unwrap();
         assert_eq!(found.path, fs::canonicalize(&own).unwrap());
         assert_eq!(home.subagent(&found, "k1").unwrap().conversation, "k1");
+        assert!(home.keeps_subagent(&found, "k1"));
+        assert!(!home.keeps_subagent(&found, "k2"));
         assert!(home.find("missing").is_none());
     }
 

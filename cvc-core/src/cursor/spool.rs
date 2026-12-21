@@ -102,6 +102,9 @@ pub struct Window {
     /// The conversation names a transcript that could not be read: the
     /// turns are recorded without its text, and the planner counts it.
     pub transcript_unread: bool,
+    /// The subagents whose copies the conversation's transcript directory
+    /// keeps (`subagents/<id>`): its own record of having started them.
+    pub confirmed: Vec<String>,
     /// The session had an event in the last few minutes, so it may still be
     /// running: a final run leaves its open turn open.
     pub live: bool,
@@ -151,6 +154,7 @@ impl Window {
             transcript: None,
             withheld: Vec::new(),
             transcript_unread: false,
+            confirmed: Vec::new(),
             live: false,
         })
     }
@@ -209,15 +213,15 @@ fn lock(cvc_dir: &Path, conversation: &str, deadline: Option<Instant>) -> io::Re
     })
 }
 
-/// The compaction files a killed compaction of `spool` left beside it
-/// (`<digest>.tmp-<pid>`). Only removed under the spool's lock, when no
-/// compaction of it can be running.
+/// The files a killed compaction or mark write of `spool` left beside it
+/// (`<digest>.tmp-<pid>`, `<digest>.subagent-tmp-<pid>`). Only removed under
+/// the spool's lock, when no such write of it can be running.
 fn stale_temporaries(spool: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (spool.parent(), spool.file_stem().and_then(|s| s.to_str()))
     else {
         return Vec::new();
     };
-    let prefix = format!("{stem}.tmp-");
+    let prefixes = [format!("{stem}.tmp-"), format!("{stem}.subagent-tmp-")];
     fs::read_dir(dir)
         .map(|entries| {
             entries
@@ -226,7 +230,7 @@ fn stale_temporaries(spool: &Path) -> Vec<PathBuf> {
                     entry
                         .file_name()
                         .to_str()
-                        .is_some_and(|name| name.starts_with(&prefix))
+                        .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
                 })
                 .map(|entry| entry.path())
                 .collect()
@@ -242,7 +246,20 @@ pub fn remove(cvc_dir: &Path, conversation: &str) -> io::Result<()> {
     for temporary in stale_temporaries(&spool) {
         let _ = fs::remove_file(temporary);
     }
-    match fs::remove_file(&spool) {
+    for file in [spool, mark_path(cvc_dir, conversation)] {
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Removes the subagent mark of `conversation` (its spool is gone).
+pub fn remove_mark(cvc_dir: &Path, conversation: &str) -> io::Result<()> {
+    let _lock = lock(cvc_dir, conversation, None)?;
+    match fs::remove_file(mark_path(cvc_dir, conversation)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -264,7 +281,7 @@ pub fn usage(cvc_dir: &Path) -> (usize, u64, usize) {
         if name.ends_with(".jsonl") {
             spools += 1;
             bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
-        } else if name.contains(".tmp-") {
+        } else if name.contains(".tmp-") || name.contains(".subagent-tmp-") {
             temporaries += 1;
         }
     }
@@ -542,7 +559,96 @@ pub fn read_lines(
 pub struct SpoolSummary {
     pub conversation: String,
     pub root: Option<String>,
+    /// The spool's first line, or its mark ([`subagent_mark`]), says it is a
+    /// subagent's.
     pub subagent: bool,
+}
+
+/// The mark beside a subagent's spool, `<digest>.subagent`: the subagent's
+/// id and its parent's, when known. Ids only, no text; it outlives the
+/// spool's compactions, so that a subagent's spool is never taken for a
+/// session's, whatever its first line.
+fn mark_path(cvc_dir: &Path, conversation: &str) -> PathBuf {
+    path(cvc_dir, conversation).with_extension("subagent")
+}
+
+/// Marks `conversation`'s spool as a subagent's, of `parent` when known. A
+/// mark that names a parent is never replaced by one that does not.
+pub fn mark_subagent(cvc_dir: &Path, conversation: &str, parent: Option<&str>) -> io::Result<()> {
+    let _lock = lock(cvc_dir, conversation, None)?;
+    ensure_dir(cvc_dir)?;
+    // A mark or compaction write can run only under this lock: any file one
+    // left is stale.
+    for temporary in stale_temporaries(&path(cvc_dir, conversation)) {
+        let _ = fs::remove_file(temporary);
+    }
+    let mark = mark_path(cvc_dir, conversation);
+    match read_mark(&mark) {
+        Some((_, Some(_))) => return Ok(()),
+        Some((_, None)) if parent.is_none() => return Ok(()),
+        _ => {}
+    }
+    let temporary = mark.with_extension(format!("subagent-tmp-{}", std::process::id()));
+    {
+        let _ = fs::remove_file(&temporary);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut out = options.open(&temporary)?;
+        out.write_all(format!("{conversation}\n{}\n", parent.unwrap_or("")).as_bytes())?;
+    }
+    fs::rename(&temporary, &mark)
+}
+
+fn read_mark(mark: &Path) -> Option<(String, Option<String>)> {
+    let file = open_spool(mark, false).ok()??;
+    let mut text = String::new();
+    file.take(1024).read_to_string(&mut text).ok()?;
+    let mut lines = text.lines();
+    let child = lines.next()?.to_owned();
+    let parent = lines
+        .next()
+        .filter(|parent| !parent.is_empty())
+        .map(str::to_owned);
+    let safe = crate::privacy::is_safe_identifier(&child)
+        && parent
+            .as_deref()
+            .is_none_or(crate::privacy::is_safe_identifier);
+    safe.then_some((child, parent))
+}
+
+/// Whether `conversation`'s spool is a subagent's: `Some(parent)` when it
+/// is, the parent `None` when unknown.
+pub fn subagent_mark(cvc_dir: &Path, conversation: &str) -> Option<Option<String>> {
+    read_mark(&mark_path(cvc_dir, conversation))
+        .filter(|(child, _)| child == conversation)
+        .map(|(_, parent)| parent)
+}
+
+/// Every subagent mark of `cvc_dir`: the subagent and its parent.
+pub fn marks(cvc_dir: &Path) -> Vec<(String, Option<String>)> {
+    let Ok(entries) = fs::read_dir(dir(cvc_dir)) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("subagent") {
+            continue;
+        }
+        // Only a mark under its own subagent's name.
+        if let Some((child, parent)) = read_mark(&path) {
+            if mark_path(cvc_dir, &child) == path {
+                found.push((child, parent));
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Each spool of `cvc_dir` that holds an event, as its first line
@@ -575,10 +681,11 @@ pub fn conversations(cvc_dir: &Path) -> Vec<SpoolSummary> {
         };
         // Only a spool under its own conversation's name.
         if crate::cursor::spool::path(cvc_dir, &first.event.conversation) == path {
+            let marked = subagent_mark(cvc_dir, &first.event.conversation).is_some();
             found.push(SpoolSummary {
                 conversation: first.event.conversation,
                 root: first.root,
-                subagent: first.subagent,
+                subagent: first.subagent || marked,
             });
         }
     }

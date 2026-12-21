@@ -323,6 +323,113 @@ fn a_read_short_of_time_leaves_the_window_for_later() {
     assert!(source.parsed.is_some());
 }
 
+fn copy_for(child: &str, parent: &str) -> SpoolLine {
+    let mut copy = line(child, 1);
+    copy.subagent = true;
+    copy.event.kind = Kind::SubagentStart(event::Subagent {
+        child: child.to_owned(),
+        parent: Some(parent.to_owned()),
+        task: Some("a task".to_owned()),
+        ..event::Subagent::default()
+    });
+    copy
+}
+
+fn root_located(cvc: &Path, agent: &str) -> Located<Source> {
+    located(cvc, agent, None).unwrap()
+}
+
+/// Once the root is finished (a final run that leaves its spool empty), the
+/// spools of its subagents that no relation confirms are removed with their
+/// marks; a subagent of another session stays, and nothing goes while the
+/// root still has events to record.
+#[test]
+fn a_finished_roots_unconfirmed_subagent_spools_are_removed() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().join("cvc");
+    fs::create_dir_all(&cvc).unwrap();
+    let store = crate::db::CvcStore::open(cvc.join("index.db")).unwrap();
+    spool::append(&cvc, &copy_for("k1", "r1")).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::append(&cvc, &copy_for("k2", "other")).unwrap();
+    spool::mark_subagent(&cvc, "k2", Some("other")).unwrap();
+    spool::append(&cvc, &line("r1", 0)).unwrap();
+    let root = root_located(&cvc, "r1");
+    // The root still holds events: nothing of its subagents goes.
+    Adapter
+        .settle(&root, &[], &store, &settled(Finality::Final, true))
+        .unwrap();
+    assert!(spool::path(&cvc, "k1").exists());
+    spool::remove(&cvc, "r1").unwrap();
+    // An incremental run leaves them too.
+    Adapter
+        .settle(&root, &[], &store, &settled(Finality::Incremental, true))
+        .unwrap();
+    assert!(spool::path(&cvc, "k1").exists());
+    // A run that did not read the whole family leaves them too.
+    Adapter
+        .settle(&root, &[], &store, &settled(Finality::Final, false))
+        .unwrap();
+    assert!(spool::path(&cvc, "k1").exists());
+    Adapter
+        .settle(&root, &[], &store, &settled(Finality::Final, true))
+        .unwrap();
+    assert!(!spool::path(&cvc, "k1").exists());
+    assert_eq!(spool::subagent_mark(&cvc, "k1"), None);
+    assert!(spool::path(&cvc, "k2").exists());
+    assert_eq!(
+        spool::subagent_mark(&cvc, "k2"),
+        Some(Some("other".to_owned()))
+    );
+}
+
+/// A subagent's spool is a subagent's by its mark, whatever its first line:
+/// a scan never takes it for a session, and a hook naming it ingests the
+/// session at the top of its family.
+#[test]
+fn a_marked_subagent_is_never_taken_for_a_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().to_path_buf();
+    // Its own event first, unmarked, as a Cursor-format tool event would be.
+    spool::append(&cvc, &line("k1", 0)).unwrap();
+    spool::append(&cvc, &copy_for("k1", "r1")).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::append(&cvc, &copy_for("g1", "k1")).unwrap();
+    spool::mark_subagent(&cvc, "g1", Some("k1")).unwrap();
+    let listed = spool::conversations(&cvc);
+    assert!(listed.iter().all(|spooled| spooled.subagent), "{listed:?}");
+    assert_eq!(root_of(&cvc, "g1"), Some("r1".to_owned()));
+    assert_eq!(root_of(&cvc, "r1"), Some("r1".to_owned()));
+    spool::mark_subagent(&cvc, "u1", None).unwrap();
+    assert_eq!(root_of(&cvc, "u1"), None);
+}
+
+/// A hook naming a subagent locates the session at the top of its family,
+/// and one naming a subagent whose parent is not known yet locates it as a
+/// subagent, never as a session.
+#[test]
+fn a_hook_of_a_subagent_locates_its_family_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    git2::Repository::init(temp.path()).unwrap();
+    let layout = RepositoryLayout::discover(temp.path()).unwrap();
+    let cvc = layout.cvc_dir();
+    fs::create_dir_all(&cvc).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::mark_subagent(&cvc, "u1", None).unwrap();
+    let request = |session: &str| HookRequest {
+        session: Some(session.to_owned()),
+        ..HookRequest::default()
+    };
+    let child = Adapter.locate_hook(&request("k1"), &layout).unwrap();
+    assert_eq!(child.conversation_id, "cursor:r1");
+    assert_eq!(child.role, ConversationRole::Root);
+    let unknown = Adapter.locate_hook(&request("u1"), &layout).unwrap();
+    assert_eq!(unknown.conversation_id, "cursor:u1");
+    assert_eq!(unknown.role, ConversationRole::Subagent);
+    let root = Adapter.locate_hook(&request("r1"), &layout).unwrap();
+    assert_eq!(root.role, ConversationRole::Root);
+}
+
 /// Writes `cursor` as the committed cursor of `conversation_id`, as a batch
 /// would.
 fn commit_cursor(db: &Path, conversation_id: &str, cursor: &JsonlCursor) {
@@ -405,4 +512,65 @@ fn settle_past_the_deadline_leaves_compaction_to_the_next_run() {
     assert_eq!(fs::metadata(&path).unwrap().len(), before);
     Adapter.settle(&root, &[], &store, &run(None)).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), before - one);
+}
+
+fn settled(finality: Finality, complete: bool) -> crate::harness::adapter::SettleRun {
+    crate::harness::adapter::SettleRun {
+        finality,
+        complete,
+        deadline: None,
+    }
+}
+
+/// A subagent the family's relations confirm keeps its spool on the root's
+/// final run whether or not that run read it (its read failed, or the
+/// deadline came first): nothing of its events is lost.
+#[test]
+fn a_confirmed_subagent_this_run_did_not_read_keeps_its_spool() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().join("cvc");
+    fs::create_dir_all(&cvc).unwrap();
+    let db = cvc.join("index.db");
+    let store = crate::db::CvcStore::open(&db).unwrap();
+    spool::append(&cvc, &copy_for("k1", "r1")).unwrap();
+    spool::append(&cvc, &line("k1", 2)).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO conversation_relations(child_id, parent_id, kind, harness, evidence, recorded_at) VALUES ('cursor:k1', 'cursor:r1', 'subagent', 'cursor', 'parent_record', 0)",
+            [],
+        )
+        .unwrap();
+    let root = root_located(&cvc, "r1");
+    let before = fs::read(spool::path(&cvc, "k1")).unwrap();
+    // The member list is empty: the child's read failed or never came.
+    for complete in [true, false] {
+        Adapter
+            .settle(&root, &[], &store, &settled(Finality::Final, complete))
+            .unwrap();
+        assert_eq!(fs::read(spool::path(&cvc, "k1")).unwrap(), before);
+        assert_eq!(
+            spool::subagent_mark(&cvc, "k1"),
+            Some(Some("r1".to_owned()))
+        );
+    }
+}
+
+/// A mark file an interrupted write left beside a spool is swept under the
+/// spool's lock, and counted meanwhile.
+#[test]
+fn a_killed_marks_file_is_swept_under_the_lock() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path();
+    spool::append(cvc, &line("k1", 0)).unwrap();
+    let stale = spool::path(cvc, "k1").with_extension("subagent-tmp-999999");
+    fs::write(&stale, "k1\nr1\n").unwrap();
+    assert_eq!(spool::usage(cvc).2, 1);
+    spool::mark_subagent(cvc, "k1", Some("r1")).unwrap();
+    assert!(!stale.exists());
+    fs::write(&stale, "k1\nr1\n").unwrap();
+    spool::remove(cvc, "k1").unwrap();
+    assert!(!stale.exists());
+    assert_eq!(spool::usage(cvc), (0, 0, 0));
 }

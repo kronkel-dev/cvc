@@ -438,11 +438,25 @@ impl RecordSource for Adapter {
             .session
             .as_deref()
             .ok_or(PayloadError::Missing("session_id"))?;
-        let transcript = request
-            .record
-            .as_deref()
-            .and_then(|path| home().trusted(path).ok());
-        located(&layout.cvc_dir(), session, transcript)
+        let cvc_dir = layout.cvc_dir();
+        // A subagent's events ingest the session at the top of its family;
+        // a subagent whose parent is not known yet is recorded as a
+        // subagent, never as a session of its own.
+        match root_of(&cvc_dir, session) {
+            Some(root) if root != session => located(&cvc_dir, &root, home().find(&root)),
+            Some(_) => {
+                let transcript = request
+                    .record
+                    .as_deref()
+                    .and_then(|path| home().trusted(path).ok());
+                located(&cvc_dir, session, transcript)
+            }
+            None => {
+                let mut child = located(&cvc_dir, session, None)?;
+                child.role = ConversationRole::Subagent;
+                Ok(child)
+            }
+        }
     }
 
     fn locate_file(
@@ -553,6 +567,28 @@ impl RecordSource for Adapter {
             event: sealed(read, event.policy),
         };
         spool::append(&event.layout.cvc_dir(), &line)?;
+        // A subagent's start is copied into the subagent's own spool: its
+        // task, for its first turn (the desktop app sends a subagent no
+        // prompt event), and the mark that the spool is a subagent's.
+        if let event::Kind::SubagentStart(subagent) = &line.event.kind {
+            if is_safe_identifier(&subagent.child) && subagent.child != line.event.conversation {
+                let mut copy = line.clone();
+                copy.subagent = true;
+                copy.event.conversation = subagent.child.clone();
+                copy.event.generation = None;
+                copy.event.model = None;
+                let parent = line.event.conversation.clone();
+                if let event::Kind::SubagentStart(copied) = &mut copy.event.kind {
+                    copied.parent.get_or_insert_with(|| parent.clone());
+                }
+                spool::append(&event.layout.cvc_dir(), &copy)?;
+                spool::mark_subagent(&event.layout.cvc_dir(), &subagent.child, Some(&parent))?;
+            }
+        }
+        // A subagent's own event marks its spool, its parent not known yet.
+        if line.subagent {
+            spool::mark_subagent(&event.layout.cvc_dir(), &line.event.conversation, None)?;
+        }
         Ok(())
     }
 
@@ -562,13 +598,43 @@ impl RecordSource for Adapter {
         root: &Located<Source>,
         store: &crate::db::CvcStore,
     ) -> Result<crate::harness::adapter::FamilyRead<Source>, CursorIngestError> {
+        let family = crate::harness::family::Family::from_relations(
+            store,
+            HarnessId::Cursor,
+            &root.family_root,
+        )?;
+        let home = home();
+        let members = family
+            .members()
+            .filter_map(|member| {
+                let agent = member.strip_prefix(HarnessId::Cursor.reserved_prefix())?;
+                if !is_safe_identifier(agent) {
+                    return None;
+                }
+                // A direct subagent's copy of its transcript is kept beside
+                // its parent's.
+                let transcript = root
+                    .source
+                    .transcript
+                    .as_ref()
+                    .and_then(|parent| home.subagent(parent, agent));
+                Some(Located {
+                    conversation_id: member.to_owned(),
+                    family_root: root.family_root.clone(),
+                    role: ConversationRole::Subagent,
+                    source: Source {
+                        cvc_dir: root.source.cvc_dir.clone(),
+                        conversation: agent.to_owned(),
+                        transcript,
+                        parsed: None,
+                    },
+                    title_seed: None,
+                })
+            })
+            .collect();
         Ok(crate::harness::adapter::FamilyRead {
-            family: crate::harness::family::Family::from_relations(
-                store,
-                HarnessId::Cursor,
-                &root.family_root,
-            )?,
-            members: Vec::new(),
+            family,
+            members,
             unread: false,
         })
     }
@@ -584,13 +650,14 @@ impl RecordSource for Adapter {
         store: &crate::db::CvcStore,
         run: &crate::harness::adapter::SettleRun,
     ) -> Result<(), CursorIngestError> {
+        let past_deadline = || {
+            run.deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        };
         for located in std::iter::once(root).chain(members) {
             // Never past the run's deadline: the next run compacts.
-            if run
-                .deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-            {
-                break;
+            if past_deadline() {
+                return Ok(());
             }
             match compact_recorded(
                 store,
@@ -601,9 +668,63 @@ impl RecordSource for Adapter {
                 Err(CursorIngestError::Io(error))
                     if error.kind() == std::io::ErrorKind::WouldBlock && run.deadline.is_some() =>
                 {
-                    break
+                    return Ok(())
                 }
                 other => other?,
+            }
+        }
+        // Once the root is finished (a final run that read the whole family
+        // without a failure left its spool empty), the spools of its
+        // subagents that no relation confirms are removed: nothing will
+        // record them. A confirmed subagent keeps its spool whether or not
+        // this run read it; its mark goes once its spool is gone.
+        let cvc_dir = &root.source.cvc_dir;
+        if run.finality != Finality::Final
+            || !run.complete
+            || past_deadline()
+            || root.source.spool().exists()
+        {
+            return Ok(());
+        }
+        let confirmed: Vec<String> = crate::harness::family::Family::from_relations(
+            store,
+            HarnessId::Cursor,
+            &root.family_root,
+        )?
+        .members()
+        .filter_map(|member| {
+            member
+                .strip_prefix(HarnessId::Cursor.reserved_prefix())
+                .map(str::to_owned)
+        })
+        .collect();
+        let mut family: Vec<String> = std::iter::once(root.source.conversation.clone())
+            .chain(confirmed.iter().cloned())
+            .collect();
+        let marks = spool::marks(cvc_dir);
+        let mut removed: Vec<String> = Vec::new();
+        loop {
+            let mut grew = false;
+            for (child, parent) in &marks {
+                let in_family = parent
+                    .as_deref()
+                    .is_some_and(|parent| family.iter().any(|agent| agent == parent));
+                if !in_family || removed.contains(child) {
+                    continue;
+                }
+                if confirmed.contains(child) {
+                    if !spool::path(cvc_dir, child).exists() {
+                        spool::remove_mark(cvc_dir, child)?;
+                    }
+                    continue;
+                }
+                spool::remove(cvc_dir, child)?;
+                removed.push(child.clone());
+                family.push(child.clone());
+                grew = true;
+            }
+            if !grew {
+                break;
             }
         }
         Ok(())
@@ -677,6 +798,13 @@ impl RecordSource for Adapter {
                 Some(None) => window.transcript_unread = true,
                 None => {}
             }
+            if let Some(parent) = &source.transcript {
+                let home = home();
+                window.confirmed = started(&window, &source.conversation)
+                    .into_iter()
+                    .filter(|child| home.keeps_subagent(parent, child))
+                    .collect();
+            }
             // A session with an event in the last few minutes may still be
             // running: an operator's final run leaves its open turn open.
             let now = chrono::Utc::now().timestamp_millis();
@@ -698,6 +826,39 @@ impl RecordSource for Adapter {
             own_history_start: None,
         })
     }
+}
+
+/// The subagents the events of `window` say `conversation` started.
+fn started(window: &Window, conversation: &str) -> Vec<String> {
+    let mut children: Vec<String> = Vec::new();
+    for spooled in &window.lines {
+        if let spool::Entry::Event(line) = &spooled.entry {
+            if let event::Kind::SubagentStart(subagent) = &line.event.kind {
+                if line.event.conversation == conversation
+                    && subagent.child != conversation
+                    && !children.contains(&subagent.child)
+                {
+                    children.push(subagent.child.clone());
+                }
+            }
+        }
+    }
+    children
+}
+
+/// The session at the top of `agent`'s family, by the subagent marks:
+/// `agent` itself when it is no subagent, `None` when a parent on the way
+/// is not known (or the chain is too deep, or loops).
+fn root_of(cvc_dir: &Path, agent: &str) -> Option<String> {
+    let mut current = agent.to_owned();
+    for _ in 0..=crate::db::MAX_RELATION_DEPTH {
+        match spool::subagent_mark(cvc_dir, &current) {
+            None => return Some(current),
+            Some(None) => return None,
+            Some(Some(parent)) => current = parent,
+        }
+    }
+    None
 }
 
 /// Removes from the spool of `conversation_id` what its committed cursor
@@ -1175,6 +1336,15 @@ impl Installer for Adapter {
                 .count();
             status.notes.push(format!(
                 "{spools} Cursor spool(s), {subagents} of them subagents', hold {bytes} bytes of hook events not recorded yet in this repository's CVC directory; `cvc ingest cursor --scan` records the turns that have ended (a turn of a session with an event in the last 10 minutes is left open)"
+            ));
+        }
+        let orphaned = spool::marks(&cvc_dir)
+            .iter()
+            .filter(|(child, parent)| parent.is_none() && spool::path(&cvc_dir, child).exists())
+            .count();
+        if orphaned > 0 {
+            status.problems.push(format!(
+                "{orphaned} subagent spool(s) name no session that started them, so nothing records them; they hold hook events of subagents whose parent's start event never arrived"
             ));
         }
         if stale > 0 {

@@ -66,18 +66,32 @@ fn runs(file: &str) -> Vec<(i64, Map<String, Value>)> {
 }
 
 /// The spool lines of `conversation`, as the hook would write them for
-/// `runs`.
+/// `runs`: each event in its own conversation's spool, and a subagent's
+/// start copied into the subagent's.
 fn spooled(runs: &[(i64, Map<String, Value>)], conversation: &str) -> Vec<SpoolLine> {
-    runs.iter()
-        .map(|(seq, payload)| SpoolLine {
+    let mut lines = Vec::new();
+    for (seq, payload) in runs {
+        let line = SpoolLine {
             v: SPOOL_VERSION,
             received_ms: RECEIVED_BASE_MS + seq * 1000,
             root: None,
             subagent: false,
             event: event::read(payload).unwrap(),
-        })
-        .filter(|line| line.event.conversation == conversation)
-        .collect()
+        };
+        if let Kind::SubagentStart(subagent) = &line.event.kind {
+            if subagent.child == conversation {
+                let mut copy = line.clone();
+                copy.subagent = true;
+                copy.event.conversation = subagent.child.clone();
+                copy.event.generation = None;
+                lines.push(copy);
+            }
+        }
+        if line.event.conversation == conversation {
+            lines.push(line);
+        }
+    }
+    lines
 }
 
 fn bytes(lines: &[SpoolLine]) -> Vec<u8> {
@@ -768,6 +782,136 @@ fn spawns_name_the_child_and_the_generation_that_started_it() {
         .any(|line| matches!(line.event.kind, Kind::SubagentStop { .. })));
 }
 
+/// The subagent the second turn started is a child of the parent's plan,
+/// confirmed by the parent's own record: the `spawn_subagent` call returned
+/// its id. The start event of another parent, or one no record of the
+/// parent confirms, relates nothing.
+#[test]
+fn a_subagent_is_related_only_when_its_parents_own_record_confirms_it() {
+    let lines = spooled(&runs("v2.0.25/commit-subagent-compact.hooks.jsonl"), PARENT);
+    let parent = plan(
+        &lines,
+        PARENT,
+        None,
+        Finality::Final,
+        ConversationRole::Root,
+    );
+    assert_eq!(parent.children.len(), 1);
+    let child = &parent.children[0];
+    assert_eq!(child.agent_id, CHILD);
+    assert_eq!(
+        child.spawn_key.as_deref(),
+        Some("gen:00000000-0000-4000-8000-000000000315")
+    );
+    assert_eq!(child.evidence, cvc_core::db::RelationEvidence::ParentRecord);
+
+    let start = |parent: &str| {
+        cursor_event(
+            "subagentStart",
+            json!({"generation_id": "g1", "subagent_id": "k1", "parent_conversation_id": parent,
+                   "subagent_type": "explore", "task": "Look around."}),
+        )
+    };
+    let prompt = line(
+        1,
+        cursor_event(
+            "beforeSubmitPrompt",
+            json!({"generation_id": "g1", "prompt": "Go."}),
+        ),
+    );
+    let stop = line(9, cursor_event("stop", json!({"generation_id": "g1"})));
+    let spawned_output = line(
+        3,
+        cursor_event(
+            "postToolUse",
+            json!({"tool_use_id": "t1", "tool_name": "Task", "tool_input": {},
+                   "tool_output": "{\"agentId\": \"k1\"}"}),
+        ),
+    );
+    // Confirmed by the call's result.
+    let confirmed = plan_lines(
+        &[
+            prompt.clone(),
+            line(2, start("s")),
+            spawned_output,
+            stop.clone(),
+        ],
+        Finality::Incremental,
+    );
+    assert_eq!(confirmed.children.len(), 1);
+    // Nothing of the parent's confirms it, or it names another parent.
+    for lines in [
+        vec![prompt.clone(), line(2, start("s")), stop.clone()],
+        vec![prompt.clone(), line(2, start("other")), stop.clone()],
+    ] {
+        assert!(plan_lines(&lines, Finality::Incremental)
+            .children
+            .is_empty());
+    }
+    // The parent's transcript keeps the subagent's copy.
+    let conversation = "cursor:s".to_owned();
+    let mut window = Window::parse(
+        &bytes(&[prompt, line(2, start("s")), stop]),
+        0,
+        &JsonlCursor::start("spool"),
+    )
+    .unwrap();
+    window.confirmed = vec!["k1".to_owned()];
+    let kept = cursor::plan(
+        &window,
+        &input(&conversation, Finality::Incremental, ConversationRole::Root),
+    );
+    assert_eq!(kept.children.len(), 1);
+}
+
+/// A subagent's start, copied into its own spool, is its first turn's task
+/// when it has no prompt of its own (Cursor's desktop app sends a subagent
+/// none), and its title; its summary is its response.
+#[test]
+fn a_subagent_without_a_prompt_takes_its_task_from_its_start() {
+    let mut copy = line(
+        1,
+        cursor_event(
+            "subagentStart",
+            json!({"generation_id": "", "subagent_id": "s", "parent_conversation_id": "p",
+                   "task": "Count the files."}),
+        ),
+    );
+    copy.event.conversation = "s".to_owned();
+    copy.subagent = true;
+    let tool = line(
+        2,
+        cursor_event(
+            "postToolUse",
+            json!({"generation_id": "g7", "tool_use_id": "t1", "tool_name": "Shell",
+                   "tool_input": {"command": "ls"}, "tool_output": "a b"}),
+        ),
+    );
+    let stop = line(
+        3,
+        cursor_event(
+            "subagentStop",
+            json!({"generation_id": "g7", "subagent_id": "s", "summary": "Two files."}),
+        ),
+    );
+    let plan = plan(
+        &[copy, tool, stop],
+        "s",
+        None,
+        Finality::Incremental,
+        ConversationRole::Subagent,
+    );
+    let c = &plan.candidates[0];
+    assert_eq!(c.stimulus[0].kind, PartKind::Task);
+    assert_eq!(c.stimulus[0].text, "Count the files.");
+    assert_eq!(c.response.as_deref(), Some("Two files."));
+    assert_eq!(
+        plan.title.as_ref().map(|t| t.text.as_str()),
+        Some("Count the files.")
+    );
+    assert!(plan.children.is_empty());
+}
+
 /// An operator's final run leaves the open turn of a session that may still
 /// be running (an event in the last few minutes) open, unless the window
 /// holds the session's end.
@@ -809,4 +953,89 @@ fn a_final_run_leaves_a_live_sessions_open_turn_open() {
     );
     assert_eq!(ended.candidates.len(), 1);
     assert_eq!(ended.pending, 0);
+}
+
+/// The subagent's id confirms it only as a whole token in the output of the
+/// call that started it (by the start event's `tool_call_id` where it names
+/// one, else a spawning tool): another call's output, or a longer id that
+/// merely contains it, confirms nothing.
+#[test]
+fn only_the_spawning_calls_own_output_confirms_a_subagent() {
+    let prompt = line(
+        1,
+        cursor_event(
+            "beforeSubmitPrompt",
+            json!({"generation_id": "g1", "prompt": "Go."}),
+        ),
+    );
+    let start = |call: Option<&str>| {
+        let mut extra =
+            json!({"generation_id": "g1", "subagent_id": "k1", "parent_conversation_id": "s"});
+        if let Some(call) = call {
+            extra["tool_call_id"] = json!(call);
+        }
+        line(2, cursor_event("subagentStart", extra))
+    };
+    let call = |seq, id: &str, name: &str, output: &str| {
+        line(
+            seq,
+            cursor_event(
+                "postToolUse",
+                json!({"tool_use_id": id, "tool_name": name, "tool_input": {}, "tool_output": output}),
+            ),
+        )
+    };
+    let stop = line(9, cursor_event("stop", json!({"generation_id": "g1"})));
+    let related = |lines: Vec<SpoolLine>| plan_lines(&lines, Finality::Incremental).children.len();
+    // By the call's id: its own output names the subagent.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(Some("t1")),
+            call(3, "t1", "Task", "{\"agentId\": \"k1\"}"),
+            stop.clone()
+        ]),
+        1
+    );
+    // Another call's output does not count.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(Some("t1")),
+            call(3, "t1", "Task", "started"),
+            call(4, "t2", "Shell", "k1"),
+            stop.clone()
+        ]),
+        0
+    );
+    // Without a call id, a spawning tool's output does; any other tool's
+    // does not.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(None),
+            call(3, "t1", "spawn_subagent", "{\"agentId\": \"k1\"}"),
+            stop.clone()
+        ]),
+        1
+    );
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(None),
+            call(3, "t1", "Shell", "echo k1"),
+            stop.clone()
+        ]),
+        0
+    );
+    // A longer id that contains the subagent's is not it.
+    assert_eq!(
+        related(vec![
+            prompt,
+            start(None),
+            call(3, "t1", "spawn_subagent", "{\"agentId\": \"k10\"}"),
+            stop
+        ]),
+        0
+    );
 }
