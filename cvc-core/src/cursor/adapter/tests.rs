@@ -322,3 +322,87 @@ fn a_read_short_of_time_leaves_the_window_for_later() {
     // Read once a run: an unreadable transcript is remembered as such.
     assert!(source.parsed.is_some());
 }
+
+/// Writes `cursor` as the committed cursor of `conversation_id`, as a batch
+/// would.
+fn commit_cursor(db: &Path, conversation_id: &str, cursor: &JsonlCursor) {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO harness_cursors(harness, cursor_key, kind, version, epoch, state, updated_at) VALUES ('cursor', ?1, ?2, ?3, ?4, ?5, 0)",
+            rusqlite::params![
+                conversation_id,
+                <JsonlCursor as CursorCodec>::KIND,
+                <JsonlCursor as CursorCodec>::VERSION,
+                cursor.epoch(),
+                cursor.encode().to_string()
+            ],
+        )
+        .unwrap();
+}
+
+/// A spool of two lines, the first recorded: its committed cursor rests
+/// after it.
+fn half_recorded(cvc: &Path, db: &Path, agent: &str) -> (PathBuf, u64) {
+    spool::append(cvc, &line(agent, 0)).unwrap();
+    spool::append(cvc, &line(agent, 1)).unwrap();
+    let path = spool::path(cvc, agent);
+    let opened = spool::open_for_read(
+        cvc,
+        agent,
+        &JsonlCursor::start(path.to_string_lossy()),
+        None,
+    )
+    .unwrap();
+    let one = spool::render(&line(agent, 0)).len() as u64;
+    commit_cursor(db, &format!("cursor:{agent}"), &opened.trusted.at(one));
+    (path, one)
+}
+
+/// `cvc delete-local` takes the recorded bytes out of the spool and leaves
+/// the rest (an open turn of a live session) to the normal flow, even when
+/// the conversation holds no thought any more.
+#[test]
+fn delete_local_purges_only_what_is_recorded() {
+    let temp = tempfile::TempDir::new().unwrap();
+    git2::Repository::init(temp.path()).unwrap();
+    let layout = RepositoryLayout::discover(temp.path()).unwrap();
+    let cvc = layout.cvc_dir();
+    fs::create_dir_all(&cvc).unwrap();
+    let store = crate::db::CvcStore::open(layout.db_path()).unwrap();
+    let (path, one) = half_recorded(&cvc, &layout.db_path(), "c1");
+    let before = fs::metadata(&path).unwrap().len();
+    assert_eq!(
+        store.conversation_interaction_count("cursor:c1").unwrap(),
+        0
+    );
+    purge_after_delete(&store, &layout, "cursor:c1").unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), before - one);
+    // Another agent's conversation is left alone.
+    purge_after_delete(&store, &layout, "codex:c1").unwrap();
+}
+
+/// `settle` compacts only while the run's deadline allows: past it, the
+/// spool is left for the next run.
+#[test]
+fn settle_past_the_deadline_leaves_compaction_to_the_next_run() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().join("cvc");
+    fs::create_dir_all(&cvc).unwrap();
+    let db = cvc.join("index.db");
+    let store = crate::db::CvcStore::open(&db).unwrap();
+    let (path, one) = half_recorded(&cvc, &db, "r1");
+    let before = fs::metadata(&path).unwrap().len();
+    let root = located(&cvc, "r1", None).unwrap();
+    let run = |deadline| crate::harness::adapter::SettleRun {
+        finality: Finality::Incremental,
+        complete: true,
+        deadline,
+    };
+    Adapter
+        .settle(&root, &[], &store, &run(Some(Instant::now())))
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), before);
+    Adapter.settle(&root, &[], &store, &run(None)).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), before - one);
+}

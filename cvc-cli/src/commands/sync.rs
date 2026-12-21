@@ -632,10 +632,15 @@ pub async fn delete_local(id: &str) -> Result<()> {
         .map(|interaction| interaction.conversation_id);
     store.tombstone_local(&id, TombstoneReasonCode::UserRequested, None)?;
     // Cursor keeps hook events in a spool until they are recorded: what it
-    // still holds of recorded turns goes too, and all of it once the
-    // conversation holds nothing more.
-    if let Some(conversation) = conversation {
-        let layout = cvc_core::repository::RepositoryLayout::from_repository(repo)?;
+    // still holds of recorded turns goes too; what is not recorded yet stays.
+    // Only for a Cursor conversation: nothing about the repository's layout
+    // can fail the command for another agent's thought.
+    if let Some(conversation) = conversation.filter(|conversation| {
+        cvc_core::harness::HarnessId::from_conversation_id(conversation)
+            == Some(cvc_core::harness::HarnessId::Cursor)
+    }) {
+        let layout = cvc_core::repository::RepositoryLayout::from_repository(repo)
+            .context("the thought is suppressed, but Cursor's spool could not be purged")?;
         cvc_core::cursor::adapter::purge_after_delete(&store, &layout, &conversation)
             .context("the thought is suppressed, but Cursor's spool could not be purged")?;
     }

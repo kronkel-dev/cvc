@@ -582,10 +582,29 @@ impl RecordSource for Adapter {
         root: &Located<Source>,
         members: &[Located<Source>],
         store: &crate::db::CvcStore,
-        _finality: Finality,
+        run: &crate::harness::adapter::SettleRun,
     ) -> Result<(), CursorIngestError> {
         for located in std::iter::once(root).chain(members) {
-            compact_recorded(store, &located.source.cvc_dir, &located.conversation_id)?;
+            // Never past the run's deadline: the next run compacts.
+            if run
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                break;
+            }
+            match compact_recorded(
+                store,
+                &located.source.cvc_dir,
+                &located.conversation_id,
+                run.deadline,
+            ) {
+                Err(CursorIngestError::Io(error))
+                    if error.kind() == std::io::ErrorKind::WouldBlock && run.deadline.is_some() =>
+                {
+                    break
+                }
+                other => other?,
+            }
         }
         Ok(())
     }
@@ -687,6 +706,7 @@ fn compact_recorded(
     store: &crate::db::CvcStore,
     cvc_dir: &Path,
     conversation_id: &str,
+    deadline: Option<Instant>,
 ) -> Result<(), CursorIngestError> {
     let agent = agent_id(conversation_id);
     if !is_safe_identifier(agent) {
@@ -697,14 +717,15 @@ fn compact_recorded(
         .as_ref()
         .map(<JsonlCursor as crate::harness::cursor::CursorCodec>::decode_stored)
     {
-        spool::open_for_read(cvc_dir, agent, &committed, None)?;
+        spool::open_for_read(cvc_dir, agent, &committed, deadline)?;
     }
     Ok(())
 }
 
 /// After `cvc delete-local` of an interaction of `conversation_id`: what the
-/// conversation's spool still holds of recorded turns is removed, and the
-/// whole spool when the conversation holds no interaction any more.
+/// conversation's spool still holds of recorded turns (everything before its
+/// committed cursor) is removed. What is not recorded yet, the open turn of
+/// a session still running included, stays to the normal flow.
 pub fn purge_after_delete(
     store: &crate::db::CvcStore,
     layout: &RepositoryLayout,
@@ -716,12 +737,7 @@ pub fn purge_after_delete(
     {
         return Ok(());
     }
-    let cvc_dir = layout.cvc_dir();
-    if store.conversation_interaction_count(conversation_id)? == 0 {
-        spool::remove(&cvc_dir, agent)?;
-        return Ok(());
-    }
-    compact_recorded(store, &cvc_dir, conversation_id)
+    compact_recorded(store, &layout.cvc_dir(), conversation_id, None)
 }
 
 /// The transcript at `transcript`, read whole (bounded) and parsed. It only

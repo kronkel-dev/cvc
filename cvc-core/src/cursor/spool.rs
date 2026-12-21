@@ -201,8 +201,12 @@ fn lock(cvc_dir: &Path, conversation: &str, deadline: Option<Instant>) -> io::Re
     let wait = deadline.map_or(LOCK_WAIT, |deadline| {
         LOCK_WAIT.min(deadline.saturating_duration_since(Instant::now()))
     });
-    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, wait)?
-        .ok_or_else(|| other("another cvc process held the Cursor spool's lock"))
+    FamilyLock::acquire(cvc_dir, LOCK_NAME, conversation, wait)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another cvc process held the Cursor spool's lock",
+        )
+    })
 }
 
 /// The compaction files a killed compaction of `spool` left beside it
