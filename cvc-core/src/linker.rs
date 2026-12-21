@@ -113,9 +113,10 @@ pub fn link_current_commit_with_policy(
         .map_err(|error| LinkerError::Origin(error.to_string()))?;
 
     // A harness that records its own commit evidence links its thoughts by
-    // that evidence alone (`HarnessId::links_only_by_own_commit_evidence`):
-    // the window would hand another session's commit its finished or undone
-    // responses.
+    // that evidence alone (`HarnessId::links_only_by_own_commit_evidence`;
+    // every harness, Claude Code included): the window would hand another
+    // session's commit its finished or undone responses. MCP, VS Code and
+    // legacy rows keep the window.
     let excluded: Vec<&str> = HarnessId::ALL
         .into_iter()
         .filter(|harness| harness.links_only_by_own_commit_evidence())

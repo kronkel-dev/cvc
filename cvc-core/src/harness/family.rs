@@ -29,9 +29,15 @@
 //!
 //! [`link_family_commits`] rescues exactly those responses. For each commit a
 //! session's own Git tool call created (verified against the repository, never
-//! trusted from the text alone), it links the family's still-floating
-//! responses up to the commit, segmented so each commit claims only the
-//! reasoning since the previous one. Links are `generated`: the honest
+//! trusted from the text alone, and only while HEAD of the run's worktree, a
+//! local branch, a remote-tracking branch or a tag still reaches it), it
+//! links the family's still-floating responses up to the commit, segmented so
+//! each commit claims only the reasoning since the previous one.
+//!
+//! The rescue is the only way a harness's thoughts reach a commit: the
+//! post-commit linker leaves every harness's captures alone
+//! ([`HarnessId::links_only_by_own_commit_evidence`]), Claude Code's included
+//! since 0.8.0. Links are `generated`: the honest
 //! existing relation, recorded through the same trusted batch path the linker
 //! uses, with no wire-format change.
 //!
@@ -224,7 +230,8 @@ pub fn resolve_commit(
 
 /// Links floating responses of `family` to the commits any of its records
 /// reported creating, and returns the new links. Fail-closed: an
-/// unresolvable or implausibly timed candidate is skipped, and only
+/// unresolvable or implausibly timed candidate, or one that nothing reaches
+/// any more (an amend or a reset left it behind), is skipped, and only
 /// genuinely floating interactions of this worktree, this family and the
 /// family's claimed source are touched, so an already-linked response (by
 /// the linker or a previous ingest) is never disturbed, and no response is
@@ -245,7 +252,6 @@ pub fn link_family_commits(
         responses,
         &[],
         linked_by,
-        false,
         &[],
     )
     .map(|rescued| rescued.links)
@@ -285,16 +291,17 @@ impl UndoneSpan {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rescued {
     pub(crate) links: FamilyLinks,
-    /// Replayed commits that HEAD and the local branches no longer reach:
-    /// they bounded the segments and claimed nothing.
+    /// Replayed commits that nothing reaches any more: they bounded the
+    /// segments and claimed nothing.
     pub(crate) unreachable: usize,
 }
 
 /// [`link_family_commits`] over this run's `responses` and the family's
 /// `replayed` evidence, all of it reported in this worktree (see the module
-/// docs). A commit both name is this run's. With `reached_only`, the
-/// commits this run read are held to the replayed ones' reachability.
-/// Undone responses are never linked: no response in `undone` is claimed.
+/// docs). A commit both name is this run's. Every commit, this run's and
+/// replayed, claims something only while it is reached ([`reachable`]); one
+/// that is not still bounds the segments. Undone responses are never
+/// linked: no response in `undone` is claimed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn link_family_evidence(
     repo: &Repository,
@@ -304,7 +311,6 @@ pub(crate) fn link_family_evidence(
     responses: &[CommitBearingResponse],
     replayed: &[ReplayedCommit],
     linked_by: Option<&str>,
-    reached_only: bool,
     undone: &[UndoneSpan],
 ) -> Result<Rescued, DbError> {
     if responses.is_empty() && replayed.is_empty() {
@@ -412,25 +418,25 @@ pub(crate) fn link_family_evidence(
         replays.retain(|(_, _, time)| *time >= floor);
     }
     let mut unreachable = 0;
-    if reached_only {
-        let this_run: Vec<(Oid, String, i64)> = verified
-            .iter()
-            .filter(|commit| commit.claims == Claims::ThisRun)
-            .filter_map(|commit| {
-                Some((
-                    Oid::from_str(&commit.sha).ok()?,
-                    commit.sha.clone(),
-                    commit.time,
-                ))
-            })
-            .collect();
-        let reached = reachable(repo, &this_run);
-        for commit in &mut verified {
-            if commit.claims == Claims::ThisRun
-                && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
-            {
-                commit.claims = Claims::Nothing;
-            }
+    // A commit this run read that an amend or a reset has left behind
+    // claims nothing, as a replayed one does not; it still bounds.
+    let this_run: Vec<(Oid, String, i64)> = verified
+        .iter()
+        .filter(|commit| commit.claims == Claims::ThisRun)
+        .filter_map(|commit| {
+            Some((
+                Oid::from_str(&commit.sha).ok()?,
+                commit.sha.clone(),
+                commit.time,
+            ))
+        })
+        .collect();
+    let reached = reachable(repo, &this_run);
+    for commit in &mut verified {
+        if commit.claims == Claims::ThisRun
+            && !Oid::from_str(&commit.sha).is_ok_and(|oid| reached.contains(&oid))
+        {
+            commit.claims = Claims::Nothing;
         }
     }
     let reached = reachable(repo, &replays);

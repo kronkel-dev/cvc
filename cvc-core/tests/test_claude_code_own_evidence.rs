@@ -308,8 +308,9 @@ fn response(request: &str) -> InteractionId {
 }
 
 /// #256: a finished session's context-free responses, and a commit someone
-/// else makes in the same worktree afterwards. Today the post-commit linker
-/// gives that commit every one of them, as `temporal` links.
+/// else makes in the same worktree afterwards. Until 0.8.0 the post-commit
+/// linker gave that commit every one of them, as `temporal` links. Now it
+/// gives them nothing; an MCP thought keeps the time window.
 #[test]
 fn a_finished_sessions_context_free_responses_and_anothers_commit() {
     let fixture = Fixture::new();
@@ -325,23 +326,18 @@ fn a_finished_sessions_context_free_responses_and_anothers_commit() {
 
     // Someone else's commit, which the session never reported.
     let sha = fixture.commit_at("other.rs", t);
-    assert_eq!(fixture.post_commit(&store), 3);
+    assert_eq!(fixture.post_commit(&store), 1, "the MCP thought only");
     for request in ["req_A", "req_B"] {
-        assert_eq!(
-            links(&store, &response(request)),
-            [(sha.clone(), "temporal".to_owned())],
-            "{request}"
-        );
+        assert!(links(&store, &response(request)).is_empty(), "{request}");
     }
-    // An MCP thought keeps the time window.
     assert_eq!(links(&store, &mcp), [(sha, "temporal".to_owned())]);
 }
 
 /// #256: a turn that edited a file and was then undone with `/rewind` (the
 /// transcript keeps it, and the conversation goes on from before it). The
-/// person later writes that file and commits. Today the undone turn's context
-/// path overlaps the commit, so the linker links it, and with it every other
-/// response of the session, as `generated`.
+/// person later writes that file and commits. Until 0.8.0 the undone turn's
+/// context path overlapped the commit, so the linker linked it, and with it
+/// every other response of the session, as `generated`. Now nothing is.
 #[test]
 fn a_rewound_turn_and_a_later_commit_of_the_file_it_touched() {
     let fixture = Fixture::new();
@@ -365,22 +361,22 @@ fn a_rewound_turn_and_a_later_commit_of_the_file_it_touched() {
     let path = fixture.write_transcript(&script.lines);
     assert_eq!(fixture.ingest(&store, &path).inserted, 3);
 
-    let sha = fixture.commit_at("feature.rs", t);
-    assert_eq!(fixture.post_commit(&store), 3);
+    fixture.commit_at("feature.rs", t);
+    assert_eq!(fixture.post_commit(&store), 0);
     for request in ["req_A", "req_B", "req_C"] {
-        assert_eq!(
-            links(&store, &response(request)),
-            [(sha.clone(), "generated".to_owned())],
-            "{request}"
-        );
+        assert!(links(&store, &response(request)).is_empty(), "{request}");
     }
+    // The session's next ingest finds no commit of its own: still nothing.
+    let report = fixture.ingest(&store, &path);
+    assert_eq!(report.linked_from_commits, 0, "{report:?}");
 }
 
 /// The session's own commit. The post-commit hook runs before the
-/// committing response is in the store, and links the reasoning before it
-/// that is; the session's next ingest reads the commit in its own output and
-/// links the committing response. Either way the session's reasoning up to
-/// its commit ends linked to it, and nothing after it is.
+/// committing response is in the store and now links none of the session's
+/// thoughts; the session's next ingest reads the commit in its own output
+/// and links the committing response and the reasoning before it. Until
+/// 0.8.0 the hook linked that reasoning by path and the ingest only the
+/// committing response: the links end the same.
 #[test]
 fn the_sessions_own_commit_links_its_reasoning() {
     let fixture = Fixture::new();
@@ -402,7 +398,7 @@ fn the_sessions_own_commit_links_its_reasoning() {
     assert_eq!(fixture.ingest(&store, &path).inserted, 1);
 
     let sha = fixture.commit_at("feature.rs", t);
-    assert_eq!(fixture.post_commit(&store), 1, "today: req_A, by path");
+    assert_eq!(fixture.post_commit(&store), 0);
 
     let committed = script.call(
         &edited,
@@ -416,7 +412,7 @@ fn the_sessions_own_commit_links_its_reasoning() {
     fixture.write_transcript(&script.lines);
     let report = fixture.ingest(&store, &path);
     assert_eq!(report.inserted, 2, "{report:?}");
-    assert_eq!(report.linked_from_commits, 1, "today: req_B only");
+    assert_eq!(report.linked_from_commits, 2, "req_A and req_B");
 
     for request in ["req_A", "req_B"] {
         assert_eq!(
@@ -430,7 +426,10 @@ fn the_sessions_own_commit_links_its_reasoning() {
 
 /// #251: the session committed, then amended the commit before its next
 /// ingest. The transcript still names the first commit, which no branch,
-/// tag or HEAD reaches any more. Today the rescue links to it anyway.
+/// tag or HEAD reaches any more. Until 0.8.0 the rescue of Claude Code's
+/// 0.7.x-compatible entry points linked to it anyway. Now that commit claims
+/// nothing, and still bounds: the amended commit, which the amend's own
+/// output names, claims only what came after the first.
 #[test]
 fn a_commit_amended_away_before_the_ingest() {
     let fixture = Fixture::new();
@@ -448,21 +447,30 @@ fn a_commit_amended_away_before_the_ingest() {
         json!({"command": "git commit -am greeting"}),
         &format!("[main {}] greeting\n 1 file changed", &sha[..7]),
     );
-    script.say(&committed, "req_C", t + 5, "Committed.");
+    let fix = script.say(&committed, "req_C", t + 5, "The message needs fixing.");
     let amended = fixture.amend(t + 10);
     assert_ne!(amended, sha);
+    let amending = script.call(
+        &fix,
+        "req_D",
+        t + 8,
+        "Bash",
+        json!({"command": "git commit --amend -m 'greeting: add'"}),
+        &format!("[main {}] greeting: add\n 1 file changed", &amended[..7]),
+    );
+    script.say(&amending, "req_E", t + 20, "Amended.");
 
     let path = fixture.write_transcript(&script.lines);
     let report = fixture.ingest(&store, &path);
-    assert_eq!(report.inserted, 3, "{report:?}");
-    assert_eq!(
-        report.linked_from_commits, 2,
-        "today: linked to a lost commit"
-    );
-    for request in ["req_A", "req_B"] {
+    assert_eq!(report.inserted, 5, "{report:?}");
+    assert_eq!(report.linked_from_commits, 2, "req_C and req_D");
+    for request in ["req_A", "req_B", "req_E"] {
+        assert!(links(&store, &response(request)).is_empty(), "{request}");
+    }
+    for request in ["req_C", "req_D"] {
         assert_eq!(
             links(&store, &response(request)),
-            [(sha.clone(), "generated".to_owned())],
+            [(amended.clone(), "generated".to_owned())],
             "{request}"
         );
     }
