@@ -114,16 +114,16 @@
 The intended primary VS Code workflow is now the passive watcher for **VS Code + GitHub Copilot**. For this workflow, the extension reads GitHub Copilot chat session files stored locally by VS Code. The separate chat participant remains legacy behavior and should not be treated as the recommended getting-started path in user-facing guides.
 
 ### Branding Update
-The extension has been rebranded from "CVC" to **Volute CVC**. Key changes:
+The extension has been rebranded from "CVC" to **Kronkel CVC**. Key changes:
 
 - Extension name: `volute-vc`
-- Display name: `Volute CVC`
+- Display name: `Kronkel CVC`
 - Chat participant: `@volute`
 - Command prefix: `volute.*`
 - Settings prefix: `volute.*`
 
 ### Brand Colors Applied
-The Volute CVC brand colors have been applied to the webview:
+The Kronkel CVC brand colors have been applied to the webview:
 - **Git Orange** (`#F05032`) - Response section accent, errors
 - **Electric Teal** (`#64FFDA`) - Prompt section accent, buttons, links
 - **Cognitive Navy** (`#0A192F`) - Backgrounds

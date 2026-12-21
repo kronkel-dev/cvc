@@ -12,7 +12,7 @@
 
 import { readHostedConfig } from '../src/lib/hostedConfig'
 
-export const SITE_NAME = 'Volute CVC Reviewer'
+export const SITE_NAME = 'Kronkel CVC Reviewer'
 
 // The size the platform renders the card at.
 const IMAGE_WIDTH = 1200
