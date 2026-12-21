@@ -1,8 +1,8 @@
-# Project Design: Volute CVC VS Code Extension
+# Project Design: Kronkel CVC VS Code Extension
 
 ## 1. Executive Summary
 
-The **Volute CVC VS Code Extension** is the primary "Head" of the system for developers using VS Code, Cursor, or Windsurf (where extensions are supported). It serves two critical functions:
+The **Kronkel CVC VS Code Extension** is the primary "Head" of the system for developers using VS Code, Cursor, or Windsurf (where extensions are supported). It serves two critical functions:
 
 1. **Input (The Passive Observer):** After local capture acknowledgement, reads only the exact current workspace's GitHub Copilot Chat session storage files. It can capture prompts, responses, optional exposed reasoning, tool metadata, and context patches available in that workflow without changing the user's normal Copilot flow.
 
@@ -157,7 +157,7 @@ A dedicated Tree View in the Side Bar (or Explorer Container).
 
 ### 3.4 Feature D: Sharing With a Remote in a Terminal
 
-**`Volute: Share with Remote in Terminal`** (`volute.shareRemote`) hands sharing to the CLI. The extension records no consent and answers no typed phrase: every share ends in the CLI's own typed challenge at a terminal.
+**`Kronkel: Share with Remote in Terminal`** (`volute.shareRemote`) hands sharing to the CLI. The extension records no consent and answers no typed phrase: every share ends in the CLI's own typed challenge at a terminal.
 
 - **Linux and macOS, CLI 0.7.1 or later:** runs `cvc conversations` in a terminal that takes the keyboard focus, with no input boxes. The CLI's interactive view picks the conversation (nested subagent conversations included) and the remote, and shares, unshares and publishes through the same typed phrases as the matching commands. The view needs a terminal of at least 60 columns by 12 rows; in a smaller panel the CLI prints the plain listing and says why.
 

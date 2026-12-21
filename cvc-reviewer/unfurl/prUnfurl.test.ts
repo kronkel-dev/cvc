@@ -22,14 +22,14 @@ const PAGE = `${REVIEWER}/pr/meirka8/volute/184`
 const LINK: PrLink = { owner: 'meirka8', repo: 'volute', pr: '184', thoughtCount: null }
 const SHELL = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 
-const TITLE = 'meirka8/volute #184 · Volute CVC Reviewer'
+const TITLE = 'meirka8/volute #184 · Kronkel CVC Reviewer'
 const DESCRIPTION = 'Review the captured coding context of meirka8/volute pull request #184 alongside its diff.'
 const IMAGE = 'https://www.cvc.dev/api/og?owner=meirka8&repo=volute&pr=184'
 const IMAGE_ALT = 'Preview card for meirka8/volute pull request #184'
 
 const EXPECTED_TAGS: Array<[string, string]> = [
   ['og:type', 'website'],
-  ['og:site_name', 'Volute CVC Reviewer'],
+  ['og:site_name', 'Kronkel CVC Reviewer'],
   ['og:title', TITLE],
   ['og:description', DESCRIPTION],
   ['og:url', PAGE],
@@ -69,7 +69,7 @@ describe('escapeHtml', () => {
   })
 
   it('leaves other text as it is', () => {
-    expect(escapeHtml('meirka8/volute #184 · Volute CVC Reviewer')).toBe('meirka8/volute #184 · Volute CVC Reviewer')
+    expect(escapeHtml('meirka8/volute #184 · Kronkel CVC Reviewer')).toBe('meirka8/volute #184 · Kronkel CVC Reviewer')
   })
 })
 
@@ -205,7 +205,7 @@ describe('buildPrUnfurlTags', () => {
     expect(markup).not.toMatch(/&(?!amp;|lt;|gt;|quot;|#39;)/)
 
     const tags = new Map(previewTags(markup))
-    expect(tags.get('og:title')).toBe(`"><script>alert(1)</script>/x' onload='y #1&2 · Volute CVC Reviewer`)
+    expect(tags.get('og:title')).toBe(`"><script>alert(1)</script>/x' onload='y #1&2 · Kronkel CVC Reviewer`)
     expect(tags.get('og:image')).toBe(
       "https://example.com/a&b'c/api/og?owner=%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E&repo=x%27+onload%3D%27y&pr=1%262&thoughtCount=%3C7%3E",
     )
