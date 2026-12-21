@@ -171,7 +171,18 @@ fn a_spooled_event_is_sealed() {
     let Kind::Tool(tool) = sealed.kind else {
         panic!("a tool event");
     };
-    assert!(tool.output.unwrap().contains(redact::WITHHELD));
+    // The value printed alone is replaced because it was learned from the
+    // assignment; the assignment itself is then redacted by the scrub.
+    assert_eq!(
+        tool.input.unwrap()["command"],
+        json!(format!("echo {}", redact::WITHHELD))
+    );
+    let output = tool.output.unwrap();
+    assert!(
+        output.contains(redact::WITHHELD)
+            || !crate::privacy::redaction_marker_spans(&output).is_empty(),
+        "{output}"
+    );
 }
 
 fn line(conversation: &str, n: i64) -> SpoolLine {

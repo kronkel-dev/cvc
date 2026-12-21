@@ -111,11 +111,15 @@ describe('a name that holds a secret, and its value', () => {
     }
   });
 
-  it('needs the name to start a word: a longer word that ends in it is not the name', () => {
-    expect(looksLikeSecret('mypassword=12345678')).toBe(false);
+  it('takes a name that ends in the word, whatever is before it, and not a word that goes on after it', () => {
+    expect(looksLikeSecret('mypassword=12345678')).toBe(true);
     expect(looksLikeSecret('my password=12345678')).toBe(true);
     expect(looksLikeSecret('(password=12345678)')).toBe(true);
-    expect(looksLikeSecret('x_token=12345678')).toBe(false); // an underscore is a character of the word
+    expect(looksLikeSecret('x_token=12345678')).toBe(true);
+    expect(looksLikeSecret('DB_PASSWORD=12345678')).toBe(true);
+    expect(looksLikeSecret('passwords=12345678')).toBe(false);
+    expect(looksLikeSecret('tokenizer=12345678')).toBe(false);
+    expect(looksLikeSecret('token_count=12345678')).toBe(false);
   });
 
   it('needs the value to be the next thing: a word between them is not the value', () => {
@@ -214,7 +218,9 @@ describe('an authorization header, a bearer token, and credentials in a URL', ()
     expect(looksLikeSecret('Bearerabcdef012345')).toBe(false); // no gap
     expect(looksLikeSecret('Authorization: abcdef012345')).toBe(true);
     expect(looksLikeSecret('authorization :   abcdef012345')).toBe(true);
-    expect(looksLikeSecret('Authorization: abcdef01234')).toBe(false);
+    // Eight to eleven characters are not a token here, but are a value given to a name that ends in `authorization`.
+    expect(looksLikeSecret('Authorization: abcdef01234')).toBe(true);
+    expect(looksLikeSecret('Authorization: abcdef0')).toBe(false);
     expect(looksLikeSecret('Authorization abcdef012345')).toBe(false); // no colon
     expect(looksLikeSecret('xBearer abcdef012345')).toBe(false);
   });
@@ -290,10 +296,10 @@ describe('a secret that comes after a character whose lower case is longer than 
     }
   });
 
-  it('is not made one by it: a name that is part of a longer word is still not a name, and a value that is not next is still not the value', () => {
+  it('is not made one by it: a word that goes on after a name is still not a name, and a value that is not next is still not the value', () => {
     for (const count of [1, 2, 4, 20]) {
       const dots = DOTTED.repeat(count);
-      expect(looksLikeSecret(`${dots} mypassword=12345678`)).toBe(false);
+      expect(looksLikeSecret(`${dots} passwords=12345678`)).toBe(false);
       expect(looksLikeSecret(`${dots} password is 12345678`)).toBe(false);
       expect(looksLikeSecret(`${dots} password=1234567`)).toBe(false);
       expect(looksLikeSecret(`${dots} xBearer abcdef0123456789ABCD`)).toBe(false);
@@ -315,6 +321,12 @@ describe('a secret that comes after a character whose lower case is longer than 
  */
 const WORD_START = String.raw`(?<![A-Za-z0-9_])`;
 const SPACE = String.raw`[ \t\n\v\f\r]`;
+/** What a name that holds a secret ends in; anything can come before it. */
+const ENDING = String.raw`(?:token|secret|passw(?:or)?d|pwd|passphrase|(?:api|access|private|secret|signing|encryption)[_.-]?key|credentials?|auth(?:orization)?)`;
+/** A quoted value: eight characters or more that are not the quote or a line break (a `"` or `'` can be escaped). */
+const QUOTED = String.raw`\\?"[^"\r\n]{8,}"|\\?'[^'\r\n]{8,}'|\x60[^\x60\r\n]{8,}\x60`;
+/** A character of a value that is not quoted. */
+const VALUE = String.raw`[^ \t\n\v\f\r'"\x60]`;
 const RULES: ReadonlyArray<readonly [string, RegExp]> = [
   ['private key', /-----BEGIN [\s\S]*?PRIVATE KEY-----/],
   ['github', new RegExp(`${WORD_START}(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)],
@@ -328,7 +340,8 @@ const RULES: ReadonlyArray<readonly [string, RegExp]> = [
   ['bearer', new RegExp(`${WORD_START}bearer${SPACE}+[A-Za-z0-9._~+/=-]{12,}`, 'i')],
   ['authorization', new RegExp(`${WORD_START}authorization${SPACE}*:${SPACE}*[A-Za-z0-9._~+/=-]{12,}`, 'i')],
   ['url', new RegExp(`(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^ \\t\\n\\v\\f\\r/:@]+:[^ \\t\\n\\v\\f\\r@]+@`)],
-  ['assignment', new RegExp(`${WORD_START}(?:aws_secret_access_key|api_key|api-key|apikey|secret|password|token)${SPACE}*[:=]${SPACE}*[^ \\t\\n\\v\\f\\r'"\`]{8,}`, 'i')],
+  ['assignment', new RegExp(`${ENDING}(?:\\\\?["'])?\\]?${SPACE}*(?::=|=>|[:=])${SPACE}*(?:${QUOTED}|(?:\\\\?["'\`])?${VALUE}{8,})`, 'i')],
+  ['flag', new RegExp(`--[A-Za-z0-9_.-]*${ENDING}[ \\t]+(?:${QUOTED}|[^ \\t\\n\\v\\f\\r'"\`<\\[-]${VALUE}{7,})`, 'i')],
 ];
 
 function isLongRun(text: string): boolean {
@@ -371,7 +384,10 @@ describe('looksLikeSecret against the rules written as regular expressions', () 
   const SPACES = [' ', '  ', '\t', '\n', '\r\n', '\v', '\f', '\u0008', '\u000e', '\u001f', '\u00a0', '\u3000', '\u2003', '\u200b', ''];
   const STOPPERS = [' ', '\n', '"', "'", '`', '.', ',', ';', ')', ']', '@', 'é', '\u200b', '\u{1f600}', 'İ', '', ''];
   const BEFORE = ['', '', '', ' ', '"', "'", '(', '=', ':', '/', '-', '.', 'x', 'X', '_', '9', 'é', 'İ', 'İİ', '\u200b', '\u00a0'];
-  const NAMES = ['aws_secret_access_key', 'api_key', 'api-key', 'apikey', 'secret', 'password', 'token', 'passwords', 'secrets', 'pass', 'tokens', 'key'];
+  const NAMES = [
+    'aws_secret_access_key', 'api_key', 'api-key', 'apikey', 'secret', 'password', 'token', 'passwords', 'secrets', 'pass', 'tokens', 'key',
+    'DB_PASSWORD', 'x_token', 'githubToken', 'service.secret', 'X-Api-Token', 'private_key', 'basic-auth', 'credentials', 'tokenizer', 'token_count', 'author',
+  ];
   const FILLER = ['the', 'value', 'was', 'retry', 'limit', 'src/lib/a.ts', 'path:src/payments', 'tool:Bash', 'commit', '5c1d8e2a-7f3b-4a96-b0c4-9e2d6f1a3b70', 'ghp', 'sk', 'eyJ', 'Bearer', 'bearer'];
 
   /** One part: a token, an assignment, a header, an address, a key, a run, or a word; cut near its threshold. */
@@ -388,12 +404,20 @@ describe('looksLikeSecret against the rules written as regular expressions', () 
       return pick(['eyJ', 'eyj', 'EYJ']) + piece() + pick(['.', '.', '..', '-']) + pick(['eyJ', '']) + piece() + pick(['.', '.', ',']) + piece() + stop;
     }
     if (kind === 6) return caseOf(pick(['bearer', 'authorization', 'Bearer', 'Authorization'])) + pick(SPACES) + pick([':', ':', ' ', '=', '']) + pick(SPACES) + pick(['', 'Bearer ', 'bearer\t']) + from(pick(BODIES), around(12)) + stop;
-    if (kind === 7) return pick(NAMES) + pick(SPACES) + pick(['=', ':', '=', ':', ' ', ':=', '==']) + pick(SPACES) + from(pick(BODIES.concat(['\'"`', 'a b'])), around(8)) + stop;
+    if (kind === 7) {
+      const close = pick(['', '', '', '"', "'", '\\"', ']', '"]', '\\']);
+      const open = pick(['', '', '', '"', "'", '`', '\\"', '\\`']);
+      return pick(NAMES) + close + pick(SPACES) + pick(['=', ':', '=', ':', ' ', ':=', '==', '=>', '=>']) + pick(SPACES) + open + from(pick(BODIES.concat(['\'"`', 'a b', 'a b\n'])), around(8)) + pick([stop, stop, open]);
+    }
     if (kind === 8) return caseOf(pick(NAMES)) + pick(SPACES) + pick(['=', ':']) + pick(SPACES) + from(pick(BODIES), around(8)) + stop;
     if (kind === 9) {
       return pick(['postgres', 'git+ssh', '1ttp', 'h', 'x.y-z+w', '', '_http', 'a1']) + pick(['://', '://', ':/', '//']) + from(pick(['abc', 'a:b', 'a@b', 'a/b', 'a b', '']), upto(5)) + pick([':', ':', '']) + from(pick(['abc12', 'a@b', 'a b', '']), upto(7)) + pick(['@', '@', ' ', '']) + pick(['db.internal/app', '']);
     }
     if (kind === 10) return pick(['-----BEGIN ', '-----BEGIN ', '----BEGIN ']) + pick(['RSA ', 'EC ', 'OPENSSH ', 'PUBLIC ', '', 'CERTIFICATE ']) + pick(['PRIVATE KEY-----', 'PRIVATE KEY----', 'PUBLIC KEY-----', 'private key-----']);
+    if (kind === 12) {
+      const open = pick(['', '', '', '"', "'", '`', '-', '<', '[', '\\"']);
+      return pick(['--', '--', '-', '--no-', '--db-', 'x--']) + caseOf(pick(NAMES)) + pick([' ', ' ', '\t', '  ', '=', '', '\n']) + open + from(pick(BODIES.concat(['a b'])), around(8)) + pick([stop, stop, open]);
+    }
     if (kind === 11) return from(pick(BODIES.concat(['abcdef0123456789ABCDEF', 'ghijklmnop', '0123456789'])), around(40)) + stop;
     return pick(FILLER);
   }

@@ -4,8 +4,8 @@
  *
  * The patterns are the high-signal ones of `scrub` in `cvc-core/src/privacy.rs` (read, not shared): a PEM private
  * key, the access keys and tokens that begin with a known prefix (AWS, GitHub, GitLab, OpenAI, Slack, Google), a JSON
- * web token, an authorization header or bearer token, credentials in a URL, and an assignment to a name such as
- * `password`, `token` or `api_key`; and, for the secrets that have no shape of their own (an AWS secret key, a
+ * web token, an authorization header or bearer token, credentials in a URL, and an assignment to a name that ends in
+ * `password`, `token`, `secret`, `api_key` or another word of `SECRET_NAME_ENDINGS` (`DB_PASSWORD`, `githubToken`); and, for the secrets that have no shape of their own (an AWS secret key, a
  * random key from a service with no prefix), a long run of the characters of base64 text that has an upper-case
  * letter, a lower-case letter and a digit. A hash is not taken for one: a commit hash, a SHA-256 and a UUID are all
  * hexadecimal digits (and dashes), and are searched for all the time, and a warning on every search for an id would
@@ -165,23 +165,92 @@ function hasUrlCredentials(text: string): boolean {
   return false;
 }
 
-const SECRET_NAMES = ['aws_secret_access_key', 'api_key', 'api-key', 'apikey', 'secret', 'password', 'token'] as const;
+/**
+ * What a name that holds a secret ends in, as `scrub` reads it (`CREDENTIAL_NAME_ENDING` in `cvc-core/src/privacy.rs`):
+ * whatever comes before the ending, so `DB_PASSWORD`, `service.token`, `githubToken`, `X-Api-Token` and `password` alone
+ * all do. A `…key` ending is the word before it and `key`, with `_`, `-`, `.` or nothing between them.
+ */
+const SECRET_NAME_ENDINGS: readonly string[] = [
+  'token',
+  'secret',
+  'password',
+  'passwd',
+  'pwd',
+  'passphrase',
+  'credential',
+  'credentials',
+  'auth',
+  'authorization',
+  ...['api', 'access', 'private', 'secret', 'signing', 'encryption'].flatMap((word) => ['', '_', '-', '.'].map((separator) => `${word}${separator}key`)),
+];
 
-/** `password = hunter2hunter2`, `token: abc...`: a name that holds a secret, and a value of eight characters or more. */
+/** A character of a name: [A-Za-z0-9_.-]. */
+const nameChar = (code: number) => isWord(code) || code === 0x2e || code === 0x2d;
+const isQuote = (code: number) => code === 0x22 || code === 0x27 || code === 0x60;
+/** A character of a value that is not quoted: not a space and not a quote. */
+const valueChar = (code: number) => !isSpace(code) && !isQuote(code);
+
+/**
+ * A value at `at`: a quote, eight characters or more that are not that quote or a line break, and the quote again (a `"` or a
+ * `'` can have a backslash before it, as in JSON inside JSON); or eight characters or more of `valueChar`, after an opening
+ * quote that is not closed (with or without a backslash) or none. A flag's value has no such opening quote, and its first
+ * character is not a dash or the start of a placeholder in a usage text (`--no-auth --verbose`, `--api-key <KEY>`).
+ */
+function hasValue(text: string, at: number, flag = false): boolean {
+  const escaped = text.charCodeAt(at) === 0x5c && isQuote(text.charCodeAt(at + 1));
+  const start = escaped ? at + 1 : at;
+  const quote = text.charCodeAt(start);
+  if (isQuote(quote)) {
+    if (!(escaped && quote === 0x60)) {
+      const inside = runOf(text, start + 1, (code) => code !== quote && code !== 0x0a && code !== 0x0d);
+      if (inside >= 8 && text.charCodeAt(start + 1 + inside) === quote) return true;
+    }
+    return !flag && runOf(text, start + 1, valueChar) >= 8;
+  }
+  if (flag && (quote === 0x2d || quote === 0x3c || quote === 0x5b)) return false;
+  return runOf(text, start, valueChar) >= 8;
+}
+
+/**
+ * A name that ends in a `SECRET_NAME_ENDINGS` and a value of eight characters or more: `DB_PASSWORD = hunter2hunter2`,
+ * `token: abc...`, `"serviceToken": "..."`, `NAME := v`, `NAME => v`, `[NAME] => v`, `--api-key=v` and `--api-key v`.
+ */
 function hasSecretAssignment(text: string): boolean {
   const lower = asciiLower(text);
-  for (const name of SECRET_NAMES) {
-    for (const at of occurrences(lower, name)) {
-      if (!startsWord(text, at)) continue;
-      let end = at + name.length;
-      end += runOf(text, end, isSpace);
-      const mark = text.charCodeAt(end);
-      if (mark !== 0x3a && mark !== 0x3d) continue;
-      end += 1 + runOf(text, end + 1, isSpace);
-      if (runOf(text, end, (code) => !isSpace(code) && code !== 0x27 && code !== 0x22 && code !== 0x60) >= 8) return true;
+  for (const ending of SECRET_NAME_ENDINGS) {
+    for (const at of occurrences(lower, ending)) {
+      const after = at + ending.length;
+      if (hasAssignmentAfter(text, after) || hasFlagValueAfter(text, at, after)) return true;
     }
   }
   return false;
+}
+
+/** After a name: a closing quote or bracket, `:=`, `=>`, `:` or `=`, and a value. */
+function hasAssignmentAfter(text: string, after: number): boolean {
+  let end = after;
+  if (text.charCodeAt(end) === 0x5c && (text.charCodeAt(end + 1) === 0x22 || text.charCodeAt(end + 1) === 0x27)) end += 2;
+  else if (text.charCodeAt(end) === 0x22 || text.charCodeAt(end) === 0x27) end++;
+  if (text.charCodeAt(end) === 0x5d) end++;
+  end += runOf(text, end, isSpace);
+  const mark = text.charCodeAt(end);
+  if (mark !== 0x3a && mark !== 0x3d) return false;
+  // `:=` and `=>` are one mark; `:` or `=` alone are another.
+  const next = text.charCodeAt(end + 1);
+  if ((mark === 0x3a && next === 0x3d) || (mark === 0x3d && next === 0x3e)) {
+    const value = end + 2 + runOf(text, end + 2, isSpace);
+    if (hasValue(text, value)) return true;
+  }
+  return hasValue(text, end + 1 + runOf(text, end + 1, isSpace));
+}
+
+/** A flag: `--`, then characters of a name up to the ending at `at`, spaces or tabs, and a flag's value (see `hasValue`). */
+function hasFlagValueAfter(text: string, at: number, after: number): boolean {
+  const gap = runOf(text, after, (code) => code === 0x20 || code === 0x09);
+  if (gap === 0 || at < 2) return false;
+  let start = at;
+  while (start > 0 && nameChar(text.charCodeAt(start - 1))) start--;
+  return text.slice(start, at).includes('--') && hasValue(text, after + gap, true);
 }
 
 /**

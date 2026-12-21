@@ -757,7 +757,7 @@ fn encrypted_and_unlisted_call_arguments_are_never_kept() {
     let arguments: Value = serde_json::from_str(&wait.arguments).unwrap();
     assert_eq!(arguments["timeout_ms"], 30000);
     assert_eq!(
-        arguments["fixture_secret"],
+        arguments["fixture_sealed"],
         "[cvc: encrypted, not recorded]"
     );
     for scenario in ["v0.177.4/spawn-root.jsonl", "v0.177.4/spawn-child.jsonl"] {
