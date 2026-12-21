@@ -2,12 +2,16 @@ import * as assert from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import test from "node:test";
-import { PRIVACY_STEP_ID, walkthroughStepId, WELCOME_WALKTHROUGH_ID } from "../walkthrough";
+import { PRIVACY_STEP_ID, walkthroughStep, WELCOME_WALKTHROUGH_ID } from "../walkthrough";
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8"));
 
-test("a walkthrough step id starts with the extension id", () => {
-  assert.strictEqual(walkthroughStepId("kronkel.cvc", "volute.welcome", "volute.welcome.privacy"), "kronkel.cvc#volute.welcome#volute.welcome.privacy");
+// VS Code's openWalkthrough takes a category string or { category, step }; see src/walkthrough.ts.
+test("a walkthrough step is the { category, step } object VS Code's openWalkthrough takes", () => {
+  assert.deepStrictEqual(walkthroughStep("kronkel.cvc", "volute.welcome", "volute.welcome.privacy"), {
+    category: "kronkel.cvc#volute.welcome",
+    step: "volute.welcome.privacy",
+  });
 });
 
 test("the privacy step is a step of the welcome walkthrough in the manifest", () => {

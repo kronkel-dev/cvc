@@ -27,7 +27,7 @@ npm install --global @kronkel/cvc
 cvc --version
 ```
 
-If you already installed `@kronkel/cvc-mcp` globally, run `npm uninstall --global @kronkel/cvc-mcp` first: the two packages provide the same commands, so npm reports `EEXIST`. MCP configurations that run `npx @kronkel/cvc-mcp` keep working.
+If you already installed `@kronkel/cvc-mcp` globally, run `npm uninstall --global @kronkel/cvc-mcp` first: the two packages provide the same commands, so npm reports `EEXIST`. MCP configurations that run `npx @volute_cvc/cvc-mcp` stay on 0.7.2 and should switch to `npx @kronkel/cvc-mcp`.
 
 **Coming from `@volute_cvc/...`?** Up to v0.7.2 the launcher was published as `@volute_cvc/cvc` and `@volute_cvc/cvc-mcp`. From v0.8.0 it is published only as `@kronkel/cvc` and `@kronkel/cvc-mcp`, and the old names receive no further releases: run `npm uninstall --global @volute_cvc/cvc @volute_cvc/cvc-mcp`, install the new name, and change `npx @volute_cvc/cvc-mcp` in MCP configurations to `npx @kronkel/cvc-mcp`.
 

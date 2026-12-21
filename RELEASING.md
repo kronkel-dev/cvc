@@ -488,7 +488,9 @@ For a failed external job, first use **Re-run failed jobs** on the original work
 while its artifacts remain available. Never republish a successful channel.
 
 Marketplace publishing is convergent: the publish step queries the Marketplace for the
-targets already live at the release version, publishes only the missing ones, retries
+targets already live at the release version (for an extension never listed, such as
+`kronkel.cvc` before its first release, `vsce` 4.1.0 prints `undefined` and exits 0, which
+the script reads as an empty listing; any other unreadable reply aborts), publishes only the missing ones, retries
 transient gallery timeouts (re-checking liveness before each retry, since a timed-out
 upload can succeed server-side), then waits up to 10 minutes, polling every 30 seconds,
 for the listing to show every target. It fails only if a target is still not listed,

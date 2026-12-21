@@ -14,7 +14,7 @@ import { getActiveWorkspaceRoot } from "./setup/workspaceRoot";
 import { getTrustedGitPath } from "./setup/gitPath";
 import { BindingToken } from "./setup/bindingToken";
 import { resolveShareFlow } from "./setup/shareFlow";
-import { PRIVACY_STEP_ID, walkthroughStepId, WELCOME_WALKTHROUGH_ID } from "./walkthrough";
+import { PRIVACY_STEP_ID, walkthroughStep, WELCOME_WALKTHROUGH_ID } from "./walkthrough";
 
 let client: VoluteLanguageClient | undefined;
 let chatSessionWatcher: ChatSessionWatcher | undefined;
@@ -76,7 +76,7 @@ async function showPrivacyNotice(extensionId: string): Promise<void> {
     "Open terminal to acknowledge",
   );
   if (choice === "Learn more") {
-    await vscode.commands.executeCommand("workbench.action.openWalkthrough", walkthroughStepId(extensionId, WELCOME_WALKTHROUGH_ID, PRIVACY_STEP_ID));
+    await vscode.commands.executeCommand("workbench.action.openWalkthrough", walkthroughStep(extensionId, WELCOME_WALKTHROUGH_ID, PRIVACY_STEP_ID));
   } else if (choice === "Open terminal to acknowledge") {
     await vscode.commands.executeCommand("volute.acknowledgePrivacyCapture");
   }

@@ -2,7 +2,7 @@
 
 Launcher for [Kronkel CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
 
-> **Using the `cvc` command line?** Install [`@kronkel/cvc`](https://www.npmjs.com/package/@kronkel/cvc) instead: `npm install --global @kronkel/cvc`. It is this same launcher published under a name for the CLI. This package, `@kronkel/cvc-mcp`, is still published with every release, so MCP client configurations that run `cvc-mcp` keep working unchanged, and ones that run `npx @kronkel/cvc-mcp` are the supported form.
+> **Using the `cvc` command line?** Install [`@kronkel/cvc`](https://www.npmjs.com/package/@kronkel/cvc) instead: `npm install --global @kronkel/cvc`. It is this same launcher published under a name for the CLI. This package, `@kronkel/cvc-mcp`, is published with every release. MCP client configurations that run `npx @volute_cvc/cvc-mcp` stay on 0.7.2 and should switch to `npx @kronkel/cvc-mcp`.
 
 This package downloads the released CVC binaries for your platform and runs them. It provides three commands:
 

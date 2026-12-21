@@ -56,9 +56,9 @@ npm uninstall --global @volute_cvc/cvc @volute_cvc/cvc-mcp
 npm install --global @kronkel/cvc
 ```
 
-## Already using `@kronkel/cvc-mcp`?
+## Using `@kronkel/cvc-mcp` for MCP?
 
-MCP client configurations that run `cvc-mcp` or `npx @kronkel/cvc-mcp` keep working, and that package is still published with every release. To move a global install over for the command line:
+`@kronkel/cvc-mcp` is published with every release. MCP client configurations that run `npx @volute_cvc/cvc-mcp` stay on 0.7.2 and should switch to `npx @kronkel/cvc-mcp`. To move a global install over for the command line:
 
 ```bash
 npm uninstall --global @kronkel/cvc-mcp

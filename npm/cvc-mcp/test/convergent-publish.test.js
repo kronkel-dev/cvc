@@ -91,6 +91,8 @@ test('the real npm lookup tells a missing version from every registry failure', 
   const replies = {
     listed: [(res, name) => json(res, packument(name, ['0.0.0', VERSION])), PUBLISHED],
     'other-version-only': [(res, name) => json(res, packument(name, ['0.0.0'])), UNPUBLISHED],
+    // The bootstrap placeholders of a never-released name: 0.0.0 and npm's own 0.0.0-stage stub.
+    placeholders: [(res, name) => json(res, packument(name, ['0.0.0-stage', '0.0.0'])), UNPUBLISHED],
     'no-such-name': [res => json(res, { error: 'Not found' }, 404), UNPUBLISHED],
     'http-401': [res => json(res, { error: 'Unauthorized' }, 401), /E401/],
     'http-403': [res => json(res, { error: 'Forbidden' }, 403), /E403/],
