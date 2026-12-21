@@ -257,20 +257,16 @@ fn a_session_through_the_hooks_is_recorded_once_and_its_commit_linked() {
     fixture.cvc_ok(&["ingest", "cursor", "--scan"]);
     fixture.cvc_ok(&["ingest", "cursor", "--scan", "--rescan"]);
     assert_eq!(thoughts(&fixture), before);
-    // Everything of the session is recorded, so its spool is gone. The
-    // subagent's own events, which this build does not record yet (#200),
-    // are the only ones left, and the status counts them.
-    let spool = spool_bytes(&fixture);
+    // Everything is recorded, the subagent's turn included, so no spool,
+    // no mark and no compaction file is left, and the status names none.
+    assert_eq!(spool_bytes(&fixture), "", "a spool still holds text");
     assert!(
-        !spool.contains(&format!("\"conversation\":\"{PARENT}\"")),
-        "{spool}"
+        spool_files(&fixture).is_empty(),
+        "{:?}",
+        spool_files(&fixture)
     );
-    assert_eq!(spool_files(&fixture).len(), 1);
     let status = fixture.cvc_ok(&["harness", "status", "cursor"]);
-    assert!(
-        status.contains("1 Cursor spool(s), 1 of them subagents'"),
-        "{status}"
-    );
+    assert!(!status.contains("spool"), "{status}");
 }
 
 fn spool_files(fixture: &Fixture) -> Vec<PathBuf> {

@@ -322,3 +322,101 @@ fn a_read_short_of_time_leaves_the_window_for_later() {
     // Read once a run: an unreadable transcript is remembered as such.
     assert!(source.parsed.is_some());
 }
+
+fn copy_for(child: &str, parent: &str) -> SpoolLine {
+    let mut copy = line(child, 1);
+    copy.subagent = true;
+    copy.event.kind = Kind::SubagentStart(event::Subagent {
+        child: child.to_owned(),
+        parent: Some(parent.to_owned()),
+        task: Some("a task".to_owned()),
+        ..event::Subagent::default()
+    });
+    copy
+}
+
+fn root_located(cvc: &Path, agent: &str) -> Located<Source> {
+    located(cvc, agent, None).unwrap()
+}
+
+/// Once the root is finished (a final run that leaves its spool empty), the
+/// spools of its subagents that no relation confirms are removed with their
+/// marks; a subagent of another session stays, and nothing goes while the
+/// root still has events to record.
+#[test]
+fn a_finished_roots_unconfirmed_subagent_spools_are_removed() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().join("cvc");
+    fs::create_dir_all(&cvc).unwrap();
+    let store = crate::db::CvcStore::open(cvc.join("index.db")).unwrap();
+    spool::append(&cvc, &copy_for("k1", "r1")).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::append(&cvc, &copy_for("k2", "other")).unwrap();
+    spool::mark_subagent(&cvc, "k2", Some("other")).unwrap();
+    spool::append(&cvc, &line("r1", 0)).unwrap();
+    let root = root_located(&cvc, "r1");
+    // The root still holds events: nothing of its subagents goes.
+    Adapter.settle(&root, &[], &store, Finality::Final).unwrap();
+    assert!(spool::path(&cvc, "k1").exists());
+    spool::remove(&cvc, "r1").unwrap();
+    // An incremental run leaves them too.
+    Adapter
+        .settle(&root, &[], &store, Finality::Incremental)
+        .unwrap();
+    assert!(spool::path(&cvc, "k1").exists());
+    Adapter.settle(&root, &[], &store, Finality::Final).unwrap();
+    assert!(!spool::path(&cvc, "k1").exists());
+    assert_eq!(spool::subagent_mark(&cvc, "k1"), None);
+    assert!(spool::path(&cvc, "k2").exists());
+    assert_eq!(
+        spool::subagent_mark(&cvc, "k2"),
+        Some(Some("other".to_owned()))
+    );
+}
+
+/// A subagent's spool is a subagent's by its mark, whatever its first line:
+/// a scan never takes it for a session, and a hook naming it ingests the
+/// session at the top of its family.
+#[test]
+fn a_marked_subagent_is_never_taken_for_a_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cvc = temp.path().to_path_buf();
+    // Its own event first, unmarked, as a Cursor-format tool event would be.
+    spool::append(&cvc, &line("k1", 0)).unwrap();
+    spool::append(&cvc, &copy_for("k1", "r1")).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::append(&cvc, &copy_for("g1", "k1")).unwrap();
+    spool::mark_subagent(&cvc, "g1", Some("k1")).unwrap();
+    let listed = spool::conversations(&cvc);
+    assert!(listed.iter().all(|spooled| spooled.subagent), "{listed:?}");
+    assert_eq!(root_of(&cvc, "g1"), Some("r1".to_owned()));
+    assert_eq!(root_of(&cvc, "r1"), Some("r1".to_owned()));
+    spool::mark_subagent(&cvc, "u1", None).unwrap();
+    assert_eq!(root_of(&cvc, "u1"), None);
+}
+
+/// A hook naming a subagent locates the session at the top of its family,
+/// and one naming a subagent whose parent is not known yet locates it as a
+/// subagent, never as a session.
+#[test]
+fn a_hook_of_a_subagent_locates_its_family_root() {
+    let temp = tempfile::TempDir::new().unwrap();
+    git2::Repository::init(temp.path()).unwrap();
+    let layout = RepositoryLayout::discover(temp.path()).unwrap();
+    let cvc = layout.cvc_dir();
+    fs::create_dir_all(&cvc).unwrap();
+    spool::mark_subagent(&cvc, "k1", Some("r1")).unwrap();
+    spool::mark_subagent(&cvc, "u1", None).unwrap();
+    let request = |session: &str| HookRequest {
+        session: Some(session.to_owned()),
+        ..HookRequest::default()
+    };
+    let child = Adapter.locate_hook(&request("k1"), &layout).unwrap();
+    assert_eq!(child.conversation_id, "cursor:r1");
+    assert_eq!(child.role, ConversationRole::Root);
+    let unknown = Adapter.locate_hook(&request("u1"), &layout).unwrap();
+    assert_eq!(unknown.conversation_id, "cursor:u1");
+    assert_eq!(unknown.role, ConversationRole::Subagent);
+    let root = Adapter.locate_hook(&request("r1"), &layout).unwrap();
+    assert_eq!(root.role, ConversationRole::Root);
+}

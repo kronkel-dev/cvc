@@ -68,6 +68,15 @@ const SHELL_TOOLS: [&str; 5] = [
     "Bash",
     "bash",
 ];
+/// The tools that start a subagent, by either product's name.
+const SPAWN_TOOLS: [&str; 5] = ["spawn_subagent", "Task", "Agent", "CallDynamicTool", "task"];
+
+/// Whether `text` holds `token` as a whole: not inside a longer id.
+fn names_token(text: &str, token: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')))
+        .any(|word| word == token)
+}
+
 /// Arguments that name a file a tool read or changed.
 const PATH_ARGS: [&str; 5] = [
     "file_path",
@@ -586,12 +595,21 @@ impl<'a> Planning<'a> {
             })
             .filter(|spawn| {
                 self.window.confirmed.contains(&spawn.child)
-                    || generation.calls.iter().any(|call| {
-                        call.tool
-                            .output
-                            .as_deref()
-                            .is_some_and(|output| output.contains(spawn.child.as_str()))
-                    })
+                    || generation
+                        .calls
+                        .iter()
+                        // The call that started it: the one the event names,
+                        // else a spawning tool.
+                        .filter(|call| match &spawn.tool_call_id {
+                            Some(id) => call.tool.id.as_ref() == Some(id),
+                            None => SPAWN_TOOLS.contains(&call.name()),
+                        })
+                        .any(|call| {
+                            call.tool
+                                .output
+                                .as_deref()
+                                .is_some_and(|output| names_token(output, &spawn.child))
+                        })
             })
             .map(|spawn| ChildRef {
                 agent_id: spawn.child.clone(),

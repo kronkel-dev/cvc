@@ -954,3 +954,88 @@ fn a_final_run_leaves_a_live_sessions_open_turn_open() {
     assert_eq!(ended.candidates.len(), 1);
     assert_eq!(ended.pending, 0);
 }
+
+/// The subagent's id confirms it only as a whole token in the output of the
+/// call that started it (by the start event's `tool_call_id` where it names
+/// one, else a spawning tool): another call's output, or a longer id that
+/// merely contains it, confirms nothing.
+#[test]
+fn only_the_spawning_calls_own_output_confirms_a_subagent() {
+    let prompt = line(
+        1,
+        cursor_event(
+            "beforeSubmitPrompt",
+            json!({"generation_id": "g1", "prompt": "Go."}),
+        ),
+    );
+    let start = |call: Option<&str>| {
+        let mut extra =
+            json!({"generation_id": "g1", "subagent_id": "k1", "parent_conversation_id": "s"});
+        if let Some(call) = call {
+            extra["tool_call_id"] = json!(call);
+        }
+        line(2, cursor_event("subagentStart", extra))
+    };
+    let call = |seq, id: &str, name: &str, output: &str| {
+        line(
+            seq,
+            cursor_event(
+                "postToolUse",
+                json!({"tool_use_id": id, "tool_name": name, "tool_input": {}, "tool_output": output}),
+            ),
+        )
+    };
+    let stop = line(9, cursor_event("stop", json!({"generation_id": "g1"})));
+    let related = |lines: Vec<SpoolLine>| plan_lines(&lines, Finality::Incremental).children.len();
+    // By the call's id: its own output names the subagent.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(Some("t1")),
+            call(3, "t1", "Task", "{\"agentId\": \"k1\"}"),
+            stop.clone()
+        ]),
+        1
+    );
+    // Another call's output does not count.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(Some("t1")),
+            call(3, "t1", "Task", "started"),
+            call(4, "t2", "Shell", "k1"),
+            stop.clone()
+        ]),
+        0
+    );
+    // Without a call id, a spawning tool's output does; any other tool's
+    // does not.
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(None),
+            call(3, "t1", "spawn_subagent", "{\"agentId\": \"k1\"}"),
+            stop.clone()
+        ]),
+        1
+    );
+    assert_eq!(
+        related(vec![
+            prompt.clone(),
+            start(None),
+            call(3, "t1", "Shell", "echo k1"),
+            stop.clone()
+        ]),
+        0
+    );
+    // A longer id that contains the subagent's is not it.
+    assert_eq!(
+        related(vec![
+            prompt,
+            start(None),
+            call(3, "t1", "spawn_subagent", "{\"agentId\": \"k10\"}"),
+            stop
+        ]),
+        0
+    );
+}

@@ -438,11 +438,25 @@ impl RecordSource for Adapter {
             .session
             .as_deref()
             .ok_or(PayloadError::Missing("session_id"))?;
-        let transcript = request
-            .record
-            .as_deref()
-            .and_then(|path| home().trusted(path).ok());
-        located(&layout.cvc_dir(), session, transcript)
+        let cvc_dir = layout.cvc_dir();
+        // A subagent's events ingest the session at the top of its family;
+        // a subagent whose parent is not known yet is recorded as a
+        // subagent, never as a session of its own.
+        match root_of(&cvc_dir, session) {
+            Some(root) if root != session => located(&cvc_dir, &root, home().find(&root)),
+            Some(_) => {
+                let transcript = request
+                    .record
+                    .as_deref()
+                    .and_then(|path| home().trusted(path).ok());
+                located(&cvc_dir, session, transcript)
+            }
+            None => {
+                let mut child = located(&cvc_dir, session, None)?;
+                child.role = ConversationRole::Subagent;
+                Ok(child)
+            }
+        }
     }
 
     fn locate_file(
@@ -563,8 +577,17 @@ impl RecordSource for Adapter {
                 copy.event.conversation = subagent.child.clone();
                 copy.event.generation = None;
                 copy.event.model = None;
+                let parent = line.event.conversation.clone();
+                if let event::Kind::SubagentStart(copied) = &mut copy.event.kind {
+                    copied.parent.get_or_insert_with(|| parent.clone());
+                }
                 spool::append(&event.layout.cvc_dir(), &copy)?;
+                spool::mark_subagent(&event.layout.cvc_dir(), &subagent.child, Some(&parent))?;
             }
+        }
+        // A subagent's own event marks its spool, its parent not known yet.
+        if line.subagent {
+            spool::mark_subagent(&event.layout.cvc_dir(), &line.event.conversation, None)?;
         }
         Ok(())
     }
@@ -625,10 +648,49 @@ impl RecordSource for Adapter {
         root: &Located<Source>,
         members: &[Located<Source>],
         store: &crate::db::CvcStore,
-        _finality: Finality,
+        finality: Finality,
     ) -> Result<(), CursorIngestError> {
         for located in std::iter::once(root).chain(members) {
             compact_recorded(store, &located.source.cvc_dir, &located.conversation_id)?;
+        }
+        // Once the root is finished (a final run left its spool empty), the
+        // spools of its subagents that no relation confirms are removed:
+        // nothing will record them. So are the marks of members whose
+        // spools are gone.
+        let cvc_dir = &root.source.cvc_dir;
+        if finality == Finality::Final && !root.source.spool().exists() {
+            let confirmed: Vec<&str> = members
+                .iter()
+                .map(|member| member.source.conversation.as_str())
+                .collect();
+            let mut family: Vec<String> = std::iter::once(root.source.conversation.clone())
+                .chain(confirmed.iter().map(|agent| (*agent).to_owned()))
+                .collect();
+            let marks = spool::marks(cvc_dir);
+            loop {
+                let mut grew = false;
+                for (child, parent) in &marks {
+                    let in_family = parent
+                        .as_deref()
+                        .is_some_and(|parent| family.iter().any(|agent| agent == parent));
+                    if !in_family || family.contains(child) && !confirmed.contains(&child.as_str())
+                    {
+                        continue;
+                    }
+                    if confirmed.contains(&child.as_str()) {
+                        if !spool::path(cvc_dir, child).exists() {
+                            spool::remove_mark(cvc_dir, child)?;
+                        }
+                        continue;
+                    }
+                    spool::remove(cvc_dir, child)?;
+                    family.push(child.clone());
+                    grew = true;
+                }
+                if !grew {
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -747,6 +809,21 @@ fn started(window: &Window, conversation: &str) -> Vec<String> {
         }
     }
     children
+}
+
+/// The session at the top of `agent`'s family, by the subagent marks:
+/// `agent` itself when it is no subagent, `None` when a parent on the way
+/// is not known (or the chain is too deep, or loops).
+fn root_of(cvc_dir: &Path, agent: &str) -> Option<String> {
+    let mut current = agent.to_owned();
+    for _ in 0..=crate::db::MAX_RELATION_DEPTH {
+        match spool::subagent_mark(cvc_dir, &current) {
+            None => return Some(current),
+            Some(None) => return None,
+            Some(Some(parent)) => current = parent,
+        }
+    }
+    None
 }
 
 /// Removes from the spool of `conversation_id` what its committed cursor
@@ -1227,6 +1304,15 @@ impl Installer for Adapter {
                 .count();
             status.notes.push(format!(
                 "{spools} Cursor spool(s), {subagents} of them subagents', hold {bytes} bytes of hook events not recorded yet in this repository's CVC directory; `cvc ingest cursor --scan` records the turns that have ended (a turn of a session with an event in the last 10 minutes is left open)"
+            ));
+        }
+        let orphaned = spool::marks(&cvc_dir)
+            .iter()
+            .filter(|(child, parent)| parent.is_none() && spool::path(&cvc_dir, child).exists())
+            .count();
+        if orphaned > 0 {
+            status.problems.push(format!(
+                "{orphaned} subagent spool(s) name no session that started them, so nothing records them; they hold hook events of subagents whose parent's start event never arrived"
             ));
         }
         if stale > 0 {
