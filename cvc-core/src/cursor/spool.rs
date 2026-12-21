@@ -102,6 +102,9 @@ pub struct Window {
     /// The conversation names a transcript that could not be read: the
     /// turns are recorded without its text, and the planner counts it.
     pub transcript_unread: bool,
+    /// The subagents whose copies the conversation's transcript directory
+    /// keeps (`subagents/<id>`): its own record of having started them.
+    pub confirmed: Vec<String>,
 }
 
 impl Window {
@@ -148,6 +151,7 @@ impl Window {
             transcript: None,
             withheld: Vec::new(),
             transcript_unread: false,
+            confirmed: Vec::new(),
         })
     }
 }

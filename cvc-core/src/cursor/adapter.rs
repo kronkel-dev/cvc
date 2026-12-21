@@ -543,6 +543,19 @@ impl RecordSource for Adapter {
             event: sealed(read, event.policy),
         };
         spool::append(&event.layout.cvc_dir(), &line)?;
+        // A subagent's start is copied into the subagent's own spool: its
+        // task, for its first turn (the desktop app sends a subagent no
+        // prompt event), and the mark that the spool is a subagent's.
+        if let event::Kind::SubagentStart(subagent) = &line.event.kind {
+            if is_safe_identifier(&subagent.child) && subagent.child != line.event.conversation {
+                let mut copy = line.clone();
+                copy.subagent = true;
+                copy.event.conversation = subagent.child.clone();
+                copy.event.generation = None;
+                copy.event.model = None;
+                spool::append(&event.layout.cvc_dir(), &copy)?;
+            }
+        }
         Ok(())
     }
 
@@ -562,13 +575,42 @@ impl RecordSource for Adapter {
         {
             spool::open_for_read(&root.source.cvc_dir, &root.source.conversation, &committed)?;
         }
+        let family = crate::harness::family::Family::from_relations(
+            store,
+            HarnessId::Cursor,
+            &root.family_root,
+        )?;
+        let home = home();
+        let members = family
+            .members()
+            .filter_map(|member| {
+                let agent = member.strip_prefix(HarnessId::Cursor.reserved_prefix())?;
+                if !is_safe_identifier(agent) {
+                    return None;
+                }
+                // A direct subagent's copy of its transcript is kept beside
+                // its parent's.
+                let transcript = root
+                    .source
+                    .transcript
+                    .as_ref()
+                    .and_then(|parent| home.subagent(parent, agent));
+                Some(Located {
+                    conversation_id: member.to_owned(),
+                    family_root: root.family_root.clone(),
+                    role: ConversationRole::Subagent,
+                    source: Source {
+                        cvc_dir: root.source.cvc_dir.clone(),
+                        conversation: agent.to_owned(),
+                        transcript,
+                    },
+                    title_seed: None,
+                })
+            })
+            .collect();
         Ok(crate::harness::adapter::FamilyRead {
-            family: crate::harness::family::Family::from_relations(
-                store,
-                HarnessId::Cursor,
-                &root.family_root,
-            )?,
-            members: Vec::new(),
+            family,
+            members,
             unread: false,
         })
     }
@@ -609,6 +651,13 @@ impl RecordSource for Adapter {
                 Some(Err(_)) => window.transcript_unread = true,
                 None => {}
             }
+            if let Some(parent) = &source.transcript {
+                let home = home();
+                window.confirmed = started(&window, &source.conversation)
+                    .into_iter()
+                    .filter(|child| home.keeps_subagent(parent, child))
+                    .collect();
+            }
         }
         let window_bytes = bytes.len() as u64;
         Ok(Read {
@@ -621,6 +670,24 @@ impl RecordSource for Adapter {
             own_history_start: None,
         })
     }
+}
+
+/// The subagents the events of `window` say `conversation` started.
+fn started(window: &Window, conversation: &str) -> Vec<String> {
+    let mut children: Vec<String> = Vec::new();
+    for spooled in &window.lines {
+        if let spool::Entry::Event(line) = &spooled.entry {
+            if let event::Kind::SubagentStart(subagent) = &line.event.kind {
+                if line.event.conversation == conversation
+                    && subagent.child != conversation
+                    && !children.contains(&subagent.child)
+                {
+                    children.push(subagent.child.clone());
+                }
+            }
+        }
+    }
+    children
 }
 
 /// The transcript at `transcript`, read whole (bounded) and parsed. It only

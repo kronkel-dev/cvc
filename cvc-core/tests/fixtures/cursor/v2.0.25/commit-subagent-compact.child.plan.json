@@ -10,7 +10,7 @@
       "parent": null,
       "reasoning": null,
       "response": "3",
-      "start": "Spool(0)",
+      "start": "Spool(329)",
       "stimulus": [
         {
           "is_error": false,
@@ -47,7 +47,7 @@
   "first_prompt": null,
   "pending": 0,
   "resume": {
-    "byte_offset": 2262,
+    "byte_offset": 2947,
     "carry_extra": {
       "last_generation": "gen:00000000-0000-4000-8000-000000000319"
     }

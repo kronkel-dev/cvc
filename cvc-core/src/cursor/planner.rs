@@ -41,9 +41,10 @@ use super::spool::{Entry, SpoolLine, Window};
 use super::transcript::Turn;
 use crate::antigravity::redact::Redactor;
 use crate::claude_code::transcript::{commit_candidates_from_command, worktree_relative};
+use crate::db::{RelationEvidence, RelationKind};
 use crate::harness::candidate::{
-    CaptureCandidate, ConversationRole, Finality, Plan, PlanInput, Reasoning, SourcePosition,
-    StimulusPart, ToolCallRecord, ToolProtocol,
+    CaptureCandidate, ChildRef, ConversationRole, Finality, Plan, PlanInput, Reasoning,
+    SourcePosition, StimulusPart, TitleHint, TitleRank, ToolCallRecord, ToolProtocol,
 };
 use crate::harness::cursor::{CursorCodec, JsonlCursor};
 use crate::harness::derived_interaction_id;
@@ -145,6 +146,8 @@ struct Generation {
     spawns: Vec<Subagent>,
     model: Option<String>,
     unrecorded: Vec<String>,
+    /// A subagent's task, from its parent's start event.
+    task: Option<String>,
     closed: bool,
 }
 
@@ -215,6 +218,11 @@ struct Planning<'a> {
     generations: Vec<Generation>,
     /// A compaction no generation has taken yet, and where it is.
     compaction: Option<(u64, Option<String>)>,
+    /// A subagent's task, from its parent's start event copied into its
+    /// spool, for the first generation that starts.
+    task: Option<String>,
+    /// The task again, for the subagent conversation's title.
+    title_task: Option<String>,
     first_prompt: Option<String>,
     redactor: Redactor,
 }
@@ -232,6 +240,8 @@ impl<'a> Planning<'a> {
             drift: Drift::default(),
             generations: Vec::new(),
             compaction: None,
+            task: None,
+            title_task: None,
             first_prompt: None,
             redactor: learned(window),
         }
@@ -320,6 +330,7 @@ impl<'a> Planning<'a> {
         if let Some((_, trigger)) = self.compaction.take() {
             generation.compacted.push(trigger);
         }
+        generation.task = self.task.take();
         self.generations.push(generation);
     }
 
@@ -408,6 +419,15 @@ impl<'a> Planning<'a> {
                 target.closed = true;
                 target
             }
+            // The parent's start event, copied into this subagent's own
+            // spool: its task, for its first turn and its title.
+            Kind::SubagentStart(subagent) if subagent.child == self.agent_id => {
+                if self.input.role == ConversationRole::Subagent && self.title_task.is_none() {
+                    self.task.clone_from(&subagent.task);
+                    self.title_task.clone_from(&subagent.task);
+                }
+                return;
+            }
             Kind::SubagentStart(subagent) => {
                 let target = self.target(generation, offset);
                 if !target
@@ -461,6 +481,7 @@ impl<'a> Planning<'a> {
             .as_deref()
             .map(|key| derived_interaction_id(HarnessId::Cursor, self.input.conversation_id, key));
         let mut candidates = Vec::new();
+        let mut children: Vec<ChildRef> = Vec::new();
         let mut keys = HashSet::new();
         let mut pending = 0;
         let mut rest: Option<u64> = None;
@@ -501,6 +522,7 @@ impl<'a> Planning<'a> {
                 &turns,
             ) {
                 Some(candidate) => {
+                    children.extend(self.children_of(generation, &key));
                     candidates.push(candidate);
                     previous = Some(interaction);
                     last = Some(key);
@@ -518,16 +540,62 @@ impl<'a> Planning<'a> {
             }
         }
         let resume = with_last(&from.at(rest.unwrap_or(self.window.end)), last.as_deref());
+        let title = self
+            .title_task
+            .take()
+            .filter(|_| self.input.role == ConversationRole::Subagent)
+            .map(|task| TitleHint {
+                text: self.redactor.text(&task),
+                rank: TitleRank::Generated,
+            });
         Plan {
             candidates,
             pending,
             resume,
-            title: None,
+            title,
             first_prompt: self.first_prompt.take(),
-            children: Vec::new(),
+            children,
             parent: None,
             drift: self.drift,
         }
+    }
+
+    /// The subagents `generation` started that its parent's own record
+    /// confirms: the start event names this conversation as the parent (or
+    /// none), and a call of the generation returned the subagent's id (grok's
+    /// `spawn_subagent` result), or the parent's transcript keeps the
+    /// subagent's copy ([`Window::confirmed`]).
+    fn children_of(&self, generation: &Generation, key: &str) -> Vec<ChildRef> {
+        generation
+            .spawns
+            .iter()
+            .filter(|spawn| is_safe_identifier(&spawn.child) && spawn.child != self.agent_id)
+            .filter(|spawn| {
+                spawn
+                    .parent
+                    .as_deref()
+                    .is_none_or(|parent| parent == self.agent_id)
+            })
+            .filter(|spawn| {
+                self.window.confirmed.contains(&spawn.child)
+                    || generation.calls.iter().any(|call| {
+                        call.tool
+                            .output
+                            .as_deref()
+                            .is_some_and(|output| output.contains(spawn.child.as_str()))
+                    })
+            })
+            .map(|spawn| ChildRef {
+                agent_id: spawn.child.clone(),
+                kind: RelationKind::Subagent,
+                spawn_key: Some(key.to_owned()),
+                spawn_call_id: spawn
+                    .tool_call_id
+                    .clone()
+                    .filter(|id| is_safe_identifier(id)),
+                evidence: RelationEvidence::ParentRecord,
+            })
+            .collect()
     }
 
     fn candidate(
@@ -550,7 +618,7 @@ impl<'a> Planning<'a> {
                     .to_owned(),
             }));
         }
-        if let Some(prompt) = &generation.prompt {
+        if let Some(prompt) = generation.prompt.as_ref().or(generation.task.as_ref()) {
             let prompt = redactor.text(prompt);
             if self.input.role == ConversationRole::Subagent {
                 stimulus.push(StimulusPart::task(prompt));

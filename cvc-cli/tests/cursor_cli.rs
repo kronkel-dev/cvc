@@ -20,6 +20,7 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 const PARENT: &str = "00000000-0000-4000-8000-000000000305";
+const CHILD: &str = "00000000-0000-4000-8000-000000000318";
 const SLUG: &str = "fixture-slug";
 
 fn grok_home(fixture: &Fixture) -> PathBuf {
@@ -205,11 +206,28 @@ fn a_session_through_the_hooks_is_recorded_once_and_its_commit_linked() {
         assert_eq!(output.stdout, b"{}", "run {n}");
         assert!(output.stderr.is_empty(), "run {n}: {output:?}");
     }
-    wait_for(&fixture, 2);
+    // The two turns, and the subagent's, recorded at the parent's stop.
+    wait_for(&fixture, 3);
     let conversations = fixture.cvc_ok(&["conversations"]);
     assert!(
         conversations.contains(&format!("cursor:{PARENT}")),
         "{conversations}"
+    );
+    let parent_of = rusqlite::Connection::open(fixture.index_db_path())
+        .unwrap()
+        .query_row(
+            "SELECT parent_id || ' ' || evidence FROM conversation_relations WHERE child_id = ?1",
+            [format!("cursor:{CHILD}")],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    assert_eq!(parent_of, format!("cursor:{PARENT} parent_record"));
+    assert_eq!(
+        query(
+            &fixture,
+            &format!("SELECT COUNT(*) FROM interactions WHERE conversation_id = 'cursor:{CHILD}'")
+        ),
+        1
     );
     // The commit is linked to the turn that made it, and only to it.
     let linked = query(
