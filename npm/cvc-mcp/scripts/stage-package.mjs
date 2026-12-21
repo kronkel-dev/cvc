@@ -47,7 +47,7 @@ export const PACKAGES = Object.freeze([
   Object.freeze({
     name: '@volute_cvc/cvc',
     readme: 'readmes/cvc.md',
-    description: 'Command-line launcher for Volute CVC (Cognitive Version Control): provides the cvc, cvc-mcp and cvc-lsp commands',
+    description: 'Command-line launcher for Kronkel CVC (Cognitive Version Control): provides the cvc, cvc-mcp and cvc-lsp commands',
   }),
 ]);
 

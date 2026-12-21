@@ -1,5 +1,7 @@
 # CVC
 
+CVC is made by Kronkel (formerly Volute). The product and the `cvc` command keep the name CVC.
+
 CVC (Cognitive Version Control) stores explicit AI-assisted development context alongside Git history. It maintains a repository-local SQLite cache and can project content that a user explicitly authorizes into the Git object database under `refs/cvc/main`.
 
 CVC records only data exposed or supplied by its integrations. It does not retrieve hidden model chain-of-thought, and it does not promise a verbatim record of a black-box model's internal reasoning.
