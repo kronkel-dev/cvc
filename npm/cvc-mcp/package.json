@@ -1,6 +1,6 @@
 {
   "name": "@kronkel/cvc-mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "MCP server for CVC (Cognitive Version Control) for saving and reading git-linked AI work history",
   "bin": {
     "cvc-mcp": "bin/cvc-mcp.js",
