@@ -83,6 +83,18 @@ const ANTIGRAVITY_PAYLOAD_KEYS: [&str; 6] = [
     "transcriptPath",
     "workspacePaths",
 ];
+/// Top-level keys of the `grok` CLI's hook input (Cursor's terminal agent,
+/// now Grok Build), which also runs Claude Code's settings and plugin hooks:
+/// it sends its own payload, each field in camelCase beside snake_case.
+/// Claude Code sends none of them. An explicit list, as above.
+const GROK_PAYLOAD_KEYS: [&str; 3] = ["workspaceRoot", "sessionId", "promptId"];
+/// What the `grok` CLI's hook runner sets for every hook it runs, and an
+/// agent's own command never has.
+pub const GROK_HOOK_ENV: [&str; 2] = ["GROK_HOOK_EVENT", "GROK_HOOK_NAME"];
+/// Flags Cursor and the `grok` CLI set for their agents' shells, which a
+/// Claude Code started from such a shell inherits: they only silence errors
+/// about a payload or a record that is not Claude Code's.
+const CURSOR_AGENT_ENV: [&str; 2] = ["CURSOR_AGENT", "GROK_AGENT"];
 /// What follows a `consent-required` message for Claude Code.
 pub const STOP_HINT: &str = "(or stop the hooks: `/plugin disable cvc@volute` for the Claude Code plugin, `cvc harness uninstall claude-code` for this checkout's hooks)";
 /// How long a hook run may take, from the process's start: below the hooks'
@@ -232,6 +244,24 @@ impl HookCaller for Adapter {
         {
             return CallerVerdict::Foreign(Some(HarnessId::Cursor));
         }
+        // The `grok` CLI runs Claude Code's settings and plugin hooks with its
+        // own payload, and sets its runner's variables for every hook. Those
+        // variables count only for a payload without Claude Code's own shape:
+        // a Claude Code session started from inside a grok hook is Claude
+        // Code's.
+        let grok_runner = GROK_HOOK_ENV
+            .iter()
+            .any(|name| env.var_os(name).is_some_and(|value| !value.is_empty()));
+        let claude_shape = ["session_id", "transcript_path"]
+            .iter()
+            .all(|key| payload.contains_key(*key));
+        if GROK_PAYLOAD_KEYS
+            .iter()
+            .any(|key| payload.contains_key(*key))
+            || (grok_runner && !claude_shape)
+        {
+            return CallerVerdict::Foreign(Some(HarnessId::Cursor));
+        }
         if ANTIGRAVITY_PAYLOAD_KEYS
             .iter()
             .any(|key| payload.contains_key(*key))
@@ -240,7 +270,11 @@ impl HookCaller for Adapter {
         }
         let cursor_env = env
             .var_os(CURSOR_VERSION_ENV)
-            .is_some_and(|value| !value.is_empty());
+            .is_some_and(|value| !value.is_empty())
+            || grok_runner
+            || CURSOR_AGENT_ENV
+                .iter()
+                .any(|name| env.var_os(name).is_some_and(|value| value == "1"));
         CallerVerdict::Ours {
             foreign_env: cursor_env.then_some(HarnessId::Cursor),
         }
@@ -992,6 +1026,68 @@ mod tests {
         );
     }
 
+    /// The `grok` CLI (Cursor's terminal agent, now Grok Build) runs Claude
+    /// Code's settings and plugin hooks: its payload, or its hook runner's
+    /// variables, make the run another agent's, silent (#189). Its agent's
+    /// shell flags only silence errors, so that a Claude Code started from
+    /// such a shell is still recorded.
+    #[test]
+    fn a_grok_caller_is_another_agents_and_its_agent_flags_only_silence_errors() {
+        let adapter = Adapter;
+        let none = env(&[]);
+        // What grok 2.0.25 sent to a Claude Code settings hook (keys only).
+        let grok = payload(
+            r#"{"cwd":"/w","hookEventName":"stop","hook_event_name":"Stop","permissionMode":"default","permission_mode":"default","reason":"end_turn","sessionId":"s","session_id":"s","stopHookActive":false,"stop_hook_active":false,"timestamp":"t","transcriptPath":"/t","transcript_path":"/t","workspaceRoot":"/w"}"#,
+        );
+        assert_eq!(
+            adapter.classify(&grok, &none),
+            CallerVerdict::Foreign(Some(HarnessId::Cursor))
+        );
+        for key in GROK_PAYLOAD_KEYS {
+            assert_eq!(
+                adapter.classify(
+                    &payload(&format!(r#"{{"session_id":"s","{key}":"x"}}"#)),
+                    &none
+                ),
+                CallerVerdict::Foreign(Some(HarnessId::Cursor)),
+                "{key}"
+            );
+        }
+        let claude = payload(r#"{"session_id":"s","transcript_path":"/t"}"#);
+        let shapeless = payload(r#"{"hook_event_name":"Stop"}"#);
+        for name in GROK_HOOK_ENV {
+            // Grok's runner with a payload that is not Claude Code's: grok's.
+            assert_eq!(
+                adapter.classify(&shapeless, &env(&[(name, "stop")])),
+                CallerVerdict::Foreign(Some(HarnessId::Cursor)),
+                "{name}"
+            );
+            // A Claude Code session started from inside a grok hook: its
+            // own, the variables only silencing errors.
+            assert_eq!(
+                adapter.classify(&claude, &env(&[(name, "stop")])),
+                CallerVerdict::Ours {
+                    foreign_env: Some(HarnessId::Cursor)
+                },
+                "{name}"
+            );
+        }
+        for name in CURSOR_AGENT_ENV {
+            assert_eq!(
+                adapter.classify(&claude, &env(&[(name, "1")])),
+                CallerVerdict::Ours {
+                    foreign_env: Some(HarnessId::Cursor)
+                },
+                "{name}"
+            );
+            assert_eq!(
+                adapter.classify(&claude, &env(&[(name, "0")])),
+                CallerVerdict::Ours { foreign_env: None },
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn a_hook_request_is_read_as_the_cli_reads_it() {
         let adapter = Adapter;
@@ -1256,6 +1352,7 @@ mod tests {
                         worktree_root: temp.path(),
                         rescan: false,
                         limit: crate::harness::adapter::ReadLimit { bytes, units: None },
+                        deadline: None,
                     },
                 )
                 .unwrap()

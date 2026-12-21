@@ -1,9 +1,8 @@
 #![cfg(unix)]
 
 //! `cvc ingest <harness>` and `cvc harness ... <harness>` through the
-//! harness registry, end to end: a harness CVC knows but this build cannot
-//! capture is refused plainly with exit status 1 (never 2, which agents take
-//! as blocking); the capture acknowledgement's notice lists what it covers;
+//! harness registry, end to end: every harness CVC knows is available in
+//! this build; the capture acknowledgement's notice lists what it covers;
 //! `cvc privacy status` and `cvc harness status` show the coverage channel by
 //! channel.
 
@@ -12,11 +11,6 @@ mod common;
 use common::{split_nonce, Fixture, PtySession};
 use std::io::Write;
 use std::process::Stdio;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Each harness without an adapter in this build, and what its hooks must
-/// print on stdout.
-const UNAVAILABLE: [(&str, &str, &str); 1] = [("cursor", "Cursor", "{}")];
 
 fn initialized() -> Fixture {
     let fixture = Fixture::new();
@@ -30,62 +24,18 @@ fn acknowledged() -> Fixture {
     fixture
 }
 
-/// Runs `cvc <args>` with `stdin` on its standard input.
-fn run_with_stdin(fixture: &Fixture, args: &[&str], stdin: &[u8]) -> std::process::Output {
-    let mut child = fixture
-        .cvc_command(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // The process may exit before it reads all of it.
-    let _ = child.stdin.take().unwrap().write_all(stdin);
-    child.wait_with_output().unwrap()
-}
-
-/// `cvc ingest codex --hook` (and every other harness without an adapter in
-/// this build) fails plainly, with status 1 and the output its agent
-/// requires (`{}` for Cursor, nothing for the others),
-/// whatever the repository's state and the payload, which it reads whole; the
-/// operator's runs and the `harness` commands fail the same way, with
-/// nothing on stdout.
+/// Every harness CVC knows has an adapter in this build: none is refused as
+/// one this cvc cannot capture yet, whatever the repository's state.
 #[test]
-fn a_harness_without_an_adapter_in_this_build_is_refused_with_exit_status_1() {
+fn every_harness_cvc_knows_is_available_in_this_build() {
+    for harness in cvc_core::harness::HarnessId::ALL {
+        assert!(harness.available(), "{harness}");
+    }
     for fixture in [Fixture::new(), initialized(), acknowledged()] {
-        for (name, display, contract) in UNAVAILABLE {
-            let expected = format!("cvc {VERSION} cannot capture {display} yet\n");
-            let small =
-                br#"{"session_id":"s","transcript_path":"/t.jsonl","hook_event_name":"Stop"}"#
-                    .to_vec();
-            let large = vec![b' '; 4 * 1024 * 1024];
-            for payload in [small, large] {
-                let output = run_with_stdin(&fixture, &["ingest", name, "--hook"], &payload);
-                assert_eq!(output.status.code(), Some(1), "{name} --hook");
-                assert_eq!(
-                    String::from_utf8_lossy(&output.stdout),
-                    contract,
-                    "{name} --hook"
-                );
-                assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
-            }
-
-            for args in [
-                vec!["ingest", name, "--transcript", "s.jsonl"],
-                vec!["ingest", name, "--scan"],
-                vec!["harness", "install", name],
-                vec!["harness", "uninstall", name],
-                vec!["harness", "status", name],
-            ] {
-                let output = fixture.cvc(&args);
-                assert_eq!(output.status.code(), Some(1), "{args:?}");
-                assert!(output.stdout.is_empty(), "{args:?}");
-                assert_eq!(
-                    String::from_utf8_lossy(&output.stderr),
-                    expected,
-                    "{args:?}"
-                );
-            }
+        for harness in cvc_core::harness::HarnessId::ALL {
+            let output = fixture.cvc(&["harness", "status", harness.name()]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!stderr.contains("cannot capture"), "{harness}: {stderr}");
         }
     }
 }
@@ -133,8 +83,7 @@ note: hooks from the cvc Claude Code plugin or from other Claude Code settings f
 capture_covered: false
 note: capture is not acknowledged in this repository; run `cvc privacy acknowledge-capture`
 capture_covers: none
-capture_not_covered: VS Code, Claude Code, Codex, OpenCode, Antigravity
-capture_unavailable_in_this_cvc: Cursor
+capture_not_covered: VS Code, Claude Code, Codex, OpenCode, Cursor, Antigravity
 ";
 
 const ACKNOWLEDGED_STATUS: &str = "harness: Claude Code
@@ -142,8 +91,7 @@ checkout_hooks_installed: no
 note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
 capture_covered: true
 capture_covers: VS Code, Claude Code
-capture_not_covered: Codex, OpenCode, Antigravity
-capture_unavailable_in_this_cvc: Cursor
+capture_not_covered: Codex, OpenCode, Cursor, Antigravity
 ";
 
 /// The status once `cvc privacy acknowledge-capture` of this build has run.
@@ -151,8 +99,7 @@ const FULLY_ACKNOWLEDGED_STATUS: &str = "harness: Claude Code
 checkout_hooks_installed: no
 note: hooks from the cvc Claude Code plugin or from other Claude Code settings files also record here while capture is covered; cvc does not check for them (see /plugin)
 capture_covered: true
-capture_covers: VS Code, Claude Code, Codex, OpenCode, Antigravity
-capture_unavailable_in_this_cvc: Cursor
+capture_covers: VS Code, Claude Code, Codex, OpenCode, Cursor, Antigravity
 ";
 
 const NO_LIST_NOTE: &str = "note: this acknowledgement was recorded without a list of what it covers (by cvc 0.7.2 or earlier, or rewritten by such a cvc since), so it covers VS Code and Claude Code only. An agent added by a later cvc needs `cvc privacy acknowledge-capture` run with that cvc.\n";
@@ -263,7 +210,7 @@ fn privacy_status_lists_the_channels_covered_once_acknowledged() {
     assert!(head.contains("\ndestination_fingerprint: "), "{head}");
     assert_eq!(
         coverage,
-        "VS Code, Claude Code\ncapture_not_covered: Codex, OpenCode, Antigravity\ncapture_unavailable_in_this_cvc: Cursor\n"
+        "VS Code, Claude Code\ncapture_not_covered: Codex, OpenCode, Cursor, Antigravity\n"
     );
 
     drop_the_channel_list(&fixture);
@@ -290,10 +237,11 @@ fn the_capture_acknowledgement_shows_what_it_covers_and_records_exactly_that() {
         cvc_core::harness::HarnessId::ClaudeCode.channel().notice().unwrap(),
         cvc_core::harness::HarnessId::Codex.channel().notice().unwrap(),
         cvc_core::harness::HarnessId::OpenCode.channel().notice().unwrap(),
+        cvc_core::harness::HarnessId::Cursor.channel().notice().unwrap(),
         cvc_core::harness::HarnessId::Antigravity.channel().notice().unwrap(),
-        "This acknowledgement covers VS Code, Claude Code, Codex, OpenCode and Antigravity, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.",
+        "This acknowledgement covers VS Code, Claude Code, Codex, OpenCode, Cursor and Antigravity, in this repository and all its worktrees, at this location and for this user. It covers no agent that a later version of cvc adds.",
         "Text is scrubbed for likely secrets before it is stored, but scrubbing is defense in depth, not a guarantee: what is stored can still contain secrets and personal data. Nothing is shared until you share it with `cvc share`.",
-        "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), and so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`).",
+        "Acknowledging installs nothing, but it turns on what is already installed: the VS Code extension records once it sees the acknowledgement, Claude Code hooks already in place (the cvc plugin, or `cvc harness install claude-code`) record from their next event, Codex hooks already in place and approved in Codex (`cvc harness install codex`) do too, so does CVC's OpenCode plugin once OpenCode has loaded it (`cvc harness install opencode`), so does CVC's Antigravity hook in a folder Antigravity trusts (`cvc harness install antigravity`), and so do CVC's Cursor hooks in a folder Cursor or the grok CLI trusts (`cvc harness install cursor`).",
     ] {
         assert!(shown.contains(expected), "{expected:?} in {shown}");
     }
@@ -310,7 +258,14 @@ fn the_capture_acknowledgement_shows_what_it_covers_and_records_exactly_that() {
     .unwrap();
     assert_eq!(
         state["capture_acknowledged_channels"],
-        serde_json::json!(["vscode", "claude-code", "codex", "opencode", "antigravity"])
+        serde_json::json!([
+            "vscode",
+            "claude-code",
+            "codex",
+            "opencode",
+            "cursor",
+            "antigravity"
+        ])
     );
     assert_eq!(
         fixture.cvc_ok(&["harness", "status", "claude-code"]),

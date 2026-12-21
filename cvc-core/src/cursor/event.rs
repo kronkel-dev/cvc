@@ -97,6 +97,8 @@ pub const PAYLOAD_KEYS: &[&str] = &[
     "description",
     "source",
     "error_type",
+    // The ingest a hook starts detached names itself (see the adapter).
+    "cvc_ingest",
 ];
 
 /// Which format a payload is in.
@@ -249,6 +251,77 @@ pub struct Subagent {
     /// The branch of the worktree a parallel worker runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+}
+
+impl Event {
+    /// The event with every text it holds passed through `text`, and every
+    /// tool call's arguments through `json`: how the adapter replaces
+    /// credential values, scrubs and bounds an event before it is stored.
+    pub fn map_texts(
+        mut self,
+        mut text: impl FnMut(String) -> String,
+        mut json: impl FnMut(Value) -> Value,
+    ) -> Self {
+        let mut field = |value: &mut Option<String>| {
+            if let Some(inner) = value.take() {
+                *value = Some(text(inner));
+            }
+        };
+        field(&mut self.model);
+        match &mut self.kind {
+            Kind::Prompt { text: inner }
+            | Kind::Thought { text: inner }
+            | Kind::Response { text: inner } => {
+                let mut held = Some(std::mem::take(inner));
+                field(&mut held);
+                *inner = held.unwrap_or_default();
+            }
+            Kind::Tool(tool) => {
+                field(&mut tool.name);
+                field(&mut tool.output);
+                field(&mut tool.path);
+                if let Some(input) = tool.input.take() {
+                    tool.input = Some(json(input));
+                }
+            }
+            Kind::Stop { last_message, .. } => field(last_message),
+            Kind::SubagentStart(subagent) => {
+                field(&mut subagent.subagent_type);
+                field(&mut subagent.task);
+                field(&mut subagent.git_branch);
+            }
+            Kind::SubagentStop { summary, .. } => field(summary),
+            Kind::Compact { trigger } => field(trigger),
+            Kind::SessionStart
+            | Kind::Compacted
+            | Kind::SessionEnd
+            | Kind::Ignored
+            | Kind::Other => {}
+        }
+        self
+    }
+
+    /// Every text the event holds, for learning credential values from.
+    pub fn texts(&self) -> Vec<&str> {
+        let mut texts: Vec<&str> = Vec::new();
+        match &self.kind {
+            Kind::Prompt { text } | Kind::Thought { text } | Kind::Response { text } => {
+                texts.push(text)
+            }
+            Kind::Tool(tool) => texts.extend(tool.output.as_deref()),
+            Kind::Stop {
+                last_message: Some(text),
+                ..
+            }
+            | Kind::SubagentStop {
+                summary: Some(text),
+                ..
+            } => texts.push(text),
+            Kind::SubagentStart(subagent) => texts.extend(subagent.task.as_deref()),
+            _ => {}
+        }
+        texts
+    }
 }
 
 fn is_false(value: &bool) -> bool {

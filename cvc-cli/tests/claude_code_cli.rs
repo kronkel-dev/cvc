@@ -31,8 +31,10 @@ const CLAUDE_CODE_ENV: [&str; 3] = ["CLAUDECODE", "CLAUDE_PLUGIN_ROOT", "CLAUDE_
 /// it (public issue 189: it silences a payload without a session, and a
 /// transcript with no complete entry yet), so, as with Claude Code's, no
 /// command a test spawns may see it unless the test sets it itself. It is the
-/// only `CURSOR_*` variable `cvc` reads.
-const CURSOR_ENV: [&str; 1] = ["CURSOR_VERSION"];
+/// only `CURSOR_*` variable `cvc` reads besides the commit markers. The
+/// `grok` CLI's hook runner sets `GROK_HOOK_EVENT` and `GROK_HOOK_NAME`,
+/// which make a run grok's (#189).
+const CURSOR_ENV: [&str; 3] = ["CURSOR_VERSION", "GROK_HOOK_EVENT", "GROK_HOOK_NAME"];
 
 struct Fixture {
     temp: TempDir,
@@ -2212,6 +2214,39 @@ fn antigravity_payloads(workspace: &Path, transcript: &Path) -> Vec<(String, Str
     payloads
 }
 
+/// The `grok` CLI's payloads (Cursor's terminal agent, now Grok Build), as
+/// grok 2.0.25 sent them to a Claude Code settings hook: each field in
+/// camelCase beside snake_case, `session_id` and `transcript_path` included.
+fn grok_payloads(workspace: &Path, transcript: &Path) -> Vec<(String, String)> {
+    let workspace = workspace.to_str().unwrap();
+    let transcript = transcript.to_str().unwrap();
+    let mut payloads = Vec::new();
+    for (snake, camel) in [
+        ("SessionStart", "session_start"),
+        ("UserPromptSubmit", "user_prompt_submit"),
+        ("PostToolUse", "post_tool_use"),
+        ("Stop", "stop"),
+        ("SessionEnd", "session_end"),
+    ] {
+        let payload = serde_json::json!({
+            "cwd": workspace,
+            "hookEventName": camel,
+            "hook_event_name": snake,
+            "permissionMode": "default",
+            "permission_mode": "default",
+            "promptId": OTHER_CONVERSATION,
+            "sessionId": OTHER_CONVERSATION,
+            "session_id": OTHER_CONVERSATION,
+            "timestamp": "2026-12-01T10:00:00Z",
+            "transcriptPath": transcript,
+            "transcript_path": transcript,
+            "workspaceRoot": workspace,
+        });
+        payloads.push((format!("grok's {snake}"), payload.to_string()));
+    }
+    payloads
+}
+
 /// Runs each of another agent's `payloads` through hook mode in three places,
 /// each of which makes a run fail visibly once it gets past a given step: a
 /// CVC repository without the capture acknowledgement (the consent check), an
@@ -2320,6 +2355,54 @@ fn hook_mode_ignores_a_cursor_run_before_it_looks_for_a_repository() {
 #[test]
 fn hook_mode_ignores_an_antigravity_run_before_it_looks_for_a_repository() {
     assert_ignored_before_any_repository_is_looked_for(antigravity_payloads);
+}
+
+/// The same for the `grok` CLI, which runs Claude Code's settings and plugin
+/// hooks with its own payload (`workspaceRoot`, `sessionId`, `promptId`)
+/// (#189).
+#[test]
+fn hook_mode_ignores_a_grok_cli_run_before_it_looks_for_a_repository() {
+    assert_ignored_before_any_repository_is_looked_for(grok_payloads);
+}
+
+/// The `grok` CLI's hook runner sets `GROK_HOOK_EVENT` and `GROK_HOOK_NAME`
+/// for every hook: with a payload that is not Claude Code's, the run is
+/// grok's, silent, before the consent check (#189). With Claude Code's own
+/// payload (a Claude Code session started from inside a grok hook) the run
+/// is Claude Code's, and so are an agent's shell flags: they only silence
+/// errors.
+#[test]
+fn the_grok_hook_runners_variables_make_only_a_shapeless_run_grok_s() {
+    let fixture = Fixture::new();
+    fixture.cvc_ok(&["init"]);
+    let before = fixture.cvc_state();
+    let repo = fixture.repo.to_str().unwrap();
+    let runner = [
+        ("CLAUDE_PROJECT_DIR", repo),
+        ("GROK_HOOK_EVENT", "stop"),
+        ("GROK_HOOK_NAME", "user/claude:stop[0].hooks[0]"),
+        ("GROK_AGENT", "1"),
+    ];
+    let output = fixture.hook(
+        &fixture.repo,
+        br#"{"hook_event_name":"Stop","cwd":"/elsewhere"}"#,
+        &runner,
+    );
+    assert_silent_success(&output, "a shapeless run under grok's hook runner");
+    assert_eq!(fixture.cvc_state(), before);
+    let transcript = fixture.write_transcript(BASIC);
+    let payload = fixture.hook_payload(&transcript, "Stop", "");
+    for env in [
+        &runner[..],
+        &[("CLAUDE_PROJECT_DIR", repo), ("GROK_AGENT", "1")][..],
+    ] {
+        let output = fixture.hook(&fixture.repo, payload.as_bytes(), env);
+        assert_visible_failure(
+            &output,
+            "consent-required",
+            &format!("a Claude Code run, {env:?}"),
+        );
+    }
 }
 
 /// Transcripts that begin with a line of another agent's, positively told:
