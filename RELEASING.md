@@ -1,7 +1,7 @@
 # Releasing Kronkel CVC
 
 This runbook is for maintainers and auditors of the public repository
-[`meirka8/volute`](https://github.com/meirka8/volute). GitHub triggers
+[`kronkel-dev/cvc`](https://github.com/kronkel-dev/cvc). GitHub triggers
 [`.github/workflows/release.yml`](.github/workflows/release.yml) for any `v*` tag;
 `check-release-version` rejects a tag unless it is exact stable
 `vMAJOR.MINOR.PATCH` before build or publishing. Prerelease and build metadata are
@@ -27,7 +27,7 @@ Repository administrators must configure the following before a release:
    secret; never place a secret value in this document, source, issues, or logs.
    The VS Code Marketplace authenticates the `vscode-marketplace` job with Trusted
    Publishing, so on publisher `kronkel` create a Trusted Publishing policy with these
-   exact fields: repository owner `meirka8`, repository `volute`, workflow
+   exact fields: repository owner `kronkel-dev`, repository `cvc`, workflow
    `release.yml`, environment `vscode-marketplace`. The job has `id-token: write`;
    `vsce publish --oidc` requests a GitHub OIDC token with the audience
    `marketplace.visualstudio.com` and exchanges it for a Marketplace credential that
@@ -36,7 +36,7 @@ Repository administrators must configure the following before a release:
    fallback to a Personal Access Token.
 3. In npm, configure Trusted Publisher for both public packages, `@kronkel/cvc-mcp`
    and `@kronkel/cvc`, with these exact fields, identical for the two: GitHub owner
-   `meirka8`, repository `volute`, workflow filename `release.yml`, environment
+   `kronkel-dev`, repository `cvc`, workflow filename `release.yml`, environment
    `npm-publish`, and allowed action `npm publish`.
    The allowed-action field is required by current npm documentation (June 2026). For
    each package, set npm Publishing access to **Require two-factor authentication and
@@ -68,10 +68,16 @@ Repository administrators must configure the following before a release:
    line (which binds the e-mail) and the preflight below need no change, and
    `git verify-tag` accepts tags signed under either name.
 
-After the repository moves to `kronkel-dev/cvc`, re-enter the owner and repository
-fields in the Trusted Publisher records of both npm packages and in the Marketplace
-Trusted Publishing policy of publisher `kronkel`, and update this document's `meirka8`
-and `volute` values, before the next release. v0.8.0 is released from `meirka8/volute`.
+The repository was transferred from `meirka8/volute` to `kronkel-dev/cvc` on 2026-12-22.
+Old web, Git, release-download and `raw.githubusercontent.com` addresses redirect, as
+long as no repository named `meirka8/volute` is created again, so never create one. The
+trusted-publisher records in force are: npm Trusted Publisher for both
+`@kronkel/cvc-mcp` and `@kronkel/cvc` = owner `kronkel-dev`, repository `cvc`, workflow
+`release.yml`, environment `npm-publish`; Marketplace Trusted Publishing policy for
+`kronkel.cvc-vscode` = repository `kronkel-dev/cvc`, workflow `release.yml`,
+environment `vscode-marketplace`. Releases up to v0.8.2 were built, attested and
+published from `meirka8/volute`. Keep `repository.url` in `npm/cvc-mcp/package.json` equal to
+`git+https://github.com/kronkel-dev/cvc.git`: npm provenance fails at publish otherwise.
 
 The public repository's OIDC trusted-publishing flow automatically emits npm
 provenance. Accordingly, the workflow deliberately uses `npm publish` without a
@@ -119,7 +125,7 @@ authentication. Never create a token for it.
 6. Deprecate the placeholder immediately, so nobody installs it:
    `npm deprecate "<name>@0.0.0" "Placeholder with no code; use <first real version> or later."`
 7. Configure Trusted Publisher for the name with the exact fields from step 3 of the
-   one-time setup above (owner `meirka8`, repository `volute`, workflow `release.yml`,
+   one-time setup above (owner `kronkel-dev`, repository `cvc`, workflow `release.yml`,
    environment `npm-publish`, allowed action `npm publish`). It can be configured once the
    package exists.
 8. Set the package's Publishing access to **Require two-factor authentication and
@@ -191,11 +197,11 @@ public GitHub/Apache-2.0 OSS release, link to all commits reachable from the rel
 tag, for example:
 
 ```markdown
-[Full Changelog](https://github.com/meirka8/volute/commits/v0.4.2)
+[Full Changelog](https://github.com/kronkel-dev/cvc/commits/v0.4.2)
 ```
 
 For later releases, use the explicit comparison range, for example
-`https://github.com/meirka8/volute/compare/v0.4.2...vX.Y.Z`. Review this file as part
+`https://github.com/kronkel-dev/cvc/compare/v0.4.2...vX.Y.Z`. Review this file as part
 of the release PR and include it in the signed release-preparation commit.
 
 Run the same relevant checks used by the repository workflows from the repository
@@ -416,8 +422,16 @@ After all jobs complete, verify:
   `LICENSE`, the two installer scripts, and `SHA256SUMS.txt`) with:
 
   ```bash
-  gh attestation verify <path> --repo meirka8/volute
+  gh attestation verify <path> --repo kronkel-dev/cvc
   ```
+
+  Releases up to v0.8.2 were attested under the old name. Checked on the v0.8.2
+  `SHA256SUMS.txt` after the transfer: `--owner meirka8` verifies it, while `--repo
+  kronkel-dev/cvc`, `--repo meirka8/volute` and `--owner kronkel-dev` all fail with
+  HTTP 404 (attestations stay with the owner and repository ID they were created
+  under). For v0.8.2 and earlier, use `gh attestation verify <path> --owner meirka8`;
+  for later releases use the `--repo` form above (to be confirmed on the first release
+  from the new name).
 
   SHA-256 checksums compare a downloaded asset to the digest in the published
   manifest. For provenance, GitHub Actions uses the workflow job's OIDC identity to
@@ -427,7 +441,7 @@ After all jobs complete, verify:
   the GitHub/Sigstore trust model. Use both checks; neither removes the need to trust
   the repository, its workflow, and their configured GitHub protections.
 - npm shows both `@kronkel/cvc-mcp@X.Y.Z` and `@kronkel/cvc@X.Y.Z` with
-  Apache-2.0 license, the `meirka8/volute` repository metadata, and provenance. For each
+  Apache-2.0 license, the `kronkel-dev/cvc` repository metadata, and provenance. For each
   name, `npm view` reports them (the `predicateType` must be present):
 
   ```bash
@@ -478,7 +492,7 @@ After all jobs complete, verify:
 
   ```bash
   claude_dir=$(mktemp -d)
-  CLAUDE_CONFIG_DIR="$claude_dir" claude plugin marketplace add meirka8/volute
+  CLAUDE_CONFIG_DIR="$claude_dir" claude plugin marketplace add kronkel-dev/cvc
   CLAUDE_CONFIG_DIR="$claude_dir" claude plugin install cvc@kronkel
   ```
 

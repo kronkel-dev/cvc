@@ -11,7 +11,7 @@ const { performance } = require('perf_hooks');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
-const DEFAULT_REPOSITORY = 'meirka8/volute';
+const DEFAULT_REPOSITORY = 'kronkel-dev/cvc';
 const DEFAULT_BASE_URL = 'https://github.com';
 const PACKAGE_VERSION = require('../package.json').version;
 const MAX_REDIRECTS = 5;

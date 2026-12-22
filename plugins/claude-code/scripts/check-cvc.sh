@@ -21,7 +21,7 @@
 # was not given a path) it does nothing, rather than look in the working
 # directory, which is the project's.
 
-link='https://github.com/meirka8/volute#install-a-release'
+link='https://github.com/kronkel-dev/cvc#install-a-release'
 
 case $0 in
   */*) here=${0%/*} ;;

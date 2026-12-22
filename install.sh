@@ -4,7 +4,7 @@ umask 077
 
 # Override these for a GitHub Enterprise mirror or a fork. The default is the
 # public, self-contained release distribution.
-REPO="${CVC_RELEASE_REPOSITORY:-meirka8/volute}"
+REPO="${CVC_RELEASE_REPOSITORY:-kronkel-dev/cvc}"
 RELEASE_BASE_URL="${CVC_RELEASE_BASE_URL:-https://github.com}"
 INSTALL_DIR="${CVC_INSTALL_DIR:-$HOME/.cvc/bin}"
 RELEASE_VERSION="${CVC_RELEASE_VERSION:-latest}"

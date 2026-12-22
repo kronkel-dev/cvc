@@ -83,10 +83,10 @@ function Dashboard() {
             <p className="text-sm text-muted">Examples:</p>
             <div className="space-y-2">
               <a
-                href="/pr/meirka8/volute/1"
+                href="/pr/kronkel-dev/cvc/1"
                 className="rr-code block rounded-[1.25rem] px-4 py-3 text-sm transition-colors hover:bg-surface"
               >
-                /pr/meirka8/volute/1
+                /pr/kronkel-dev/cvc/1
               </a>
               <a
                 href="/pr/facebook/react/1"

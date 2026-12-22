@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for helping improve CVC. For a suspected vulnerability, do not open a public issue. Report it privately through the [Security Policy](https://github.com/meirka8/volute/security/policy).
+        Thank you for helping improve CVC. For a suspected vulnerability, do not open a public issue. Report it privately through the [Security Policy](https://github.com/kronkel-dev/cvc/security/policy).
   - type: textarea
     id: happened
     attributes:

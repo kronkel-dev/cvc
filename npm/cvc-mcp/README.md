@@ -1,6 +1,6 @@
 # @kronkel/cvc-mcp
 
-Launcher for [Kronkel CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
+Launcher for [Kronkel CVC](https://github.com/kronkel-dev/cvc) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
 
 > **Using the `cvc` command line?** Install [`@kronkel/cvc`](https://www.npmjs.com/package/@kronkel/cvc) instead: `npm install --global @kronkel/cvc`. It is this same launcher published under a name for the CLI. This package, `@kronkel/cvc-mcp`, is published with every release. MCP client configurations that run `npx @volute_cvc/cvc-mcp` stay on 0.7.2 and should switch to `npx @kronkel/cvc-mcp`.
 
@@ -59,7 +59,7 @@ Point your MCP client at the `cvc-mcp` command. A minimal client configuration:
 }
 ```
 
-The server binds to the repository or worktree at its working directory and rejects a cross-repository or sibling-worktree target. Common client locations and the exact configuration steps are in [`cvc-mcp/README.md`](https://github.com/meirka8/volute/blob/main/cvc-mcp/README.md).
+The server binds to the repository or worktree at its working directory and rejects a cross-repository or sibling-worktree target. Common client locations and the exact configuration steps are in [`cvc-mcp/README.md`](https://github.com/kronkel-dev/cvc/blob/main/cvc-mcp/README.md).
 
 ## Use the CLI
 
@@ -71,7 +71,7 @@ cvc privacy acknowledge-capture
 cvc harness install claude-code
 ```
 
-Then start a new Claude Code session and run `cvc conversations`. See the [CLI README](https://github.com/meirka8/volute/blob/main/cvc-cli/README.md) for the full command set.
+Then start a new Claude Code session and run `cvc conversations`. See the [CLI README](https://github.com/kronkel-dev/cvc/blob/main/cvc-cli/README.md) for the full command set.
 
 ## Upgrading
 
@@ -93,7 +93,7 @@ The install is idempotent. It rewrites the existing entries to `~/.cvc/bin/cvc` 
 
 ## Privacy
 
-Everything is private by default and fail-closed. Capture requires a one-time local acknowledgement, and remote sharing and auto-push each require a separate interactive challenge tied to the destination. No MCP client, IDE, or script can grant that consent. See [Privacy.md](https://github.com/meirka8/volute/blob/main/Privacy.md).
+Everything is private by default and fail-closed. Capture requires a one-time local acknowledgement, and remote sharing and auto-push each require a separate interactive challenge tied to the destination. No MCP client, IDE, or script can grant that consent. See [Privacy.md](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md).
 
 ## Configuration
 

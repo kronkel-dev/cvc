@@ -267,11 +267,11 @@ Limits:
 This repository is also a Claude Code plugin marketplace named `kronkel` (`.claude-plugin/marketplace.json`) with one Claude Code plugin, `cvc`, whose files are in `plugins/claude-code/`. The marketplace entry pins the plugin to the CVC release tag it names (`ref`, for example `v0.7.1`). The plugin's files come only from the release tag. The catalog entry that names that tag is read from `main`, and CI requires it to name this repository, this path and the tag of the current version, with no other fields. Installing it puts the capture hooks in place for every Claude Code session you start, without running `cvc harness install claude-code` in each checkout or worktree. Inside Claude Code:
 
 ```text
-/plugin marketplace add meirka8/volute
+/plugin marketplace add kronkel-dev/cvc
 /plugin install cvc@kronkel
 ```
 
-The shell equivalents are `claude plugin marketplace add meirka8/volute` and `claude plugin install cvc@kronkel`. Before v0.8.0 the marketplace was named `volute`: if you installed `cvc@volute`, run `/plugin marketplace remove volute` first (this uninstalls its plugins), then `/plugin marketplace add meirka8/volute` (it now registers as `kronkel`) and `/plugin install cvc@kronkel`. The default install scope is user, so the hooks run in every Claude Code session you start, in every project and every worktree: in the terminal, the desktop app's Code tab and the IDE extensions, but, per Claude Code's documentation, not in cloud sessions. A session is recorded in the repository it was started in (see "Ingestion" below). Start a new session after installing.
+The shell equivalents are `claude plugin marketplace add kronkel-dev/cvc` and `claude plugin install cvc@kronkel`. Before v0.8.0 the marketplace was named `volute`: if you installed `cvc@volute`, run `/plugin marketplace remove volute` first (this uninstalls its plugins), then `/plugin marketplace add kronkel-dev/cvc` (it now registers as `kronkel`) and `/plugin install cvc@kronkel`. The default install scope is user, so the hooks run in every Claude Code session you start, in every project and every worktree: in the terminal, the desktop app's Code tab and the IDE extensions, but, per Claude Code's documentation, not in cloud sessions. A session is recorded in the repository it was started in (see "Ingestion" below). Start a new session after installing.
 
 Requirements:
 
@@ -284,7 +284,7 @@ Requirements:
 A `SessionStart` hook, on startup and on resume, runs a check: `/bin/sh "${CLAUDE_PLUGIN_ROOT}/scripts/check-cvc.sh"` (the script is `plugins/claude-code/scripts/check-cvc.sh`). It is designed not to block the session (it always exits 0). It shows you one line, as a message to you that, per Claude Code's documentation, is not added to Claude's context, in four cases. If `cvc` is not on the `PATH`:
 
 ```text
-CVC: the cvc command is not on the PATH Claude Code runs hooks with, so the cvc plugin cannot capture this session. Install CVC (https://github.com/meirka8/volute#install-a-release) or add its directory (by default ~/.cvc/bin) to that PATH, then start a new session.
+CVC: the cvc command is not on the PATH Claude Code runs hooks with, so the cvc plugin cannot capture this session. Install CVC (https://github.com/kronkel-dev/cvc#install-a-release) or add its directory (by default ~/.cvc/bin) to that PATH, then start a new session.
 ```
 
 That one message is not the only sign. While `cvc` is missing from that `PATH`, every `PostToolUse`, `Stop` and `SessionEnd` event also shows a non-blocking hook error, in every project: `cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)`. Fix the `PATH`, or disable the plugin with `/plugin disable cvc@kronkel`.
@@ -306,7 +306,7 @@ CVC: the cvc found on the PATH Claude Code runs hooks with could not be run (for
 And if the `cvc` on the `PATH` is older than the plugin needs:
 
 ```text
-CVC: the cvc on PATH is older than the cvc plugin needs (0.7.1 or later), so its hooks report errors in projects without CVC. Upgrade CVC (https://github.com/meirka8/volute#install-a-release), then start a new session.
+CVC: the cvc on PATH is older than the cvc plugin needs (0.7.1 or later), so its hooks report errors in projects without CVC. Upgrade CVC (https://github.com/kronkel-dev/cvc#install-a-release), then start a new session.
 ```
 
 The check tests for the behavior the hooks depend on rather than comparing version numbers. It pipes a payload whose working directory and project directory do not exist into `cvc ingest claude-code --hook`: 0.7.1 and later exit 0 silently there, and an older `cvc` rejects the input, which names no session or transcript, so it records nothing either. In every other case the check prints nothing.
@@ -320,7 +320,7 @@ Installing both is supported. Per Claude Code's documentation, Claude Code runs 
 
 Per Claude Code's documentation, Claude Code does not auto-update third-party (non-Anthropic) marketplaces by default. Update with `/plugin marketplace update kronkel` (or turn on auto-update for the marketplace yourself); the marketplace pins the plugin to the CVC release tag, so you receive plugin changes with each CVC release. Stop with `/plugin disable cvc@kronkel` or `/plugin uninstall cvc@kronkel`. Neither withdraws the capture acknowledgement, and the `cvc privacy` controls described below apply to what was already captured.
 
-Windows is untested for the Claude Code path (public issue [#97](https://github.com/meirka8/volute/issues/97)). The plugin's hooks are all POSIX `sh` scripts, which Claude Code runs through Git Bash on Windows. Without Git Bash (Claude Code's PowerShell fallback), the hooks report non-blocking errors and nothing is captured.
+Windows is untested for the Claude Code path (public issue [#97](https://github.com/kronkel-dev/cvc/issues/97)). The plugin's hooks are all POSIX `sh` scripts, which Claude Code runs through Git Bash on Windows. Without Git Bash (Claude Code's PowerShell fallback), the hooks report non-blocking errors and nothing is captured.
 
 ### Ingestion
 

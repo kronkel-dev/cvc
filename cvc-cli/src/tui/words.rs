@@ -2046,7 +2046,7 @@ pub fn empty_state(
         CaptureAcknowledgement::Acknowledged if !harness_installed => &[
             "No conversations captured yet.",
             "To record Claude Code sessions, run these in Claude Code:",
-            "  /plugin marketplace add meirka8/volute",
+            "  /plugin marketplace add kronkel-dev/cvc",
             "  /plugin install cvc@kronkel",
             "or, for this checkout only, run in a shell: cvc harness install claude-code",
         ],
@@ -4044,7 +4044,7 @@ mod tests {
             [
                 "No conversations captured yet.",
                 "To record Claude Code sessions, run these in Claude Code:",
-                "  /plugin marketplace add meirka8/volute",
+                "  /plugin marketplace add kronkel-dev/cvc",
                 "  /plugin install cvc@kronkel",
                 "or, for this checkout only, run in a shell: cvc harness install claude-code",
             ]

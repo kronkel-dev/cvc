@@ -8,11 +8,11 @@
   "icon": "resources/icon.png",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/meirka8/volute.git"
+    "url": "git+https://github.com/kronkel-dev/cvc.git"
   },
-  "homepage": "https://github.com/meirka8/volute#readme",
+  "homepage": "https://github.com/kronkel-dev/cvc#readme",
   "bugs": {
-    "url": "https://github.com/meirka8/volute/issues"
+    "url": "https://github.com/kronkel-dev/cvc/issues"
   },
   "engines": {
     "vscode": "^1.91.0"
@@ -176,7 +176,7 @@
           {
             "id": "volute.welcome.intro",
             "title": "Welcome to Kronkel CVC",
-            "description": "Kronkel CVC keeps the reasoning behind your AI-assisted changes next to the code. In VS Code, passive reading of locally stored GitHub Copilot chat sessions starts only after capture acknowledgement. Captured data is private by default; remote sharing requires separate consent.\n\n[Learn More](https://github.com/meirka8/volute#readme)",
+            "description": "Kronkel CVC keeps the reasoning behind your AI-assisted changes next to the code. In VS Code, passive reading of locally stored GitHub Copilot chat sessions starts only after capture acknowledgement. Captured data is private by default; remote sharing requires separate consent.\n\n[Learn More](https://github.com/kronkel-dev/cvc#readme)",
             "media": {
               "markdown": "# Git, Augmented\n\nUse GitHub Copilot in VS Code the way you normally do. Kronkel CVC reads GitHub Copilot chat session files stored locally by VS Code for this workflow, then shows the captured context in the timeline panel."
             }

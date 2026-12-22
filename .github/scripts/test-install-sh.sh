@@ -258,7 +258,7 @@ run_install() {
 
 BINS=$(printf 'cvc\ncvc-lsp\ncvc-mcp')
 BOTH=$(printf 'LICENSE\nTHIRD-PARTY-NOTICES.md')
-DOWNLOAD=https://github.com/meirka8/volute/releases/latest/download
+DOWNLOAD=https://github.com/kronkel-dev/cvc/releases/latest/download
 NOT_INSTALLED_WARNING="Warning: the license and third-party notices were not installed"
 
 # expect_binaries <bin directory> <label>: exactly the three binaries, and
@@ -377,7 +377,7 @@ run_install "$A/full1.tar.gz" "CVC_RELEASE_VERSION=v0.7.1"
 PIPED=no
 equals "exit status" 0 "$RC"
 equals "the notices directory holds exactly LICENSE and THIRD-PARTY-NOTICES.md" "$BOTH" "$(entries "$HOME_DIR/.cvc/share/cvc")"
-check "the pinned release was requested" has "$CASE/curl.log" "https://github.com/meirka8/volute/releases/download/v0.7.1/SHA256SUMS.txt"
+check "the pinned release was requested" has "$CASE/curl.log" "https://github.com/kronkel-dev/cvc/releases/download/v0.7.1/SHA256SUMS.txt"
 equals "nothing was printed on stderr" "" "$(cat "$CASE/err")"
 
 ###############################################################################

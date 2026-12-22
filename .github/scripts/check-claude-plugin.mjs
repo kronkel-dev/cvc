@@ -33,7 +33,7 @@ const PLUGIN_NAME = 'cvc';
 const MARKETPLACE_FILE = '.claude-plugin/marketplace.json';
 const CARGO_FILE = 'cvc-cli/Cargo.toml';
 const PLUGIN_PATH = 'plugins/claude-code';
-const REPOSITORY_URL = 'https://github.com/meirka8/volute.git';
+const REPOSITORY_URL = 'https://github.com/kronkel-dev/cvc.git';
 const SOURCE_KEYS = ['source', 'url', 'path', 'ref'];
 // The catalog is read from the default branch on every marketplace update, so it may carry only these
 // fields. A marketplace entry can also carry plugin-manifest fields (hooks, mcpServers, commands, agents,
@@ -586,10 +586,10 @@ exit 0
     ['owner email', t => { t.marketplace.owner.email = 'someone@example.test'; }, /`owner` has unexpected key "email"; only "name", "url" are allowed/],
     ['owner another key', t => { t.marketplace.owner.role = 'maintainer'; }, /`owner` has unexpected key "role"/],
     ['relative source', t => { t.marketplace.plugins[0].source = './plugins/claude-code'; }, /must be a git-subdir object pinned to a release tag, not "\.\/plugins\/claude-code"/],
-    ['github shorthand source', t => { t.marketplace.plugins[0].source = { source: 'github', repo: 'meirka8/volute' }; }, /source`\.source must be "git-subdir"/],
+    ['github shorthand source', t => { t.marketplace.plugins[0].source = { source: 'github', repo: 'kronkel-dev/cvc' }; }, /source`\.source must be "git-subdir"/],
     ['source kind changed', t => { t.marketplace.plugins[0].source.source = 'github'; }, /source`\.source must be "git-subdir"; received "github"/],
-    ['url as owner/repo', t => { t.marketplace.plugins[0].source.url = 'meirka8/volute'; }, /source`\.url must be exactly "https:\/\/github\.com\/meirka8\/volute\.git" \(a full https URL, not owner\/repo\); received "meirka8\/volute"/],
-    ['url without .git', t => { t.marketplace.plugins[0].source.url = 'https://github.com/meirka8/volute'; }, /source`\.url must be exactly/],
+    ['url as owner/repo', t => { t.marketplace.plugins[0].source.url = 'kronkel-dev/cvc'; }, /source`\.url must be exactly "https:\/\/github\.com\/kronkel-dev\/cvc\.git" \(a full https URL, not owner\/repo\); received "kronkel-dev\/cvc"/],
+    ['url without .git', t => { t.marketplace.plugins[0].source.url = 'https://github.com/kronkel-dev/cvc'; }, /source`\.url must be exactly/],
     ['path changed', t => { t.marketplace.plugins[0].source.path = 'plugins/other'; }, /source`\.path must be exactly "plugins\/claude-code"/],
     ['path missing', t => { delete t.marketplace.plugins[0].source.path; }, /source`\.path must be exactly/],
     ['ref differs from v + version', t => { t.marketplace.plugins[0].source.ref = 'v1.2.4'; }, /source\.ref` must be "v1\.2\.3" \(v \+ the plugin manifest version in plugins\/claude-code\/\.claude-plugin\/plugin\.json\); received "v1\.2\.4"/],

@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Repo = if ($env:CVC_RELEASE_REPOSITORY) { $env:CVC_RELEASE_REPOSITORY } else { "meirka8/volute" }
+$Repo = if ($env:CVC_RELEASE_REPOSITORY) { $env:CVC_RELEASE_REPOSITORY } else { "kronkel-dev/cvc" }
 $ReleaseBaseUrl = if ($env:CVC_RELEASE_BASE_URL) { $env:CVC_RELEASE_BASE_URL.TrimEnd('/') } else { "https://github.com" }
 $InstallDir = if ($env:CVC_INSTALL_DIR) { $env:CVC_INSTALL_DIR } else { Join-Path $env:USERPROFILE ".cvc\bin" }
 $ReleaseVersion = if ($env:CVC_RELEASE_VERSION) { $env:CVC_RELEASE_VERSION } else { "latest" }
