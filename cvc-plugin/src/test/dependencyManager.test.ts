@@ -8,8 +8,8 @@ import {
 suite("dependency setup security", () => {
   test("uses immutable version-tagged installer URLs", () => {
     assert.deepStrictEqual(getInstallerUrls("0.4.1"), {
-      sh: "https://raw.githubusercontent.com/meirka8/volute/v0.4.1/install.sh",
-      ps1: "https://raw.githubusercontent.com/meirka8/volute/v0.4.1/install.ps1",
+      sh: "https://raw.githubusercontent.com/kronkel-dev/cvc/v0.4.1/install.sh",
+      ps1: "https://raw.githubusercontent.com/kronkel-dev/cvc/v0.4.1/install.ps1",
       releaseTag: "v0.4.1",
     });
   });
@@ -48,7 +48,7 @@ suite("dependency setup security", () => {
 
     assert.strictEqual(
       createInstallCommand("unix", urls),
-      "curl -fsSL 'https://raw.githubusercontent.com/meirka8/volute/v0.4.1/install.sh' | CVC_RELEASE_VERSION='v0.4.1' sh",
+      "curl -fsSL 'https://raw.githubusercontent.com/kronkel-dev/cvc/v0.4.1/install.sh' | CVC_RELEASE_VERSION='v0.4.1' sh",
     );
   });
 });

@@ -267,7 +267,7 @@ mod scripts {
     const SESSION: &str = "7c1e9f5a-2b2f-4f4e-9c3b-0f2e7a1d5b60";
 
     /// The link the SessionStart command's messages carry.
-    const INSTALL_LINK: &str = "https://github.com/meirka8/volute#install-a-release";
+    const INSTALL_LINK: &str = "https://github.com/kronkel-dev/cvc#install-a-release";
 
     /// What the launcher says, on stderr, when it finds no `cvc`.
     const NOT_FOUND: &str = "cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)";

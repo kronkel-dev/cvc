@@ -1,12 +1,12 @@
 # CVC for Claude Code
 
-A Claude Code plugin that captures your Claude Code sessions into [CVC](https://github.com/meirka8/volute/blob/main/README.md) (Cognitive Version Control). Claude Code's lifecycle hooks call the `cvc` CLI, which reads the transcript Claude Code already writes and records each response as a thought, private by default, in the repository's local cache. Capture does not depend on the model, and the plugin adds hooks only. It is not the VS Code extension in [`cvc-plugin/`](https://github.com/meirka8/volute/tree/main/cvc-plugin).
+A Claude Code plugin that captures your Claude Code sessions into [CVC](https://github.com/kronkel-dev/cvc/blob/main/README.md) (Cognitive Version Control). Claude Code's lifecycle hooks call the `cvc` CLI, which reads the transcript Claude Code already writes and records each response as a thought, private by default, in the repository's local cache. Capture does not depend on the model, and the plugin adds hooks only. It is not the VS Code extension in [`cvc-plugin/`](https://github.com/kronkel-dev/cvc/tree/main/cvc-plugin).
 
 Claude Code is Anthropic's product. CVC is an independent open-source project: this plugin and the `kronkel` marketplace are not made, reviewed, or endorsed by Anthropic and are not listed in Anthropic's plugin directory.
 
 ## Requirements
 
-- The `cvc` CLI, 0.7.1 or later, in an absolute directory on the `PATH` Claude Code sees. The installers and the npm launcher put `cvc` in `~/.cvc/bin`. The desktop app and IDE-launched sessions inherit their environment from how they were started, which can differ from your terminal's. The plugin's hooks look for `cvc` only in absolute directories on that `PATH`. Relative entries (empty, `.`, `bin`, a literal `~`) are skipped, so a project cannot supply `cvc` through them. Absolute directories on your `PATH` are trusted, including ones your tools add for a project, such as direnv, an activated virtualenv or `node_modules/.bin`. A quoted entry such as `export PATH="~/.cvc/bin:$PATH"` leaves a literal `~` in `PATH`, which is not absolute and is skipped, so write the entry as `$HOME/.cvc/bin`, which the shell expands to an absolute path. See [Install a release](https://github.com/meirka8/volute/blob/main/README.md#install-a-release).
+- The `cvc` CLI, 0.7.1 or later, in an absolute directory on the `PATH` Claude Code sees. The installers and the npm launcher put `cvc` in `~/.cvc/bin`. The desktop app and IDE-launched sessions inherit their environment from how they were started, which can differ from your terminal's. The plugin's hooks look for `cvc` only in absolute directories on that `PATH`. Relative entries (empty, `.`, `bin`, a literal `~`) are skipped, so a project cannot supply `cvc` through them. Absolute directories on your `PATH` are trusted, including ones your tools add for a project, such as direnv, an activated virtualenv or `node_modules/.bin`. A quoted entry such as `export PATH="~/.cvc/bin:$PATH"` leaves a literal `~` in `PATH`, which is not absolute and is skipped, so write the entry as `$HOME/.cvc/bin`, which the shell expands to an absolute path. See [Install a release](https://github.com/kronkel-dev/cvc/blob/main/README.md#install-a-release).
 - If you installed CVC with npm (`@kronkel/cvc`, or `@kronkel/cvc-mcp`), the `cvc` in npm's global bin directory is a Node launcher, not the CVC binary. Each time it runs, it checks `~/.cvc/bin/cvc --version`. If that build is older than the package, it downloads the matching release, verifies it, caches it under `~/.cvc/mcp-cache/` and publishes it to `~/.cvc/bin` (never downgrading). Then it runs the binary. For this plugin, put `~/.cvc/bin` on Claude Code's `PATH` ahead of npm's global bin directory, and run `cvc --version` once after each npm install or upgrade. Otherwise every hook event starts the Node launcher first, which adds latency in every project, and the first event after an install or upgrade may download a release (network access and writes under `~/.cvc`) within the hook's 30 second budget.
 - In each repository you want captured: `cvc init` and `cvc privacy acknowledge-capture` (below).
 
@@ -15,13 +15,13 @@ Claude Code is Anthropic's product. CVC is an independent open-source project: t
 Inside Claude Code:
 
 ```text
-/plugin marketplace add meirka8/volute
+/plugin marketplace add kronkel-dev/cvc
 /plugin install cvc@kronkel
 ```
 
-Or from a shell: `claude plugin marketplace add meirka8/volute`, then `claude plugin install cvc@kronkel`.
+Or from a shell: `claude plugin marketplace add kronkel-dev/cvc`, then `claude plugin install cvc@kronkel`.
 
-Before v0.8.0 the marketplace was named `volute`: if you installed `cvc@volute`, run `/plugin marketplace remove volute` first (this uninstalls its plugins), then `/plugin marketplace add meirka8/volute` (it now registers as `kronkel`) and `/plugin install cvc@kronkel`.
+Before v0.8.0 the marketplace was named `volute`: if you installed `cvc@volute`, run `/plugin marketplace remove volute` first (this uninstalls its plugins), then `/plugin marketplace add kronkel-dev/cvc` (it now registers as `kronkel`) and `/plugin install cvc@kronkel`.
 
 The default scope is user, so the hooks run in every Claude Code session you start, in every project and worktree: terminal, the desktop app's Code tab and IDE extensions, but, per Claude Code's documentation, not cloud sessions. Whether a session is recorded depends on where it was started (see [What you will see](#what-you-will-see)). Start a new session after installing.
 
@@ -36,7 +36,7 @@ cvc init
 cvc privacy acknowledge-capture
 ```
 
-The second command is a typed challenge at an interactive terminal. The plugin's hooks never run the acknowledgement, share or publish commands, and installing it changes no consent state. Those commands accept their phrase only at an interactive terminal, which is a confirmation step, not a security boundary (see [Privacy.md](https://github.com/meirka8/volute/blob/main/Privacy.md)). Capture stays off in a repository until you grant it there. Then start Claude Code in that repository (or one of its worktrees), work as usual, and run `cvc conversations` to see the captured sessions.
+The second command is a typed challenge at an interactive terminal. The plugin's hooks never run the acknowledgement, share or publish commands, and installing it changes no consent state. Those commands accept their phrase only at an interactive terminal, which is a confirmation step, not a security boundary (see [Privacy.md](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md)). Capture stays off in a repository until you grant it there. Then start Claude Code in that repository (or one of its worktrees), work as usual, and run `cvc conversations` to see the captured sessions.
 
 In a repository where capture was already acknowledged (for the VS Code extension or a per-checkout install), the plugin starts recording Claude Code sessions from the next session, with no new prompt. The acknowledgement is per checkout and user: a copied or moved repository asks again, and so does one acknowledged with cvc 0.7.0 or earlier.
 
@@ -53,7 +53,7 @@ A session is recorded in the repository it was started in: the repository that c
 | Another repository that a recorded session works in | Nothing is recorded there. Its content goes to the repository the session was started in. |
 | A `.git` entry that Git cannot open (for example a dangling gitfile) | An error that names the path, without blocking the session. |
 
-Where nothing is recorded, each hook event still runs a small `sh` script ([`scripts/run-cvc.sh`](https://github.com/meirka8/volute/blob/main/plugins/claude-code/scripts/run-cvc.sh)) that starts a short `cvc` process. Claude Code passes it the hook's JSON input on stdin; for `PostToolUse` that input includes the tool's arguments and output, which can contain file contents and command output from that project. `cvc` reads up to 1 MiB of it into memory to find the working directory, then checks whether the session was started in a CVC-initialized repository (the one that contains Claude Code's project directory). When it was not, it exits 0 and prints nothing. It reads no transcript, opens no CVC database, writes no file and uses no network, and the input is discarded when it exits. Nothing from those sessions is recorded. The exceptions are the `.git` error in the table, the "command not found" errors when `cvc` is missing from the `PATH` (below), and the npm launcher under Requirements. The [privacy reference](https://github.com/meirka8/volute/blob/main/Privacy.md#claude-code-plugin-hooks) has the detail.
+Where nothing is recorded, each hook event still runs a small `sh` script ([`scripts/run-cvc.sh`](https://github.com/kronkel-dev/cvc/blob/main/plugins/claude-code/scripts/run-cvc.sh)) that starts a short `cvc` process. Claude Code passes it the hook's JSON input on stdin; for `PostToolUse` that input includes the tool's arguments and output, which can contain file contents and command output from that project. `cvc` reads up to 1 MiB of it into memory to find the working directory, then checks whether the session was started in a CVC-initialized repository (the one that contains Claude Code's project directory). When it was not, it exits 0 and prints nothing. It reads no transcript, opens no CVC database, writes no file and uses no network, and the input is discarded when it exits. Nothing from those sessions is recorded. The exceptions are the `.git` error in the table, the "command not found" errors when `cvc` is missing from the `PATH` (below), and the npm launcher under Requirements. The [privacy reference](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md#claude-code-plugin-hooks) has the detail.
 
 **Which `cvc` runs.** The plugin's hooks look for `cvc` only in absolute directories on the `PATH`. Relative entries (empty, `.`, `bin`, a literal `~`) are skipped, so a project cannot supply `cvc` through them. Absolute directories on your `PATH` are trusted, including ones your tools add for a project, such as direnv, an activated virtualenv or `node_modules/.bin`. A `cvc` that is reachable only through a relative entry counts as missing for the plugin (see the session-start check below). The hooks also start the shell by its absolute path, `/bin/sh`, so a project cannot supply the shell either, and the ingest hook turns exit status 2, which Claude Code treats as blocking, into 1, so it cannot block your session. The per-checkout install is unaffected by the `PATH` rule: it records an absolute path.
 
@@ -63,10 +63,10 @@ The silence includes a repository where you forgot `cvc init`. If nothing is cap
 
 ## The session-start check
 
-At the start of a session (startup and resume) a small check script, [`scripts/check-cvc.sh`](https://github.com/meirka8/volute/blob/main/plugins/claude-code/scripts/check-cvc.sh), can show you one line, in four cases. It is a message to you; per Claude Code's documentation, a `systemMessage` is not added to Claude's context. The script is designed not to block the session (it always exits 0). If `cvc` is not on the `PATH` Claude Code runs hooks with:
+At the start of a session (startup and resume) a small check script, [`scripts/check-cvc.sh`](https://github.com/kronkel-dev/cvc/blob/main/plugins/claude-code/scripts/check-cvc.sh), can show you one line, in four cases. It is a message to you; per Claude Code's documentation, a `systemMessage` is not added to Claude's context. The script is designed not to block the session (it always exits 0). If `cvc` is not on the `PATH` Claude Code runs hooks with:
 
 ```text
-CVC: the cvc command is not on the PATH Claude Code runs hooks with, so the cvc plugin cannot capture this session. Install CVC (https://github.com/meirka8/volute#install-a-release) or add its directory (by default ~/.cvc/bin) to that PATH, then start a new session.
+CVC: the cvc command is not on the PATH Claude Code runs hooks with, so the cvc plugin cannot capture this session. Install CVC (https://github.com/kronkel-dev/cvc#install-a-release) or add its directory (by default ~/.cvc/bin) to that PATH, then start a new session.
 ```
 
 That one message is not the only sign. While `cvc` is missing from that `PATH`, every `PostToolUse`, `Stop` and `SessionEnd` event also shows a non-blocking hook error, in every project: `cvc: command not found in an absolute PATH directory (the cvc plugin does not use relative PATH entries)`. Fix the `PATH`, or disable the plugin with `/plugin disable cvc@kronkel`.
@@ -88,14 +88,14 @@ CVC: the cvc found on the PATH Claude Code runs hooks with could not be run (for
 If the `cvc` on the `PATH` is older than 0.7.1:
 
 ```text
-CVC: the cvc on PATH is older than the cvc plugin needs (0.7.1 or later), so its hooks report errors in projects without CVC. Upgrade CVC (https://github.com/meirka8/volute#install-a-release), then start a new session.
+CVC: the cvc on PATH is older than the cvc plugin needs (0.7.1 or later), so its hooks report errors in projects without CVC. Upgrade CVC (https://github.com/kronkel-dev/cvc#install-a-release), then start a new session.
 ```
 
 Otherwise the check shows nothing. It decides by trying the behavior the hooks need: it pipes a payload whose working directory and project directory do not exist into `cvc ingest claude-code --hook`, which 0.7.1 and later accept silently. An older `cvc` rejects the input, which names no session or transcript, so it records nothing either. You see these messages even in a checkout that has the per-checkout hooks, and they are accurate there: those hooks pin an absolute path and still capture, but the plugin cannot.
 
 ## What is recorded
 
-Each thought holds what the response reacted to (your prompt or tool results, size-bounded), the thinking Claude Code writes to the transcript, the response text, and tool calls with their arguments. The thinking is recorded as Claude Code exposed it: it can itself be a summary that the model provider made, and CVC does not call it the full reasoning. It is stored locally under `$(git rev-parse --git-common-dir)/cvc`, private by default. Secret scrubbing and `.thoughtignore` are defense in depth, not guarantees; review before sharing. Content the session reads in other directories or repositories is recorded in the repository it was started in, under that repository's `.thoughtignore` and the built-in detectors only; another repository's own `.thoughtignore` is not consulted (see [Privacy.md](https://github.com/meirka8/volute/blob/main/Privacy.md#claude-code-plugin-hooks)).
+Each thought holds what the response reacted to (your prompt or tool results, size-bounded), the thinking Claude Code writes to the transcript, the response text, and tool calls with their arguments. The thinking is recorded as Claude Code exposed it: it can itself be a summary that the model provider made, and CVC does not call it the full reasoning. It is stored locally under `$(git rev-parse --git-common-dir)/cvc`, private by default. Secret scrubbing and `.thoughtignore` are defense in depth, not guarantees; review before sharing. Content the session reads in other directories or repositories is recorded in the repository it was started in, under that repository's `.thoughtignore` and the built-in detectors only; another repository's own `.thoughtignore` is not consulted (see [Privacy.md](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md#claude-code-plugin-hooks)).
 
 ## Limits
 
@@ -107,7 +107,7 @@ The `cvc` that the plugin runs must be 0.7.1 or later, and from 0.8 on it record
 
 ## The `cvc` skill
 
-The plugin also bundles an Agent Skill, `skills/cvc/SKILL.md`, a copy of [`skills/cvc/SKILL.md`](https://github.com/meirka8/volute/blob/main/skills/cvc/SKILL.md) in the repository (CI requires the two to match). Claude Code lists it as `cvc:cvc` and loads it when a task is about why code exists or about recording a decision. It tells the agent which `cvc` commands and MCP tools exist, how to check status without side effects, and that it must never grant consent, answer a consent challenge, push `refs/cvc/main` or edit `.git/cvc`. It contains no hooks and installing it changes no consent state. See [Agent Skill](https://github.com/meirka8/volute/blob/main/README.md#agent-skill).
+The plugin also bundles an Agent Skill, `skills/cvc/SKILL.md`, a copy of [`skills/cvc/SKILL.md`](https://github.com/kronkel-dev/cvc/blob/main/skills/cvc/SKILL.md) in the repository (CI requires the two to match). Claude Code lists it as `cvc:cvc` and loads it when a task is about why code exists or about recording a decision. It tells the agent which `cvc` commands and MCP tools exist, how to check status without side effects, and that it must never grant consent, answer a consent challenge, push `refs/cvc/main` or edit `.git/cvc`. It contains no hooks and installing it changes no consent state. See [Agent Skill](https://github.com/kronkel-dev/cvc/blob/main/README.md#agent-skill).
 
 ## With `cvc harness install claude-code`
 
@@ -139,12 +139,12 @@ The first stops the hooks and keeps the plugin installed; the second removes it.
 
 ## Windows
 
-Untested for the Claude Code path ([#97](https://github.com/meirka8/volute/issues/97)). The plugin's hooks are all POSIX `sh` scripts, which Claude Code runs through Git Bash on Windows. Without Git Bash (the PowerShell fallback), the hooks report non-blocking errors and nothing is captured.
+Untested for the Claude Code path ([#97](https://github.com/kronkel-dev/cvc/issues/97)). The plugin's hooks are all POSIX `sh` scripts, which Claude Code runs through Git Bash on Windows. Without Git Bash (the PowerShell fallback), the hooks report non-blocking errors and nothing is captured.
 
 ## More
 
-- [Capture Claude Code sessions](https://github.com/meirka8/volute/blob/main/README.md#capture-claude-code-sessions) in the main README.
-- [Claude Code plugin reference](https://github.com/meirka8/volute/blob/main/cvc-cli/README.md#claude-code-plugin) and [ingestion details](https://github.com/meirka8/volute/blob/main/cvc-cli/README.md#ingestion).
-- [Privacy reference](https://github.com/meirka8/volute/blob/main/Privacy.md#claude-code-plugin-hooks): what the plugin does in unrelated projects, and consent.
+- [Capture Claude Code sessions](https://github.com/kronkel-dev/cvc/blob/main/README.md#capture-claude-code-sessions) in the main README.
+- [Claude Code plugin reference](https://github.com/kronkel-dev/cvc/blob/main/cvc-cli/README.md#claude-code-plugin) and [ingestion details](https://github.com/kronkel-dev/cvc/blob/main/cvc-cli/README.md#ingestion).
+- [Privacy reference](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md#claude-code-plugin-hooks): what the plugin does in unrelated projects, and consent.
 
-License: [Apache-2.0](https://github.com/meirka8/volute/blob/main/LICENSE).
+License: [Apache-2.0](https://github.com/kronkel-dev/cvc/blob/main/LICENSE).

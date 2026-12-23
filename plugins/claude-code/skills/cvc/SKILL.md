@@ -2,9 +2,9 @@
 name: cvc
 description: Look up why code exists and record decisions with CVC (Cognitive Version Control), which keeps AI-assisted coding sessions private in a repository-local store and links them to Git commits. Use before changing code whose purpose is unclear, when the user asks why something was written, when resuming earlier work, or when you made a non-obvious decision worth recording. Never grants consent or publishes.
 license: Apache-2.0
-compatibility: Needs the cvc CLI or the cvc-mcp server (https://github.com/meirka8/volute) and a Git repository where a person ran cvc init. Works without network access except sync_history.
+compatibility: Needs the cvc CLI or the cvc-mcp server (https://github.com/kronkel-dev/cvc) and a Git repository where a person ran cvc init. Works without network access except sync_history.
 metadata:
-  repository: https://github.com/meirka8/volute
+  repository: https://github.com/kronkel-dev/cvc
 ---
 
 # CVC for agents
@@ -64,7 +64,7 @@ Notes:
 
 `get_context` (MCP, `file_path` repository-relative) reports one file's Git-backed state: whether it is clean and its blob id. Use it instead of guessing before you describe a file's state in a thought.
 
-Planned, not available yet: `cvc why <file>[:line]`, tracked in [#226](https://github.com/meirka8/volute/issues/226). Do not call it.
+Planned, not available yet: `cvc why <file>[:line]`, tracked in [#226](https://github.com/kronkel-dev/cvc/issues/226). Do not call it.
 
 ## Record a decision
 
@@ -82,7 +82,7 @@ If CVC has no capture acknowledgement in this repository, passive capture of you
 
 CVC is set up by a person. If a CVC tool or command reports that storage or hooks are missing, tell the user and offer to run `cvc init` (or the `setup_cvc` MCP tool). Both only create the local database and advisory Git hooks in this repository, and nothing leaves the machine; run them only if the user agrees or already asked you to use CVC. They do not grant capture or sharing consent. Capture consent is `cvc privacy acknowledge-capture`, which the person types at their own terminal.
 
-Install: `npm install --global @kronkel/cvc`, or a release archive from https://github.com/meirka8/volute/releases/latest. MCP server configuration: https://github.com/meirka8/volute/blob/main/cvc-mcp/README.md.
+Install: `npm install --global @kronkel/cvc`, or a release archive from https://github.com/kronkel-dev/cvc/releases/latest. MCP server configuration: https://github.com/kronkel-dev/cvc/blob/main/cvc-mcp/README.md.
 
 ## MCP tools in this version
 
@@ -96,5 +96,5 @@ Install: `npm install --global @kronkel/cvc`, or a release archive from https://
 
 ## More
 
-- Privacy model: https://github.com/meirka8/volute/blob/main/Privacy.md
-- CLI reference: https://github.com/meirka8/volute/blob/main/cvc-cli/README.md
+- Privacy model: https://github.com/kronkel-dev/cvc/blob/main/Privacy.md
+- CLI reference: https://github.com/kronkel-dev/cvc/blob/main/cvc-cli/README.md

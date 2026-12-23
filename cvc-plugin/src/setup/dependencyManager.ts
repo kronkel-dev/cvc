@@ -13,8 +13,8 @@ import { getMachineBinaryPath } from "./machineSettings";
  * The published installers place the matching release artifact in the
  * standard ~/.cvc/bin location.
  */
-const SETUP_PAGE_URL = "https://github.com/meirka8/volute/releases";
-const RAW_INSTALLER_BASE_URL = "https://raw.githubusercontent.com/meirka8/volute";
+const SETUP_PAGE_URL = "https://github.com/kronkel-dev/cvc/releases";
+const RAW_INSTALLER_BASE_URL = "https://raw.githubusercontent.com/kronkel-dev/cvc";
 const SEMVER_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 /** How often (ms) to re-prompt after a "Not Now" dismissal — 7 days */

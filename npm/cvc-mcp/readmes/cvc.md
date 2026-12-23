@@ -1,6 +1,6 @@
 # @kronkel/cvc
 
-The `cvc` command-line tool for [Kronkel CVC](https://github.com/meirka8/volute) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
+The `cvc` command-line tool for [Kronkel CVC](https://github.com/kronkel-dev/cvc) (Cognitive Version Control). CVC records AI-assisted development context — prompts, responses, integration-exposed reasoning, and tool metadata — alongside Git history, private by default.
 
 This package is a launcher: it downloads the released CVC binaries for your platform, verifies them, and runs them. It is the same launcher that is published as [`@kronkel/cvc-mcp`](https://www.npmjs.com/package/@kronkel/cvc-mcp), under a name for command-line users.
 
@@ -33,11 +33,11 @@ cvc privacy acknowledge-capture
 cvc harness install claude-code
 ```
 
-Then start a new Claude Code session and run `cvc conversations`. The [repository README](https://github.com/meirka8/volute#capture-claude-code-sessions) explains each step, including `cvc init`, and the [CLI README](https://github.com/meirka8/volute/blob/main/cvc-cli/README.md) covers the full command set.
+Then start a new Claude Code session and run `cvc conversations`. The [repository README](https://github.com/kronkel-dev/cvc#capture-claude-code-sessions) explains each step, including `cvc init`, and the [CLI README](https://github.com/kronkel-dev/cvc/blob/main/cvc-cli/README.md) covers the full command set.
 
 ## Where the binaries run from
 
-The launcher keeps `cvc`, `cvc-mcp`, and `cvc-lsp` in `~/.cvc/bin` (`%USERPROFILE%\.cvc\bin` on Windows), the directory the `install.sh` and `install.ps1` installer scripts use, and runs them from there. It downloads and replaces them only when that directory is missing, out of date, or unexecutable, and it never downgrades. `cvc harness install claude-code` records `~/.cvc/bin/cvc` in your Claude Code hooks, so an upgrade reaches the hooks without reinstalling them. What the launcher does when it cannot publish, how it verifies a download, and its configuration variables are in the [launcher README](https://github.com/meirka8/volute/blob/main/npm/cvc-mcp/README.md).
+The launcher keeps `cvc`, `cvc-mcp`, and `cvc-lsp` in `~/.cvc/bin` (`%USERPROFILE%\.cvc\bin` on Windows), the directory the `install.sh` and `install.ps1` installer scripts use, and runs them from there. It downloads and replaces them only when that directory is missing, out of date, or unexecutable, and it never downgrades. `cvc harness install claude-code` records `~/.cvc/bin/cvc` in your Claude Code hooks, so an upgrade reaches the hooks without reinstalling them. What the launcher does when it cannot publish, how it verifies a download, and its configuration variables are in the [launcher README](https://github.com/kronkel-dev/cvc/blob/main/npm/cvc-mcp/README.md).
 
 ## Upgrading
 
@@ -67,7 +67,7 @@ npm install --global @kronkel/cvc
 
 ## Privacy
 
-Everything is private by default and fail-closed. Capture requires a one-time local acknowledgement, and remote sharing and auto-push each require a separate interactive challenge tied to the destination. See [Privacy.md](https://github.com/meirka8/volute/blob/main/Privacy.md).
+Everything is private by default and fail-closed. Capture requires a one-time local acknowledgement, and remote sharing and auto-push each require a separate interactive challenge tied to the destination. See [Privacy.md](https://github.com/kronkel-dev/cvc/blob/main/Privacy.md).
 
 ## License
 

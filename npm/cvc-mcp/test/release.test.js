@@ -18,7 +18,7 @@ test('maps only published release platforms', () => {
 
 test('builds public GitHub release URLs and permits secure overrides', () => {
   const details = getPlatformDetails('linux', 'x64');
-  assert.equal(releaseUrls(details, {}).archiveUrl, `https://github.com/meirka8/volute/releases/download/v${packageVersion}/cvc-x86_64-unknown-linux-gnu.tar.gz`);
+  assert.equal(releaseUrls(details, {}).archiveUrl, `https://github.com/kronkel-dev/cvc/releases/download/v${packageVersion}/cvc-x86_64-unknown-linux-gnu.tar.gz`);
   assert.equal(releaseUrls(details, { CVC_RELEASE_REPOSITORY: 'example/cvc', CVC_RELEASE_BASE_URL: 'https://github.example/' }).checksumUrl, `https://github.example/example/cvc/releases/download/v${packageVersion}/SHA256SUMS.txt`);
   assert.throws(() => releaseConfiguration({ CVC_RELEASE_BASE_URL: 'http://bad.example' }), /HTTPS/);
   assert.throws(() => releaseConfiguration({ CVC_RELEASE_BASE_URL: 'https://user:secret@example.test' }), /credentials/);
@@ -26,7 +26,7 @@ test('builds public GitHub release URLs and permits secure overrides', () => {
 });
 
 test('restricts redirects to the origin or GitHub release asset hosts', () => {
-  const github = new URL('https://github.com/meirka8/volute/releases/download/v1.0.0/asset');
+  const github = new URL('https://github.com/kronkel-dev/cvc/releases/download/v1.0.0/asset');
   assert.equal(redirectAllowed(github, new URL('https://release-assets.githubusercontent.com/file')), true);
   assert.equal(redirectAllowed(github, new URL('https://github.com/other')), true);
   assert.equal(redirectAllowed(github, new URL('https://githubusercontent.com.evil.test/file')), false);

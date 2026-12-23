@@ -4,7 +4,7 @@ version = "0.8.2"
 edition = "2021"
 description = "Core library for Cognitive Version Control"
 license = "Apache-2.0"
-repository = "https://github.com/meirka8/volute"
+repository = "https://github.com/kronkel-dev/cvc"
 
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled", "time", "hooks"] }

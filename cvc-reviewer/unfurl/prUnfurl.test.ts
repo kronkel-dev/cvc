@@ -18,14 +18,14 @@ import {
 const HOSTED: Env = { VITE_HOSTED_MODE: 'true', VITE_PLATFORM_API_URL: 'https://www.cvc.dev' }
 const CONFIG: UnfurlConfig = { platformBase: 'https://www.cvc.dev' }
 const REVIEWER = 'https://reviewer.cvc.dev'
-const PAGE = `${REVIEWER}/pr/meirka8/volute/184`
-const LINK: PrLink = { owner: 'meirka8', repo: 'volute', pr: '184', thoughtCount: null }
+const PAGE = `${REVIEWER}/pr/kronkel-dev/cvc/184`
+const LINK: PrLink = { owner: 'kronkel-dev', repo: 'cvc', pr: '184', thoughtCount: null }
 const SHELL = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 
-const TITLE = 'meirka8/volute #184 · Kronkel CVC Reviewer'
-const DESCRIPTION = 'Review the captured coding context of meirka8/volute pull request #184 alongside its diff.'
-const IMAGE = 'https://www.cvc.dev/api/og?owner=meirka8&repo=volute&pr=184'
-const IMAGE_ALT = 'Preview card for meirka8/volute pull request #184'
+const TITLE = 'kronkel-dev/cvc #184 · Kronkel CVC Reviewer'
+const DESCRIPTION = 'Review the captured coding context of kronkel-dev/cvc pull request #184 alongside its diff.'
+const IMAGE = 'https://www.cvc.dev/api/og?owner=kronkel-dev&repo=cvc&pr=184'
+const IMAGE_ALT = 'Preview card for kronkel-dev/cvc pull request #184'
 
 const EXPECTED_TAGS: Array<[string, string]> = [
   ['og:type', 'website'],
@@ -69,7 +69,7 @@ describe('escapeHtml', () => {
   })
 
   it('leaves other text as it is', () => {
-    expect(escapeHtml('meirka8/volute #184 · Kronkel CVC Reviewer')).toBe('meirka8/volute #184 · Kronkel CVC Reviewer')
+    expect(escapeHtml('kronkel-dev/cvc #184 · Kronkel CVC Reviewer')).toBe('kronkel-dev/cvc #184 · Kronkel CVC Reviewer')
   })
 })
 
@@ -108,8 +108,8 @@ describe('parsePrLink', () => {
   const link = (path: string) => parsePrLink(new URL(path, REVIEWER))
 
   it('reads a pull request link', () => {
-    expect(link('/pr/meirka8/volute/184')).toEqual(LINK)
-    expect(link('/pr/meirka8/volute/184/')).toEqual(LINK)
+    expect(link('/pr/kronkel-dev/cvc/184')).toEqual(LINK)
+    expect(link('/pr/kronkel-dev/cvc/184/')).toEqual(LINK)
     expect(link('/pr/my-org/repo.name_x-1/7')).toEqual({ owner: 'my-org', repo: 'repo.name_x-1', pr: '7', thoughtCount: null })
   })
 
@@ -122,35 +122,35 @@ describe('parsePrLink', () => {
   it.each([
     '/app',
     '/pr',
-    '/pr/meirka8/volute',
-    '/pr/meirka8/volute/184/files',
-    '/pull/meirka8/volute/184',
-    '/PR/meirka8/volute/184',
+    '/pr/kronkel-dev/cvc',
+    '/pr/kronkel-dev/cvc/184/files',
+    '/pull/kronkel-dev/cvc/184',
+    '/PR/kronkel-dev/cvc/184',
     '/pr//volute/184',
-    '/pr/-meirka8/volute/184',
-    '/pr/_meirka8/volute/184',
+    '/pr/-kronkel-dev/cvc/184',
+    '/pr/_kronkel-dev/cvc/184',
     '/pr/meir.ka8/volute/184',
     `/pr/${'a'.repeat(40)}/volute/184`,
-    `/pr/meirka8/${'r'.repeat(101)}/184`,
-    '/pr/meirka8/volute/0',
-    '/pr/meirka8/volute/0184',
-    '/pr/meirka8/volute/1234567890',
-    '/pr/meirka8/volute/-1',
-    '/pr/meirka8/volute/1e3',
-    '/pr/meirka8/volute/18.4',
+    `/pr/kronkel-dev/${'r'.repeat(101)}/184`,
+    '/pr/kronkel-dev/cvc/0',
+    '/pr/kronkel-dev/cvc/0184',
+    '/pr/kronkel-dev/cvc/1234567890',
+    '/pr/kronkel-dev/cvc/-1',
+    '/pr/kronkel-dev/cvc/1e3',
+    '/pr/kronkel-dev/cvc/18.4',
     '/pr/%3Cscript%3E/volute/184',
-    '/pr/meirka8/vol%20ute/184',
-    '/pr/meirka8/%2E%2E%2Fsecret/184',
-    '/pr/meirka8/volute/%31%38%34',
+    '/pr/kronkel-dev/vol%20ute/184',
+    '/pr/kronkel-dev/%2E%2E%2Fsecret/184',
+    '/pr/kronkel-dev/cvc/%31%38%34',
   ])('ignores %s', (path) => {
     expect(link(path)).toBeNull()
   })
 
   it('refuses the repository names "." and ".."', () => {
     // A URL parser removes such segments before a path gets here, so check the rule itself.
-    expect(isPrRef('meirka8', '.', '184')).toBe(false)
-    expect(isPrRef('meirka8', '..', '184')).toBe(false)
-    expect(isPrRef('meirka8', '...', '184')).toBe(true)
+    expect(isPrRef('kronkel-dev', '.', '184')).toBe(false)
+    expect(isPrRef('kronkel-dev', '..', '184')).toBe(false)
+    expect(isPrRef('kronkel-dev', '...', '184')).toBe(true)
   })
 
   it.each([
@@ -159,11 +159,11 @@ describe('parsePrLink', () => {
     ['0', '0'],
     ['999999', '999999'],
   ])('passes thoughtCount=%s on as %s', (raw, expected) => {
-    expect(link(`/pr/meirka8/volute/184?thoughtCount=${raw}`)).toEqual({ ...LINK, thoughtCount: expected })
+    expect(link(`/pr/kronkel-dev/cvc/184?thoughtCount=${raw}`)).toEqual({ ...LINK, thoughtCount: expected })
   })
 
   it.each(['', '1234567', '-1', '+7', '%207', '1.5', '7abc', 'seven'])('drops thoughtCount=%s', (raw) => {
-    expect(link(`/pr/meirka8/volute/184?thoughtCount=${raw}`)).toEqual(LINK)
+    expect(link(`/pr/kronkel-dev/cvc/184?thoughtCount=${raw}`)).toEqual(LINK)
   })
 })
 
@@ -175,7 +175,7 @@ describe('buildPrUnfurlTags', () => {
   it('writes one escaped tag per line', () => {
     const markup = buildPrUnfurlTags(REVIEWER, LINK, CONFIG)
     expect(markup).toContain(
-      '    <meta property="og:image" content="https://www.cvc.dev/api/og?owner=meirka8&amp;repo=volute&amp;pr=184" />\n',
+      '    <meta property="og:image" content="https://www.cvc.dev/api/og?owner=kronkel-dev&amp;repo=cvc&amp;pr=184" />\n',
     )
     expect(markup).toContain(`    <meta property="og:title" content="${TITLE}" />\n`)
     expect(markup.trimEnd().split('\n')).toHaveLength(EXPECTED_TAGS.length)
@@ -191,8 +191,8 @@ describe('buildPrUnfurlTags', () => {
 
   it('takes the image from the configured platform', () => {
     const tags = new Map(previewTags(buildPrUnfurlTags('http://localhost:4173', LINK, { platformBase: 'https://example.com/cvc' })))
-    expect(tags.get('og:image')).toBe('https://example.com/cvc/api/og?owner=meirka8&repo=volute&pr=184')
-    expect(tags.get('og:url')).toBe('http://localhost:4173/pr/meirka8/volute/184')
+    expect(tags.get('og:image')).toBe('https://example.com/cvc/api/og?owner=kronkel-dev&repo=cvc&pr=184')
+    expect(tags.get('og:url')).toBe('http://localhost:4173/pr/kronkel-dev/cvc/184')
   })
 
   it('escapes every interpolated value, even ones validation would have refused', () => {
@@ -288,8 +288,8 @@ describe('unfurlResponse', () => {
     ['the platform URL is unusable', { ...HOSTED, VITE_PLATFORM_API_URL: 'app.cvc.dev' }, PAGE, 'GET'],
     ['the request is a HEAD', HOSTED, PAGE, 'HEAD'],
     ['the request is a POST', HOSTED, PAGE, 'POST'],
-    ['the path is not a pull request link', HOSTED, `${REVIEWER}/pr/meirka8/volute`, 'GET'],
-    ['a value is invalid', HOSTED, `${REVIEWER}/pr/meirka8/volute/0`, 'GET'],
+    ['the path is not a pull request link', HOSTED, `${REVIEWER}/pr/kronkel-dev/cvc`, 'GET'],
+    ['a value is invalid', HOSTED, `${REVIEWER}/pr/kronkel-dev/cvc/0`, 'GET'],
   ])('serves the page unchanged, without asking for index.html, when %s', async (_label, env, url, method) => {
     const fetchShell = shellFetch()
     expect(await unfurlResponse(new Request(url, { method }), env, { fetch: fetchShell })).toBeNull()

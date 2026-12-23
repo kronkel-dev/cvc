@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately through [GitHub Private Vulnerability Reporting](https://github.com/meirka8/volute/security/advisories/new). If that form is unavailable, email [dev@cvc.dev](mailto:dev@cvc.dev) with the subject `CVC security report`. Do **not** open a public issue, discussion, or pull request for an undisclosed vulnerability.
+Please report suspected vulnerabilities privately through [GitHub Private Vulnerability Reporting](https://github.com/kronkel-dev/cvc/security/advisories/new). If that form is unavailable, email [dev@cvc.dev](mailto:dev@cvc.dev) with the subject `CVC security report`. Do **not** open a public issue, discussion, or pull request for an undisclosed vulnerability.
 
 Include, where possible:
 

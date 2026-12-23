@@ -20,11 +20,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/meirka8/volute.git"
+    "url": "git+https://github.com/kronkel-dev/cvc.git"
   },
-  "homepage": "https://github.com/meirka8/volute#readme",
+  "homepage": "https://github.com/kronkel-dev/cvc#readme",
   "bugs": {
-    "url": "https://github.com/meirka8/volute/issues"
+    "url": "https://github.com/kronkel-dev/cvc/issues"
   },
   "author": "Kronkel",
   "license": "Apache-2.0",
